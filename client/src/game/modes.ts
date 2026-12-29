@@ -122,8 +122,11 @@ export function applySwing(state: ModeState, result: SwingResult | null): ModeSt
         s.cycleMask = 0;
       }
     } else {
+      // Arcade/Duel: a fair hit scores and is NOT an out — only whiffs,
+      // fouls and taken pitches cost an out in Arcade. (Classic keeps
+      // derby rules: anything that isn't a homer is an out, labelled.)
       s.streak = 0;
-      s.outs += s.mode === "arcade" ? 1 : 0;
+      s.lastNote = "Fair hit — points banked, no out";
     }
   } else {
     s.streak = 0;

@@ -92,6 +92,8 @@ export function App() {
     hitStopUntil: 0,
     lastResult: null as SwingResult | null,
     replayDone: false,
+    perfectTiming: false,
+    replaySwingT: -1,
     recorded: false,
     cpuTimer: 0,
     time: 0,
@@ -213,10 +215,24 @@ export function App() {
       e.phase = "flight";
       e.phaseT = 0;
       const homer = isHomer(result.kind);
-      const grade = result.quality >= 0.88 ? "Barrelled" : result.quality >= 0.72 ? "Solid contact" : result.quality >= 0.5 ? "Contact" : "Weak contact";
+      const perfect = Math.abs(result.timingMs) <= 25 && result.quality >= 0.85;
+      e.perfectTiming = perfect && homer;
+      const grade = perfect ? "PERFECT TIMING" : result.quality >= 0.88 ? "Barrelled" : result.quality >= 0.72 ? "Solid contact" : result.quality >= 0.5 ? "Contact" : "Weak contact";
+      // Why an out happened, always explicit — derby rules confuse
+      // otherwise: in Classic anything that isn't a homer is an out;
+      // in Arcade only whiff/foul/taken cost an out.
+      const outReason =
+        e.state.mode === "classic" && !homer
+          ? result.kind === "foul"
+            ? `Foul ball — out ${e.state.outs} of ${SCORING.classicOuts}`
+            : `Not a homer — out ${e.state.outs} of ${SCORING.classicOuts} in Classic`
+          : e.state.mode === "arcade" && result.kind === "foul"
+            ? `Foul ball — out ${e.state.outs} of ${SCORING.arcadeOuts}`
+            : "";
+      const combo = homer && e.state.streak >= 2 ? `COMBO ×${e.state.streak} · next HR +${SCORING.hrBonusBase * (e.state.streak + 1)} bonus` : "";
       setBanner({
-        title: result.label,
-        sub: `${result.distanceFt} ft · ${Math.round(result.exitMph)} mph exit · ${grade} · ${result.timingLabel} (${result.timingMs > 0 ? "+" : ""}${result.timingMs} ms)${e.state.lastPoints ? ` · +${e.state.lastPoints}` : ""}${e.state.lastNote ? `\n${e.state.lastNote}` : ""}`,
+        title: perfect && homer ? "PERFECT!" : result.label,
+        sub: `${result.distanceFt} ft · ${Math.round(result.exitMph)} mph · ${grade} (${result.timingMs > 0 ? "+" : ""}${result.timingMs} ms)${e.state.lastPoints ? ` · +${e.state.lastPoints}` : ""}${combo ? `\n${combo}` : ""}${e.state.lastNote ? `\n${e.state.lastNote}` : ""}${outReason ? `\n${outReason}` : ""}`,
         tone: homer ? "gold" : result.kind === "foul" ? "red" : "white",
       });
       if (homer) {
@@ -231,13 +247,15 @@ export function App() {
         sfx.crowdSwell(false);
       }
     } else {
+      const countsOut = e.state.mode === "classic" || e.state.mode === "arcade";
+      const outLimit = e.state.mode === "classic" ? SCORING.classicOuts : SCORING.arcadeOuts;
       setBanner({
         title: result ? result.label : "Taken pitch",
         sub: result
-          ? `${result.timingLabel} (${result.timingMs > 0 ? "+" : ""}${result.timingMs} ms) — move the oval onto the ball, tap as it crosses the plate`
-          : e.state.mode === "classic" || e.state.mode === "arcade"
-          ? `Out ${e.state.outs} of ${SCORING.arcadeOuts}`
-          : e.state.mode === "duel" ? "CPU is still hitting…" : "Watch it all the way in",
+          ? `${result.timingLabel} (${result.timingMs > 0 ? "+" : ""}${result.timingMs} ms)${countsOut ? ` — swing and a miss, out ${e.state.outs} of ${outLimit}` : ""}`
+          : countsOut
+            ? `No swing — taken pitch counts as out ${e.state.outs} of ${outLimit}`
+            : e.state.mode === "duel" ? "CPU is still hitting…" : "Watch it all the way in",
         tone: "red",
       });
       e.phase = "between";
@@ -254,6 +272,8 @@ export function App() {
       // Tap skips the replay.
       e.phase = "between";
       e.phaseT = 0;
+      e.swingT = -1;
+      e.replaySwingT = -1;
       setReplaying(false);
       setBanner(null);
       afterPlay();
@@ -361,7 +381,7 @@ export function App() {
           if (p.y < 0.1) { p.y = 0.1; p.vy *= -0.35; }
         }
         e.particles = e.particles.filter((p) => p.life > 0);
-        if (e.swingT >= 0) {
+        if (e.swingT >= 0 && e.phase !== "replay") {
           e.swingT += rawDt;
           if (e.swingT > 0.95) e.swingT = -1;
         }
@@ -425,10 +445,27 @@ export function App() {
             }
             case "flight":
             case "replay": {
+              if (e.phase === "replay" && e.replaySwingT >= 0) {
+                // Slow-mo swing first (~0.95 s real time to contact+wrap),
+                // then launch the flight in slow motion.
+                e.replaySwingT += rawDt;
+                e.swingT = Math.min(0.5, e.replaySwingT * 0.42);
+                if (e.replaySwingT >= 0.95 && e.lastResult) {
+                  e.replaySwingT = -1;
+                  e.flight = launchFlight(e.lastResult);
+                  e.trail = [];
+                  e.phaseT = 0;
+                  sfx.batCrack(1);
+                }
+                break;
+              }
               if (e.flight) {
                 e.flight = stepFlight(e.flight, dt);
-                e.trail.push({ x: e.flight.x, y: e.flight.y, z: e.flight.z });
-                if (e.trail.length > 90) e.trail.shift();
+                const lastTrail = e.trail[e.trail.length - 1];
+                if (!lastTrail || Math.hypot(e.flight.x - lastTrail.x, e.flight.y - lastTrail.y, e.flight.z - lastTrail.z) > 1.6) {
+                  e.trail.push({ x: e.flight.x, y: e.flight.y, z: e.flight.z });
+                  if (e.trail.length > 34) e.trail.shift();
+                }
                 const ev = e.flight.event;
                 if (ev === "board") {
                   e.boardFlash = 1;
@@ -450,24 +487,35 @@ export function App() {
                   sfx.crowdSwell(true);
                 }
               }
-              const done = !e.flight || e.flight.landed || e.phaseT > 4.4;
+              const done = (e.phase === "flight" && !e.flight) || (e.flight?.landed ?? false) || e.phaseT > 5.2;
               if (done && e.phase === "flight") {
                 const r = e.lastResult;
                 const s = e.state;
                 const wantsReplay = r !== null && isHomer(r.kind) && !e.replayDone &&
-                  (r.distanceFt >= SWING.replayMinFt || (s?.streak ?? 0) >= SWING.replayStreak);
+                  (e.perfectTiming || r.distanceFt >= SWING.replayMinFt || (s?.streak ?? 0) >= SWING.replayStreak);
                 if (wantsReplay && r) {
+                  // Like the original: perfect timing earns a slow-mo
+                  // replay of the swing itself, then the flight, from a
+                  // broadcast angle. Tap skips.
                   e.replayDone = true;
-                  e.flight = launchFlight(r);
+                  e.flight = null;
                   e.trail = [];
+                  e.replaySwingT = 0;
+                  e.swingT = 0;
                   e.phase = "replay";
                   e.phaseT = 0;
                   setReplaying(true);
-                  setBanner({ title: "SLOW-MO REPLAY", sub: `${r.distanceFt} ft — tap to skip`, tone: "gold" });
+                  setBanner({
+                    title: e.perfectTiming ? "PERFECT TIMING" : "SLOW-MO REPLAY",
+                    sub: `${r.distanceFt} ft · ${r.timingMs > 0 ? "+" : ""}${r.timingMs} ms — tap to skip`,
+                    tone: "gold",
+                  });
                 } else {
                   afterPlay();
                 }
               } else if (done && e.phase === "replay") {
+                e.swingT = -1;
+                e.replaySwingT = -1;
                 setReplaying(false);
                 setBanner(null);
                 afterPlay();
@@ -746,7 +794,7 @@ export function App() {
                 </span>
               )}
               <span className="text-[10px] font-black tracking-wide text-white/75">
-                STREAK <span className="text-sm text-[#ffc61a]">{hud.streak > 0 ? `×${hud.streak}` : "—"}</span>
+                {hud.streak >= 2 ? "🔥 COMBO" : "STREAK"} <span className="text-sm text-[#ffc61a]">{hud.streak > 0 ? `×${hud.streak}` : "—"}</span>
               </span>
               {pitchLabel && (
                 <span className="text-[10px] font-black tabular-nums text-white/90">{pitchLabel}</span>
@@ -755,18 +803,19 @@ export function App() {
           </div>
         )}
 
-        {/* Centre banner */}
+        {/* Result banner: small and off-centre (top-left under the HUD)
+            so it never blocks the ball's flight path. */}
         {banner && screen === "game" && (
-          <div className="pointer-events-none absolute inset-x-0 top-[23%] z-10 px-4 text-center">
+          <div className="pointer-events-none absolute left-3 top-[15%] z-10 max-w-[52%] text-left">
             <div
-              className={`text-4xl font-black italic tracking-tight drop-shadow-[0_4px_0_rgba(0,0,0,0.55)] sm:text-5xl ${
+              className={`text-[22px] font-black italic leading-none tracking-tight drop-shadow-[0_3px_0_rgba(0,0,0,0.6)] sm:text-3xl ${
                 banner.tone === "gold" ? "text-[#ffc61a]" : banner.tone === "red" ? "text-[#ff6b6b]" : "text-white"
               }`}
             >
               {banner.title}
             </div>
             {banner.sub && (
-              <div className="mt-1 whitespace-pre-line text-sm font-bold text-white drop-shadow-[0_2px_0_rgba(0,0,0,0.6)]">
+              <div className="mt-1 whitespace-pre-line rounded-lg bg-black/45 px-2 py-1 text-[11px] font-bold leading-snug text-white backdrop-blur-sm sm:text-xs">
                 {banner.sub}
               </div>
             )}
@@ -844,6 +893,9 @@ export function App() {
                 </div>
                 <p className="mt-2 hidden text-center text-xs font-semibold text-white/70 min-[480px]:block">
                   Drag / tilt / move to aim · tap, click or Space to swing · early pulls left, late pushes right · call your shot for +{SCORING.calledShotBonus}
+                </p>
+                <p className="mt-1 text-center text-[10px] font-medium text-white/45">
+                  Player model: “Baseball Player” by vinish.dev, CC BY 4.0 (recoloured)
                 </p>
               </div>
             </section>

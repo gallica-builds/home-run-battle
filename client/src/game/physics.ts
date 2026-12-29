@@ -126,7 +126,7 @@ function boardHit(f: FlightState): boolean {
   return (
     Math.abs(f.x - j.x) <= j.w / 2 &&
     Math.abs(f.y - j.y) <= j.h / 2 &&
-    Math.abs(f.z - j.z) <= j.depth / 2 + 0.15
+    Math.abs(f.z - j.z) <= j.depth / 2 + 0.6
   );
 }
 
@@ -135,7 +135,7 @@ function poleHit(f: FlightState): boolean {
   for (const side of [-1, 1]) {
     const dx = f.x - side * FIELD.foulPoleX;
     const dz = f.z - FIELD.foulPoleZ;
-    if (dx * dx + dz * dz <= 0.9 * 0.9) return true;
+    if (dx * dx + dz * dz <= 1.15 * 1.15) return true;
   }
   return false;
 }
@@ -332,14 +332,14 @@ export function stepFlight(f: FlightState, dt: number): FlightState {
         const dx = cur.x - side * FIELD.foulPoleX;
         const dz = cur.z - FIELD.foulPoleZ;
         const d = Math.hypot(dx, dz);
-        if (d <= 0.9 && d > 0.0001) {
+        if (d <= 1.15 && d > 0.0001) {
           const nx = dx / d;
           const nz = dz / d;
           const dot = cur.vx * nx + cur.vz * nz;
           cur = {
             ...cur,
-            x: side * FIELD.foulPoleX + nx * 0.95,
-            z: FIELD.foulPoleZ + nz * 0.95,
+            x: side * FIELD.foulPoleX + nx * 1.2,
+            z: FIELD.foulPoleZ + nz * 1.2,
             vx: (cur.vx - 2 * dot * nx) * 0.45,
             vz: (cur.vz - 2 * dot * nz) * 0.45,
             vy: cur.vy * 0.7,

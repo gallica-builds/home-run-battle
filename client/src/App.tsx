@@ -19,6 +19,7 @@ import {
 import { MODE_INFO, applySwing, cpuAtBat, newModeState, setCalledShot, type ModeState } from "./game/modes";
 import { Renderer, type Look, type Particle, type SceneState } from "./game/renderer";
 import { STADIUMS, stadiumById } from "./game/stadiums";
+import { BRANDS, brandById } from "./game/brands";
 import * as sfx from "./game/audio";
 
 type Profile = ApiResponse<typeof api, "getProfile">;
@@ -33,6 +34,7 @@ const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v
 function lookFromSlugger(slugger: Record<string, string>): Look {
   const get = (cat: Category) => findItem(slugger[cat] ?? DEFAULT_SLUGGER[cat]);
   const color = (cat: Category, fallback: string) => get(cat)?.color ?? fallback;
+  const pattern = (cat: Category) => get(cat)?.pattern ?? "solid";
   return {
     skin: color("skin", "#b97a4e"),
     hairStyle: slugger.hairStyle ?? DEFAULT_SLUGGER.hairStyle,
@@ -40,16 +42,76 @@ function lookFromSlugger(slugger: Record<string, string>): Look {
     face: slugger.face ?? DEFAULT_SLUGGER.face,
     jersey: color("jersey", "#f8fafc"),
     jerseyAccent: get("jersey")?.accent ?? "#1d4ed8",
+    jerseyPattern: pattern("jersey"),
     pants: color("pants", "#f1f5f9"),
     pantsAccent: get("pants")?.accent ?? color("pants", "#f1f5f9"),
+    pantsPattern: pattern("pants"),
     cleats: color("cleats", "#334155"),
+    cleatsAccent: get("cleats")?.accent ?? "#f8fafc",
+    cleatsPattern: pattern("cleats"),
     glasses: slugger.glasses ?? DEFAULT_SLUGGER.glasses,
     eyePatch: slugger.eyePatch ?? DEFAULT_SLUGGER.eyePatch,
     helmet: color("helmet", "#1d4ed8"),
     helmetAccent: get("helmet")?.accent ?? "#f8fafc",
+    helmetPattern: pattern("helmet"),
     bat: color("bat", "#c98a4b"),
     batAccent: get("bat")?.accent ?? "#8a5a2b",
+    batPattern: pattern("bat"),
+    gloves: color("gloves", "#f8fafc"),
+    glovesAccent: get("gloves")?.accent ?? "#1d4ed8",
+    glovesPattern: pattern("gloves"),
+    wristbands: color("wristbands", "transparent"),
+    wristbandsAccent: get("wristbands")?.accent ?? "#f8fafc",
+    wristbandsPattern: pattern("wristbands"),
+    sponsor: get("sponsor")?.brand ?? "",
   };
+}
+
+/** CSS swatch that previews an item's design pattern in the shop. */
+function swatchStyle(item: { color: string; accent?: string; pattern?: string; brand?: string }): React.CSSProperties {
+  const brand = brandById(item.brand);
+  if (brand) {
+    return { background: `linear-gradient(120deg, ${brand.bg} 62%, ${brand.accent} 62%)` };
+  }
+  if (item.color === "transparent") {
+    return { background: "repeating-linear-gradient(45deg,#334155 0 8px,#1e293b 8px 16px)" };
+  }
+  const base = item.color;
+  const acc = item.accent ?? item.color;
+  switch (item.pattern) {
+    case "pinstripe":
+      return { background: `repeating-linear-gradient(90deg, ${base} 0 13px, ${acc} 13px 15px)` };
+    case "hoops":
+      return { background: `repeating-linear-gradient(0deg, ${base} 0 13px, ${acc} 13px 21px)` };
+    case "sash":
+      return { background: `linear-gradient(115deg, ${base} 38%, ${acc} 38% 62%, ${base} 62%)` };
+    case "gradient":
+      return { background: `linear-gradient(180deg, ${acc}, ${base} 70%)` };
+    case "checker":
+      return { background: `repeating-conic-gradient(${acc} 0% 25%, ${base} 0% 50%) 0 0/18px 18px` };
+    case "camo":
+      return { background: `radial-gradient(circle at 25% 35%, ${acc} 0 22%, transparent 23%), radial-gradient(circle at 72% 62%, ${acc} 0 26%, transparent 27%), radial-gradient(circle at 48% 85%, ${acc} 0 18%, transparent 19%), ${base}` };
+    case "flames":
+      return { background: `linear-gradient(0deg, ${acc} 0 34%, transparent 62%), repeating-linear-gradient(100deg, transparent 0 9px, ${acc} 9px 15px, transparent 15px 24px), ${base}` };
+    case "leopard":
+      return { background: `radial-gradient(circle at 30% 40%, transparent 0 5px, ${acc} 6px 8px, transparent 9px), radial-gradient(circle at 68% 66%, transparent 0 5px, ${acc} 6px 8px, transparent 9px), ${base}` };
+    case "stars":
+      return { background: `radial-gradient(circle at 28% 38%, ${acc} 0 4px, transparent 5px), radial-gradient(circle at 66% 62%, ${acc} 0 5px, transparent 6px), radial-gradient(circle at 84% 26%, ${acc} 0 3px, transparent 4px), ${base}` };
+    case "carbon":
+      return { background: `repeating-conic-gradient(${acc} 0% 25%, ${base} 0% 50%) 0 0/10px 10px` };
+    case "neon":
+      return { background: `repeating-linear-gradient(90deg, ${base} 0 12px, ${acc} 12px 16px)`, boxShadow: `inset 0 0 12px ${acc}` };
+    case "woodgrain":
+      return { background: `repeating-linear-gradient(93deg, ${base} 0 9px, ${acc} 9px 11px, ${base} 11px 20px)` };
+    case "flag":
+      return { background: `linear-gradient(90deg, ${acc} 0 38%, transparent 38%), repeating-linear-gradient(0deg, ${base} 0 8px, ${acc} 8px 16px)` };
+    case "lightning":
+      return { background: `linear-gradient(115deg, transparent 42%, ${acc} 42% 52%, transparent 52% 58%, ${acc} 58% 66%, transparent 66%), ${base}` };
+    case "stripe":
+      return { background: `linear-gradient(180deg, ${base} 36%, ${acc} 36% 64%, ${base} 64%)` };
+    default:
+      return { background: `linear-gradient(135deg, ${base} 55%, ${acc} 55%)` };
+  }
 }
 
 export function App() {
@@ -110,6 +172,8 @@ export function App() {
     pending: null as SwingResult | null,
     pitchStartAt: 0,
     pointUntil: 0,
+    customizeOrbit: 0,
+    customizeZoom: 1,
     tiltBase: null as { gamma: number; beta: number } | null,
   });
 
@@ -627,6 +691,8 @@ export function App() {
           stadium: stadiumRef.current,
           replayShot: e.phase === "replay" ? e.replayShot : -1,
           replayT: e.replayT,
+          customizeOrbit: e.customizeOrbit,
+          customizeZoom: e.customizeZoom,
         };
         renderer.draw(scene, rawDt);
       } catch (err) {
@@ -643,7 +709,7 @@ export function App() {
   }, [afterPlay, finishGame, resolvePlay, startPitch, syncHud]);
 
   // ---- input ----------------------------------------------------------
-  const pointer = useRef<{ downAt: number; x: number; y: number; sx: number; sy: number; moved: boolean } | null>(null);
+  const pointer = useRef<{ downAt: number; x: number; y: number; sx: number; sy: number; moved: boolean; customize?: boolean } | null>(null);
 
   const aimFromPointer = useCallback((clientX: number, clientY: number) => {
     const canvas = canvasRef.current;
@@ -753,7 +819,13 @@ export function App() {
           aria-label="Home Run Battle stadium. Drag or move to aim the oval, tap or press Space to swing."
           className="absolute inset-0 h-full w-full touch-none"
           onPointerMove={(ev) => {
-            if (screen === "game" && ev.pointerType === "mouse") {
+            if (screen === "customize" && pointer.current?.customize) {
+              engine.current.customizeOrbit = clamp(
+                engine.current.customizeOrbit + (ev.clientX - pointer.current.x) * 0.008,
+                -2.4, 2.4);
+              pointer.current.x = ev.clientX;
+              pointer.current.y = ev.clientY;
+            } else if (screen === "game" && ev.pointerType === "mouse") {
               aimFromPointer(ev.clientX, ev.clientY);
             } else if (screen === "game" && pointer.current) {
               const rect = ev.currentTarget.getBoundingClientRect();
@@ -769,13 +841,19 @@ export function App() {
               pointer.current.moved = true;
             }
           }}
+          onWheel={(ev) => {
+            if (screen === "customize") {
+              engine.current.customizeZoom = clamp(
+                engine.current.customizeZoom * (ev.deltaY < 0 ? 1.09 : 0.92), 0.65, 1.9);
+            }
+          }}
           onPointerDown={(ev) => {
             sfx.ensureAudio();
             if (screen === "game" && pointer.current && ev.pointerType !== "mouse") {
               swing(); // second finger taps while the first drags the oval
               return;
             }
-            pointer.current = { downAt: performance.now(), x: ev.clientX, y: ev.clientY, sx: ev.clientX, sy: ev.clientY, moved: false };
+            pointer.current = { downAt: performance.now(), x: ev.clientX, y: ev.clientY, sx: ev.clientX, sy: ev.clientY, moved: false, customize: screen === "customize" };
             if (screen === "game" && ev.pointerType === "mouse") {
               aimFromPointer(ev.clientX, ev.clientY);
               swing();
@@ -989,7 +1067,7 @@ export function App() {
                   <button
                     type="button"
                     aria-label="Customize your slugger"
-                    onClick={() => { sfx.ensureAudio(); setScreen("customize"); }}
+                    onClick={() => { sfx.ensureAudio(); engine.current.customizeOrbit = 0; engine.current.customizeZoom = 1; setScreen("customize"); }}
                     className="min-h-10 rounded-2xl bg-black/60 text-sm font-black backdrop-blur active:scale-[0.98]"
                   >
                     👕 Slugger
@@ -1084,6 +1162,29 @@ export function App() {
                     ● {profile?.goldBalls.toLocaleString() ?? "…"}
                   </span>
                 </div>
+                {/* Fictional stadium sponsors, same brands as the boards */}
+                <div className="mt-2 flex gap-1.5" aria-label="Stadium sponsors">
+                  {[0, 1, 2].map((i) => {
+                    const brand = BRANDS[(i + category.length) % BRANDS.length] as (typeof BRANDS)[number];
+                    return (
+                      <div
+                        key={brand.id}
+                        className="min-w-0 flex-1 rounded-lg px-2 py-1"
+                        style={{ background: brand.bg, color: brand.fg }}
+                      >
+                        <span className="block truncate text-[10px] font-black leading-tight">
+                          {brand.name} <span className="font-bold opacity-60">AD</span>
+                        </span>
+                        <span className="block truncate text-[9px] font-semibold leading-tight opacity-85">
+                          {brand.tagline}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+                <p className="mt-1.5 text-center text-[11px] font-bold text-white/60">
+                  Drag to rotate your slugger · scroll to zoom · sign a sponsor to wear its patch
+                </p>
                 {profile && (
                   <div className="mt-2 grid grid-cols-2 gap-3 text-xs font-bold">
                     <div>
@@ -1150,11 +1251,7 @@ export function App() {
                         <span
                           aria-hidden
                           className="block h-9 rounded-xl border border-black/30"
-                          style={{
-                            background: item.color === "transparent"
-                              ? "repeating-linear-gradient(45deg,#334155 0 8px,#1e293b 8px 16px)"
-                              : `linear-gradient(135deg, ${item.color} 55%, ${item.accent ?? item.color} 55%)`,
-                          }}
+                          style={swatchStyle(item)}
                         />
                         <span className="mt-1.5 block text-sm font-black leading-tight">{item.name}</span>
                         <span className="block text-xs font-bold text-white/75">
@@ -1285,7 +1382,7 @@ export function App() {
                 <button
                   type="button"
                   aria-label="Customize your slugger with your Gold Balls"
-                  onClick={() => setScreen("customize")}
+                  onClick={() => { engine.current.customizeOrbit = 0; engine.current.customizeZoom = 1; setScreen("customize"); }}
                   className="mt-2 min-h-11 w-full rounded-2xl bg-white/12 font-black active:scale-[0.99]"
                 >
                   👕 Spend Gold Balls on your slugger

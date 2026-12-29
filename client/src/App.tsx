@@ -293,6 +293,8 @@ export function App() {
     pointUntil: 0,
     customizeOrbit: 0,
     customizeZoom: 1,
+    customizePanX: 0,
+    customizePanY: 0,
     customizeSwingT: -1,
     pendingBonuses: [] as Bonus[],
     replayFinalePlayed: false,
@@ -771,8 +773,13 @@ export function App() {
               if (e.phase === "replay") {
                 const pkg = e.replayPackage;
                 e.replayT += rawDt;
-                // Slow-mo swing through contact and into the wrap.
-                e.swingT = Math.min(0.6, e.replayT * 0.22);
+                // Slow-mo swing: constant rate into contact at
+                // replayT=0.5 (swingT 0.11), then an exponential
+                // settle into the follow-through with matched
+                // derivative at contact — no freeze, no snap.
+                e.swingT = e.replayT < 0.5
+                  ? e.replayT * 0.22
+                  : 0.11 + 0.45 * (1 - Math.exp(-(e.replayT - 0.5) * 0.49));
                 if (!e.replayLaunched && e.replayT >= 0.5 && e.lastResult) {
                   e.replayLaunched = true;
                   e.flight = launchFlight(e.lastResult);
@@ -986,6 +993,8 @@ export function App() {
           releaseYM: 0.9 + (e.pitch?.releaseY ?? e.pitcher.releaseY) * 1.5,
           customizeOrbit: e.customizeOrbit,
           customizeZoom: e.customizeZoom,
+          customizePanX: e.customizePanX,
+          customizePanY: e.customizePanY,
           batterHand: (effectiveSlugger.handedness === "hand-left" ? "L" : "R") as "R" | "L",
           combo: s?.streak ?? 0,
           element: elementFor(effectiveSlugger),
@@ -1010,6 +1019,9 @@ export function App() {
 
   // ---- input ----------------------------------------------------------
   const pointer = useRef<{ downAt: number; x: number; y: number; sx: number; sy: number; moved: boolean; customize?: boolean } | null>(null);
+  /** Customize gestures: 1 finger rotate, 2 fingers pinch-zoom + pan. */
+  const touchPts = useRef(new Map<number, { x: number; y: number }>());
+  const pinch = useRef<{ dist: number; cx: number; cy: number } | null>(null);
 
   const aimFromPointer = useCallback((clientX: number, clientY: number) => {
     const canvas = canvasRef.current;
@@ -1101,6 +1113,14 @@ export function App() {
       swingSamples: (aimX = 0, aimY = 0.5) => sampleSwing(aimX, aimY),
       previewItem: (id: string) => { const it = findItem(id); if (it) { setCategory(it.category); setPreview(it); setScreen("customize"); } },
       customize: () => setScreen("customize"),
+      stats: () => setScreen("stats"),
+      menu: () => setScreen("menu"),
+      setView: (zoom = 1, panY = 0, orbit = 0, panX = 0) => {
+        engine.current.customizeZoom = zoom;
+        engine.current.customizePanY = panY;
+        engine.current.customizeOrbit = orbit;
+        engine.current.customizePanX = panX;
+      },
       gripCam: (on = true) => { engine.current.gripCam = on; },
       hint: () => specialHintRef.current,
       state: () => ({
@@ -1132,12 +1152,37 @@ export function App() {
           aria-label="Home Run Battle stadium. Drag or move to aim the oval, tap or press Space to swing."
           className="absolute inset-0 h-full w-full touch-none"
           onPointerMove={(ev) => {
-            if (screen === "customize" && pointer.current?.customize) {
-              engine.current.customizeOrbit = clamp(
-                engine.current.customizeOrbit + (ev.clientX - pointer.current.x) * 0.008,
-                -2.4, 2.4);
-              pointer.current.x = ev.clientX;
-              pointer.current.y = ev.clientY;
+            if (screen === "customize") {
+              const pts = touchPts.current;
+              if (pts.has(ev.pointerId)) pts.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+              if (pts.size >= 2) {
+                // Pinch to zoom, two-finger drag to pan.
+                const [a, b] = [...pts.values()] as [{ x: number; y: number }, { x: number; y: number }];
+                const dist = Math.hypot(a.x - b.x, a.y - b.y);
+                const cx = (a.x + b.x) / 2;
+                const cy = (a.y + b.y) / 2;
+                if (pinch.current && pinch.current.dist > 0) {
+                  engine.current.customizeZoom = clamp(
+                    engine.current.customizeZoom * (dist / pinch.current.dist), 0.5, 3);
+                  engine.current.customizePanX = clamp(
+                    engine.current.customizePanX - (cx - pinch.current.cx) * 0.004, -1.2, 1.2);
+                  engine.current.customizePanY = clamp(
+                    engine.current.customizePanY + (cy - pinch.current.cy) * 0.004, -1.1, 1.1);
+                }
+                pinch.current = { dist, cx, cy };
+                return;
+              }
+              if (pointer.current?.customize) {
+                // One finger: drag sideways to rotate, up/down to pan.
+                engine.current.customizeOrbit = clamp(
+                  engine.current.customizeOrbit + (ev.clientX - pointer.current.x) * 0.008,
+                  -2.6, 2.6);
+                engine.current.customizePanY = clamp(
+                  engine.current.customizePanY + (ev.clientY - pointer.current.y) * 0.0022,
+                  -1.1, 1.1);
+                pointer.current.x = ev.clientX;
+                pointer.current.y = ev.clientY;
+              }
             } else if (screen === "game" && ev.pointerType === "mouse") {
               aimFromPointer(ev.clientX, ev.clientY);
             } else if (screen === "game" && pointer.current) {
@@ -1157,11 +1202,15 @@ export function App() {
           onWheel={(ev) => {
             if (screen === "customize") {
               engine.current.customizeZoom = clamp(
-                engine.current.customizeZoom * (ev.deltaY < 0 ? 1.09 : 0.92), 0.65, 1.9);
+                engine.current.customizeZoom * (ev.deltaY < 0 ? 1.09 : 0.92), 0.5, 3);
             }
           }}
           onPointerDown={(ev) => {
             sfx.ensureAudio();
+            if (screen === "customize") {
+              touchPts.current.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+              if (touchPts.current.size >= 2) pinch.current = null;
+            }
             if (screen === "game" && pointer.current && ev.pointerType !== "mouse") {
               swing(); // second finger taps while the first drags the oval
               return;
@@ -1173,6 +1222,8 @@ export function App() {
             }
           }}
           onPointerUp={(ev) => {
+            touchPts.current.delete(ev.pointerId);
+            if (touchPts.current.size < 2) pinch.current = null;
             const p = pointer.current;
             pointer.current = null;
             if (screen !== "game" || !p || ev.pointerType === "mouse") return;
@@ -1182,6 +1233,11 @@ export function App() {
             const quickTap = performance.now() - p.downAt < 500 &&
               Math.hypot(ev.clientX - p.sx, ev.clientY - p.sy) < 38;
             if (quickTap) swing(p.downAt);
+          }}
+          onPointerCancel={(ev) => {
+            touchPts.current.delete(ev.pointerId);
+            pinch.current = null;
+            pointer.current = null;
           }}
         />
 
@@ -1598,8 +1654,8 @@ export function App() {
                   <button
                     type="button"
                     aria-label="Customize your slugger"
-                    onClick={() => { sfx.ensureAudio(); engine.current.customizeOrbit = 0; engine.current.customizeZoom = 1; setScreen("customize"); }}
-                    className="min-h-10 rounded-2xl bg-black/60 text-sm font-black backdrop-blur active:scale-[0.98]"
+                    onClick={() => { sfx.ensureAudio(); engine.current.customizeOrbit = 0; engine.current.customizeZoom = 1; engine.current.customizePanX = 0; engine.current.customizePanY = 0; setScreen("customize"); }}
+                    className="min-h-9 whitespace-nowrap rounded-xl bg-black/60 px-1 text-[12px] font-black backdrop-blur active:scale-[0.98]"
                   >
                     👕 Slugger
                   </button>
@@ -1607,7 +1663,7 @@ export function App() {
                     type="button"
                     aria-label="View your stats"
                     onClick={() => setScreen("stats")}
-                    className="min-h-10 rounded-2xl bg-black/60 text-sm font-black backdrop-blur active:scale-[0.98]"
+                    className="min-h-9 whitespace-nowrap rounded-xl bg-black/60 px-1 text-[12px] font-black backdrop-blur active:scale-[0.98]"
                   >
                     📊 Stats
                   </button>
@@ -1615,7 +1671,7 @@ export function App() {
                     type="button"
                     aria-label={tiltOn ? "Turn tilt aiming off" : "Turn tilt aiming on"}
                     onClick={enableTilt}
-                    className={`min-h-10 rounded-2xl text-sm font-black backdrop-blur active:scale-[0.98] ${tiltOn ? "bg-[#2e9e4f]" : "bg-black/60"}`}
+                    className={`min-h-9 whitespace-nowrap rounded-xl px-1 text-[12px] font-black backdrop-blur active:scale-[0.98] ${tiltOn ? "bg-[#2e9e4f]" : "bg-black/60"}`}
                   >
                     📱 Tilt {tiltOn ? "on" : "aim"}
                   </button>
@@ -1624,7 +1680,7 @@ export function App() {
                     aria-label="How to play, critical shots and item balls"
                     aria-expanded={showHelp}
                     onClick={() => { sfx.ensureAudio(); sfx.uiBlip(); setShowHelp((v) => !v); }}
-                    className={`min-h-10 rounded-2xl text-sm font-black backdrop-blur active:scale-[0.98] ${showHelp ? "bg-[#ffc61a] text-[#451a03]" : "bg-black/60"}`}
+                    className={`min-h-9 whitespace-nowrap rounded-xl px-1 text-[12px] font-black backdrop-blur active:scale-[0.98] ${showHelp ? "bg-[#ffc61a] text-[#451a03]" : "bg-black/60"}`}
                   >
                     ❓ Help
                   </button>
@@ -1777,18 +1833,27 @@ export function App() {
               : "";
             return (
             <section aria-label="Customize your slugger" className="px-3 pb-safe">
-              <div className="mx-auto max-w-xl rounded-3xl bg-[#0b1e3a]/94 p-2.5 shadow-2xl backdrop-blur">
-                <div className="flex items-center justify-between gap-2">
-                  <h2 className="text-base font-black italic leading-none">
+              <div className="mx-auto flex max-h-[56dvh] max-w-xl flex-col overflow-hidden rounded-3xl bg-[#0b1e3a]/94 p-2.5 pb-2 shadow-2xl backdrop-blur">
+                <div className="flex shrink-0 items-center justify-between gap-2">
+                  <h2 className="min-w-0 truncate text-sm font-black italic leading-none">
                     YOUR SLUGGER
                     <span className="ml-2 align-middle text-[10px] font-bold not-italic text-white/60">
-                      {CATEGORIES.length} categories · {CATALOG.length - 3} designs
+                      {CATEGORIES.length} cats · {CATALOG.length - 3} designs
                     </span>
                   </h2>
-                  <span className="text-sm font-black text-[#ffc61a]">
+                  <span className="shrink-0 whitespace-nowrap text-[13px] font-black text-[#ffc61a]">
                     ● {profile?.goldBalls.toLocaleString() ?? "…"}
                   </span>
+                  <button
+                    type="button"
+                    aria-label="Close slugger editor and back to main menu"
+                    onClick={() => { setPreview(null); setGripUi(false); engine.current.gripCam = false; sfx.setCrowdDensity(0.35); setScreen("menu"); }}
+                    className="min-h-8 shrink-0 whitespace-nowrap rounded-full bg-white/15 px-2.5 text-[12px] font-black active:scale-95"
+                  >
+                    ✕ Close
+                  </button>
                 </div>
+                <div className="min-h-0 flex-1 overflow-y-auto pr-0.5">
                 {profile && (
                   <div className="mt-1.5 flex items-center gap-3 text-[11px] font-black">
                     <span className="flex flex-1 items-center gap-1.5">
@@ -1842,7 +1907,7 @@ export function App() {
                         aria-selected={category === c.id}
                         aria-label={`Show ${c.label} options, ${count} designs`}
                         onClick={() => { setCategory(c.id); setPreview(null); }}
-                        className={`min-h-9 shrink-0 whitespace-nowrap rounded-full px-2.5 text-[13px] font-black ${
+                        className={`min-h-8 shrink-0 whitespace-nowrap rounded-full px-2.5 text-[12px] font-black ${
                           category === c.id ? "bg-[#ffc61a] text-[#451a03]" : "bg-white/12 text-white"
                         }`}
                       >
@@ -1851,7 +1916,7 @@ export function App() {
                     );
                   })}
                 </div>
-                <div className="mt-1 grid max-h-[16.5vh] grid-cols-3 gap-1.5 overflow-y-auto pr-1" aria-label={`${category} designs, tap to preview`}>
+                <div className="mt-1 grid grid-cols-3 gap-1.5 pr-0.5" aria-label={`${category} designs, tap to preview`}>
                   {categoryItems.map((item) => {
                     const owned = item.price === 0 || (profile?.unlocks.includes(item.id) ?? false);
                     const equipped = profile?.slugger[item.category] === item.id;
@@ -1915,7 +1980,7 @@ export function App() {
                         type="button"
                         aria-label="Clear preview"
                         onClick={() => setPreview(null)}
-                        className="min-h-10 shrink-0 rounded-xl bg-white/15 px-2.5 text-[12px] font-black active:scale-95"
+                        className="min-h-9 shrink-0 whitespace-nowrap rounded-xl bg-white/15 px-2.5 text-[12px] font-black active:scale-95"
                       >
                         ✕
                       </button>
@@ -1937,7 +2002,7 @@ export function App() {
                         if (selOwned) equip.mutate(selected.id);
                         else buy.mutate(selected.id);
                       }}
-                      className={`min-h-11 shrink-0 whitespace-nowrap rounded-xl px-3 text-[13px] font-black active:scale-[0.98] ${
+                      className={`min-h-9 shrink-0 whitespace-nowrap rounded-xl px-3 text-[12px] font-black active:scale-[0.98] ${
                         selEquipped
                           ? "bg-white/15 text-white/70"
                           : !selOwned && !selAfford
@@ -1955,58 +2020,53 @@ export function App() {
                     </button>
                   </div>
                 )}
-                <div className="mt-1.5 flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    aria-label="Rotate slugger left"
-                    onClick={() => { engine.current.customizeOrbit = clamp(engine.current.customizeOrbit - 0.45, -2.4, 2.4); }}
-                    className="min-h-10 rounded-xl bg-white/12 px-2.5 text-sm font-black active:scale-95"
-                  >
-                    ⟲
-                  </button>
-                  <button
-                    type="button"
-                    aria-label="Rotate slugger right"
-                    onClick={() => { engine.current.customizeOrbit = clamp(engine.current.customizeOrbit + 0.45, -2.4, 2.4); }}
-                    className="min-h-10 rounded-xl bg-white/12 px-2.5 text-sm font-black active:scale-95"
-                  >
-                    ⟳
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={gripUi ? "Hide grip close-up" : "Show grip close-up of hands on the bat"}
-                    aria-pressed={gripUi}
-                    onClick={() => {
-                      const on = !gripUi;
-                      setGripUi(on);
-                      engine.current.gripCam = on;
-                    }}
-                    className={`min-h-10 rounded-xl px-2.5 text-[13px] font-black active:scale-95 ${
-                      gripUi ? "bg-[#ffc61a] text-[#451a03]" : "bg-white/12"
-                    }`}
-                  >
-                    🧤 Grip
-                  </button>
-                  <button
-                    type="button"
-                    aria-label="Test swing with previewed gear"
-                    onClick={() => { sfx.ensureAudio(); sfx.swingWhoosh(); engine.current.customizeSwingT = 0; }}
-                    className="min-h-10 flex-1 rounded-xl bg-[#e63946] text-[13px] font-black italic active:scale-[0.98]"
-                  >
-                    ⚾ Test swing
-                  </button>
-                  <button
-                    type="button"
-                    aria-label="Back to main menu"
-                    onClick={() => { setPreview(null); setGripUi(false); engine.current.gripCam = false; sfx.setCrowdDensity(0.35); setScreen("menu"); }}
-                    className="min-h-10 flex-1 rounded-xl bg-[#ffc61a] text-[13px] font-black text-[#451a03] active:scale-[0.98]"
-                  >
-                    Done — to the plate
-                  </button>
                 </div>
-                <p className="mt-1 text-center text-[10px] font-semibold leading-tight text-white/55">
-                  Tap a design to preview it on your slugger · drag to rotate · Gold Balls only, earned by playing
-                </p>
+                {/* Sticky action bar: always pinned to the panel
+                    bottom — Done can never scroll or slide off. */}
+                <div className="sticky bottom-0 shrink-0 border-t border-white/12 bg-[#0b1e3a] pt-1.5">
+                  <div className="flex items-center gap-1" role="group" aria-label="Slugger view controls: rotate, zoom, pan">
+                    <button type="button" aria-label="Rotate slugger left"
+                      onClick={() => { engine.current.customizeOrbit = clamp(engine.current.customizeOrbit - 0.45, -2.6, 2.6); }}
+                      className="min-h-8 shrink-0 whitespace-nowrap rounded-lg bg-white/12 px-2 text-[12px] font-black active:scale-95">⟲</button>
+                    <button type="button" aria-label="Rotate slugger right"
+                      onClick={() => { engine.current.customizeOrbit = clamp(engine.current.customizeOrbit + 0.45, -2.6, 2.6); }}
+                      className="min-h-8 shrink-0 whitespace-nowrap rounded-lg bg-white/12 px-2 text-[12px] font-black active:scale-95">⟳</button>
+                    <button type="button" aria-label="Zoom out"
+                      onClick={() => { engine.current.customizeZoom = clamp(engine.current.customizeZoom * 0.8, 0.5, 3); }}
+                      className="min-h-8 shrink-0 whitespace-nowrap rounded-lg bg-white/12 px-2 text-[12px] font-black active:scale-95">−</button>
+                    <button type="button" aria-label="Zoom in"
+                      onClick={() => { engine.current.customizeZoom = clamp(engine.current.customizeZoom * 1.25, 0.5, 3); }}
+                      className="min-h-8 shrink-0 whitespace-nowrap rounded-lg bg-white/12 px-2 text-[12px] font-black active:scale-95">＋</button>
+                    <button type="button" aria-label="Pan view up"
+                      onClick={() => { engine.current.customizePanY = clamp(engine.current.customizePanY + 0.18, -1.1, 1.1); }}
+                      className="min-h-8 shrink-0 whitespace-nowrap rounded-lg bg-white/12 px-2 text-[12px] font-black active:scale-95">↑</button>
+                    <button type="button" aria-label="Pan view down"
+                      onClick={() => { engine.current.customizePanY = clamp(engine.current.customizePanY - 0.18, -1.1, 1.1); }}
+                      className="min-h-8 shrink-0 whitespace-nowrap rounded-lg bg-white/12 px-2 text-[12px] font-black active:scale-95">↓</button>
+                    <button type="button" aria-label="Full body view, head to feet"
+                      onClick={() => { setGripUi(false); engine.current.gripCam = false; engine.current.customizeOrbit = 0; engine.current.customizeZoom = 1; engine.current.customizePanX = 0; engine.current.customizePanY = 0; }}
+                      className="min-h-8 shrink-0 whitespace-nowrap rounded-lg bg-white/12 px-2 text-[11px] font-black active:scale-95">Full</button>
+                    <button type="button" aria-label="Face and hat close-up view"
+                      onClick={() => { setGripUi(false); engine.current.gripCam = false; engine.current.customizeOrbit = 0; engine.current.customizeZoom = 2.6; engine.current.customizePanX = 0; engine.current.customizePanY = 0; }}
+                      className="min-h-8 shrink-0 whitespace-nowrap rounded-lg bg-white/12 px-2 text-[11px] font-black active:scale-95">Face</button>
+                    <button type="button"
+                      aria-label={gripUi ? "Hide grip close-up" : "Show grip close-up of hands on the bat"}
+                      aria-pressed={gripUi}
+                      onClick={() => { const on = !gripUi; setGripUi(on); engine.current.gripCam = on; }}
+                      className={`min-h-8 shrink-0 whitespace-nowrap rounded-lg px-2 text-[11px] font-black active:scale-95 ${gripUi ? "bg-[#ffc61a] text-[#451a03]" : "bg-white/12"}`}>🧤 Grip</button>
+                  </div>
+                  <div className="mt-1.5 flex items-center gap-1.5">
+                    <button type="button" aria-label="Test swing with previewed gear"
+                      onClick={() => { sfx.ensureAudio(); sfx.swingWhoosh(); engine.current.customizeSwingT = 0; }}
+                      className="min-h-10 min-w-0 flex-1 whitespace-nowrap rounded-xl bg-[#e63946] px-2 text-[12px] font-black italic active:scale-[0.98]">⚾ Test swing</button>
+                    <button type="button" aria-label="Done, back to main menu"
+                      onClick={() => { setPreview(null); setGripUi(false); engine.current.gripCam = false; sfx.setCrowdDensity(0.35); setScreen("menu"); }}
+                      className="min-h-10 min-w-0 flex-1 whitespace-nowrap rounded-xl bg-[#ffc61a] px-2 text-[12px] font-black text-[#451a03] active:scale-[0.98]">✓ Done</button>
+                  </div>
+                  <p className="mt-1 truncate text-center text-[10px] font-semibold leading-tight text-white/55">
+                    Tap to preview · drag rotate · pinch zoom · 2-finger pan
+                  </p>
+                </div>
               </div>
             </section>
             );
@@ -2014,8 +2074,14 @@ export function App() {
 
           {screen === "stats" && (
             <section aria-label="Your stats" className="px-3 pb-safe">
-              <div className="mx-auto max-w-xl rounded-3xl bg-[#0b1e3a]/92 p-4 shadow-2xl backdrop-blur">
-                <h2 className="text-xl font-black italic">SLUGGER STATS</h2>
+              <div className="mx-auto flex max-h-[68dvh] max-w-xl flex-col overflow-hidden rounded-3xl bg-[#0b1e3a]/94 p-3 pb-2 shadow-2xl backdrop-blur">
+                <div className="flex shrink-0 items-center justify-between gap-2">
+                  <h2 className="text-base font-black italic leading-none">SLUGGER STATS</h2>
+                  <button type="button" aria-label="Close stats and back to main menu"
+                    onClick={() => setScreen("menu")}
+                    className="min-h-8 shrink-0 whitespace-nowrap rounded-full bg-white/15 px-2.5 text-[12px] font-black active:scale-95">✕ Close</button>
+                </div>
+                <div className="min-h-0 flex-1 overflow-y-auto pr-0.5">
                 {profile && stats ? (
                   <>
                     <p className="mt-1 text-sm font-bold text-white/80">
@@ -2069,14 +2135,13 @@ export function App() {
                 ) : (
                   <p className="mt-2 text-sm font-semibold text-white/75">Loading…</p>
                 )}
-                <button
-                  type="button"
-                  aria-label="Back to main menu"
-                  onClick={() => setScreen("menu")}
-                  className="mt-3 min-h-12 w-full rounded-2xl bg-[#ffc61a] text-lg font-black text-[#451a03] active:scale-[0.99]"
-                >
-                  Back
-                </button>
+                </div>
+                {/* Sticky footer: Back always pinned to the bottom. */}
+                <div className="sticky bottom-0 shrink-0 border-t border-white/12 bg-[#0b1e3a] pt-2">
+                  <button type="button" aria-label="Back to main menu"
+                    onClick={() => setScreen("menu")}
+                    className="min-h-10 w-full whitespace-nowrap rounded-xl bg-[#ffc61a] px-3 text-[13px] font-black text-[#451a03] active:scale-[0.99]">← Back</button>
+                </div>
               </div>
             </section>
           )}
@@ -2114,7 +2179,7 @@ export function App() {
                     type="button"
                     aria-label={`Play ${MODE_INFO[hud.mode].name} again`}
                     onClick={() => startMode(hud.mode)}
-                    className="min-h-13 rounded-2xl bg-[#e63946] py-3 text-lg font-black active:scale-[0.98]"
+                    className="min-h-10 whitespace-nowrap rounded-xl bg-[#e63946] px-2 py-2 text-[13px] font-black active:scale-[0.98]"
                   >
                     Play again
                   </button>
@@ -2122,7 +2187,7 @@ export function App() {
                     type="button"
                     aria-label="Back to main menu"
                     onClick={() => setScreen("menu")}
-                    className="min-h-13 rounded-2xl bg-[#ffc61a] py-3 text-lg font-black text-[#451a03] active:scale-[0.98]"
+                    className="min-h-10 whitespace-nowrap rounded-xl bg-[#ffc61a] px-2 py-2 text-[13px] font-black text-[#451a03] active:scale-[0.98]"
                   >
                     Main menu
                   </button>
@@ -2130,10 +2195,10 @@ export function App() {
                 <button
                   type="button"
                   aria-label="Customize your slugger with your Gold Balls"
-                  onClick={() => { engine.current.customizeOrbit = 0; engine.current.customizeZoom = 1; setScreen("customize"); }}
-                  className="mt-2 min-h-11 w-full rounded-2xl bg-white/12 font-black active:scale-[0.99]"
+                  onClick={() => { engine.current.customizeOrbit = 0; engine.current.customizeZoom = 1; engine.current.customizePanX = 0; engine.current.customizePanY = 0; setScreen("customize"); }}
+                  className="mt-2 min-h-9 w-full whitespace-nowrap rounded-xl bg-white/12 px-2 text-[12px] font-black active:scale-[0.99]"
                 >
-                  👕 Spend Gold Balls on your slugger
+                  👕 Spend Gold Balls
                 </button>
               </div>
             </section>

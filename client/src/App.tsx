@@ -41,6 +41,9 @@ interface Banner { title: string; sub: string; tone: "gold" | "red" | "white" }
 interface Award { gold: number; rank: number }
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+/** Wrap an orbit angle to [-PI, PI] so the slugger editor can rotate
+ *  a full 360° forever in either direction (was clamped at ±149°). */
+const wrapOrbit = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 
 function lookFromSlugger(slugger: Record<string, string>): Look {
   const get = (cat: Category) => findItem(slugger[cat] ?? DEFAULT_SLUGGER[cat]);
@@ -292,6 +295,7 @@ export function App() {
     pitchStartAt: 0,
     pointUntil: 0,
     customizeOrbit: 0,
+    customizePolar: 0,
     customizeZoom: 1,
     customizePanX: 0,
     customizePanY: 0,
@@ -992,6 +996,7 @@ export function App() {
           pitcherDelivery: e.pitcher.delivery,
           releaseYM: 0.9 + (e.pitch?.releaseY ?? e.pitcher.releaseY) * 1.5,
           customizeOrbit: e.customizeOrbit,
+          customizePolar: e.customizePolar,
           customizeZoom: e.customizeZoom,
           customizePanX: e.customizePanX,
           customizePanY: e.customizePanY,
@@ -1115,11 +1120,12 @@ export function App() {
       customize: () => setScreen("customize"),
       stats: () => setScreen("stats"),
       menu: () => setScreen("menu"),
-      setView: (zoom = 1, panY = 0, orbit = 0, panX = 0) => {
+      setView: (zoom = 1, panY = 0, orbit = 0, panX = 0, polar = 0) => {
         engine.current.customizeZoom = zoom;
         engine.current.customizePanY = panY;
-        engine.current.customizeOrbit = orbit;
+        engine.current.customizeOrbit = wrapOrbit(orbit);
         engine.current.customizePanX = panX;
+        engine.current.customizePolar = clamp(polar, -0.5, 0.9);
       },
       gripCam: (on = true) => { engine.current.gripCam = on; },
       hint: () => specialHintRef.current,
@@ -1173,13 +1179,15 @@ export function App() {
                 return;
               }
               if (pointer.current?.customize) {
-                // One finger: drag sideways to rotate, up/down to pan.
-                engine.current.customizeOrbit = clamp(
-                  engine.current.customizeOrbit + (ev.clientX - pointer.current.x) * 0.008,
-                  -2.6, 2.6);
-                engine.current.customizePanY = clamp(
-                  engine.current.customizePanY + (ev.clientY - pointer.current.y) * 0.0022,
-                  -1.1, 1.1);
+                // One finger: drag sideways to orbit a full 360°
+                // (unrestricted, wraps around), up/down to tilt the
+                // camera polar angle within sensible limits. Pan is
+                // two-finger drag / the arrow buttons.
+                engine.current.customizeOrbit = wrapOrbit(
+                  engine.current.customizeOrbit + (ev.clientX - pointer.current.x) * 0.009);
+                engine.current.customizePolar = clamp(
+                  engine.current.customizePolar + (ev.clientY - pointer.current.y) * 0.004,
+                  -0.5, 0.9);
                 pointer.current.x = ev.clientX;
                 pointer.current.y = ev.clientY;
               }
@@ -1654,7 +1662,7 @@ export function App() {
                   <button
                     type="button"
                     aria-label="Customize your slugger"
-                    onClick={() => { sfx.ensureAudio(); engine.current.customizeOrbit = 0; engine.current.customizeZoom = 1; engine.current.customizePanX = 0; engine.current.customizePanY = 0; setScreen("customize"); }}
+                    onClick={() => { sfx.ensureAudio(); engine.current.customizeOrbit = 0; engine.current.customizePolar = 0; engine.current.customizeZoom = 1; engine.current.customizePanX = 0; engine.current.customizePanY = 0; setScreen("customize"); }}
                     className="min-h-9 whitespace-nowrap rounded-xl bg-black/60 px-1 text-[12px] font-black backdrop-blur active:scale-[0.98]"
                   >
                     👕 Slugger
@@ -2026,10 +2034,10 @@ export function App() {
                 <div className="sticky bottom-0 shrink-0 border-t border-white/12 bg-[#0b1e3a] pt-1.5">
                   <div className="flex items-center gap-1" role="group" aria-label="Slugger view controls: rotate, zoom, pan">
                     <button type="button" aria-label="Rotate slugger left"
-                      onClick={() => { engine.current.customizeOrbit = clamp(engine.current.customizeOrbit - 0.45, -2.6, 2.6); }}
+                      onClick={() => { engine.current.customizeOrbit = wrapOrbit(engine.current.customizeOrbit - 0.45); }}
                       className="min-h-8 shrink-0 whitespace-nowrap rounded-lg bg-white/12 px-2 text-[12px] font-black active:scale-95">⟲</button>
                     <button type="button" aria-label="Rotate slugger right"
-                      onClick={() => { engine.current.customizeOrbit = clamp(engine.current.customizeOrbit + 0.45, -2.6, 2.6); }}
+                      onClick={() => { engine.current.customizeOrbit = wrapOrbit(engine.current.customizeOrbit + 0.45); }}
                       className="min-h-8 shrink-0 whitespace-nowrap rounded-lg bg-white/12 px-2 text-[12px] font-black active:scale-95">⟳</button>
                     <button type="button" aria-label="Zoom out"
                       onClick={() => { engine.current.customizeZoom = clamp(engine.current.customizeZoom * 0.8, 0.5, 3); }}
@@ -2044,10 +2052,10 @@ export function App() {
                       onClick={() => { engine.current.customizePanY = clamp(engine.current.customizePanY - 0.18, -1.1, 1.1); }}
                       className="min-h-8 shrink-0 whitespace-nowrap rounded-lg bg-white/12 px-2 text-[12px] font-black active:scale-95">↓</button>
                     <button type="button" aria-label="Full body view, head to feet"
-                      onClick={() => { setGripUi(false); engine.current.gripCam = false; engine.current.customizeOrbit = 0; engine.current.customizeZoom = 1; engine.current.customizePanX = 0; engine.current.customizePanY = 0; }}
+                      onClick={() => { setGripUi(false); engine.current.gripCam = false; engine.current.customizeOrbit = 0; engine.current.customizePolar = 0; engine.current.customizeZoom = 1; engine.current.customizePanX = 0; engine.current.customizePanY = 0; }}
                       className="min-h-8 shrink-0 whitespace-nowrap rounded-lg bg-white/12 px-2 text-[11px] font-black active:scale-95">Full</button>
                     <button type="button" aria-label="Face and hat close-up view"
-                      onClick={() => { setGripUi(false); engine.current.gripCam = false; engine.current.customizeOrbit = 0; engine.current.customizeZoom = 2.6; engine.current.customizePanX = 0; engine.current.customizePanY = 0; }}
+                      onClick={() => { setGripUi(false); engine.current.gripCam = false; engine.current.customizeOrbit = 0; engine.current.customizePolar = 0; engine.current.customizeZoom = 2.6; engine.current.customizePanX = 0; engine.current.customizePanY = 0; }}
                       className="min-h-8 shrink-0 whitespace-nowrap rounded-lg bg-white/12 px-2 text-[11px] font-black active:scale-95">Face</button>
                     <button type="button"
                       aria-label={gripUi ? "Hide grip close-up" : "Show grip close-up of hands on the bat"}
@@ -2064,7 +2072,7 @@ export function App() {
                       className="min-h-10 min-w-0 flex-1 whitespace-nowrap rounded-xl bg-[#ffc61a] px-2 text-[12px] font-black text-[#451a03] active:scale-[0.98]">✓ Done</button>
                   </div>
                   <p className="mt-1 truncate text-center text-[10px] font-semibold leading-tight text-white/55">
-                    Tap to preview · drag rotate · pinch zoom · 2-finger pan
+                    Tap to preview · drag to orbit 360° · pinch zoom · 2-finger pan
                   </p>
                 </div>
               </div>
@@ -2195,7 +2203,7 @@ export function App() {
                 <button
                   type="button"
                   aria-label="Customize your slugger with your Gold Balls"
-                  onClick={() => { engine.current.customizeOrbit = 0; engine.current.customizeZoom = 1; engine.current.customizePanX = 0; engine.current.customizePanY = 0; setScreen("customize"); }}
+                  onClick={() => { engine.current.customizeOrbit = 0; engine.current.customizePolar = 0; engine.current.customizeZoom = 1; engine.current.customizePanX = 0; engine.current.customizePanY = 0; setScreen("customize"); }}
                   className="mt-2 min-h-9 w-full whitespace-nowrap rounded-xl bg-white/12 px-2 text-[12px] font-black active:scale-[0.99]"
                 >
                   👕 Spend Gold Balls

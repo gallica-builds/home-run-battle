@@ -101,6 +101,8 @@ export interface SceneState {
   replayT: number;
   /** Customize preview orbit (radians) + zoom multiplier + pan (m). */
   customizeOrbit: number;
+  /** Customize camera polar tilt (radians, clamped in the camera). */
+  customizePolar: number;
   customizeZoom: number;
   customizePanX: number;
   customizePanY: number;
@@ -155,6 +157,309 @@ function canvasTexture(w: number, h: number, draw: (c: CanvasRenderingContext2D)
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 4;
+  return tex;
+}
+
+
+/* Human face, painted into the model's Face_H UV space (front of the
+ * head is u=0.5; ~2150 px per metre both axes, eyes at v≈0.49).
+ * The old approach pasted oversized 3D cartoon eyes/mouth over the
+ * model's own painted face — double features, 5 cm eyeballs, a red
+ * open mouth: "not how humans look". One painted face per expression
+ * item instead, with human proportions (3 cm almond eyes, 6.4 cm
+ * interpupillary distance, brows/nose/lips at anatomical heights)
+ * and subtle expression differences. Ears are small 3D geometry. */
+interface FaceExpr {
+  eye: "open" | "wink" | "closed" | "narrow" | "wide";
+  brow: "up" | "flat" | "angry" | "soft";
+  mouth: "grin" | "flat" | "smirk" | "grit" | "shout" | "tongue" | "calm" | "o";
+  cheeks?: boolean; stubble?: boolean; star?: boolean;
+}
+const FACE_EXPRS: Record<string, FaceExpr> = {
+  "face-grin": { eye: "open", brow: "up", mouth: "grin", cheeks: true },
+  "face-focus": { eye: "narrow", brow: "angry", mouth: "flat" },
+  "face-wink": { eye: "wink", brow: "up", mouth: "smirk", cheeks: true },
+  "face-beard": { eye: "open", brow: "flat", mouth: "calm", stubble: true },
+  "face-smirk": { eye: "narrow", brow: "up", mouth: "smirk" },
+  "face-grit": { eye: "narrow", brow: "angry", mouth: "grit" },
+  "face-calm": { eye: "open", brow: "soft", mouth: "calm" },
+  "face-shout": { eye: "wide", brow: "up", mouth: "shout" },
+  "face-cheeky": { eye: "wink", brow: "up", mouth: "tongue", cheeks: true },
+  "face-sleepy": { eye: "closed", brow: "soft", mouth: "o" },
+  "face-determined": { eye: "narrow", brow: "angry", mouth: "grit" },
+  "face-starstruck": { eye: "wide", brow: "up", mouth: "grin", cheeks: true, star: true },
+};
+
+function shadeHex(hex: string, f: number): string {
+  const n = parseInt(hex.replace("#", ""), 16);
+  const r = Math.min(255, Math.round(((n >> 16) & 255) * f));
+  const g = Math.min(255, Math.round(((n >> 8) & 255) * f));
+  const b = Math.min(255, Math.round((n & 255) * f));
+  return `rgb(${r},${g},${b})`;
+}
+function mixHex(a: string, b: string, t: number): string {
+  const pa = parseInt(a.replace("#", ""), 16);
+  const pb = parseInt(b.replace("#", ""), 16);
+  const ch = (sh: number) => Math.round(((pa >> sh) & 255) * (1 - t) + ((pb >> sh) & 255) * t);
+  return `rgb(${ch(16)},${ch(8)},${ch(0)})`;
+}
+
+function faceTexture(faceId: string, skin: string, hairColor: string): THREE.CanvasTexture {
+  const o = FACE_EXPRS[faceId] ?? FACE_EXPRS["face-calm"] as FaceExpr;
+  const tex = canvasTexture(1024, 512, (c) => {
+    const cx = 512;
+    const eyeY = 252;
+    const eyeDX = 64;
+    const mouthY = 390;
+    const lip = mixHex(skin, "#9c4638", 0.62);
+    const lipDark = mixHex(skin, "#6e2f26", 0.72);
+    const shadow = shadeHex(skin, 0.78);
+    // Skin base with gentle form shading: darker jaw/neck and sides,
+    // a soft highlight down the centre of the face.
+    c.fillStyle = skin;
+    c.fillRect(0, 0, 1024, 512);
+    const grad = c.createLinearGradient(0, 300, 0, 512);
+    grad.addColorStop(0, "rgba(0,0,0,0)");
+    grad.addColorStop(1, "rgba(60,30,15,0.20)");
+    c.fillStyle = grad;
+    c.fillRect(0, 300, 1024, 212);
+    for (const side of [-1, 1]) {
+      const sideGrad = c.createLinearGradient(cx + side * 120, 0, cx + side * 300, 0);
+      sideGrad.addColorStop(0, "rgba(0,0,0,0)");
+      sideGrad.addColorStop(1, "rgba(60,30,15,0.16)");
+      c.fillStyle = sideGrad;
+      c.fillRect(side < 0 ? cx - 300 : cx + 120, 0, 180, 512);
+    }
+    const glow = c.createRadialGradient(cx, 270, 30, cx, 270, 230);
+    glow.addColorStop(0, "rgba(255,240,220,0.13)");
+    glow.addColorStop(1, "rgba(255,240,220,0)");
+    c.fillStyle = glow;
+    c.fillRect(cx - 240, 30, 480, 480);
+    if (o.stubble) {
+      // Jaw stubble shading for the Beard face item.
+      c.fillStyle = "rgba(35,24,16,0.30)";
+      c.beginPath();
+      c.ellipse(cx, 425, 118, 78, 0, 0.15 * Math.PI, 0.85 * Math.PI);
+      c.ellipse(cx, 398, 92, 52, 0, 0.85 * Math.PI, 0.15 * Math.PI, true);
+      c.fill();
+    }
+    if (o.cheeks) {
+      for (const side of [-1, 1]) {
+        const cheek = c.createRadialGradient(cx + side * 108, 330, 4, cx + side * 108, 330, 46);
+        cheek.addColorStop(0, "rgba(216,110,80,0.20)");
+        cheek.addColorStop(1, "rgba(216,110,80,0)");
+        c.fillStyle = cheek;
+        c.fillRect(cx + side * 108 - 50, 280, 100, 100);
+      }
+    }
+    // Nose: bridge highlight, side shadows, tip + nostrils + alar
+    // creases. Painted shading over the model's nose geometry.
+    c.strokeStyle = "rgba(255,244,226,0.35)";
+    c.lineWidth = 9;
+    c.lineCap = "round";
+    c.beginPath(); c.moveTo(cx, 262); c.lineTo(cx, 314); c.stroke();
+    c.strokeStyle = "rgba(80,45,25,0.20)";
+    c.lineWidth = 7;
+    for (const side of [-1, 1]) {
+      c.beginPath(); c.moveTo(cx + side * 15, 272); c.quadraticCurveTo(cx + side * 19, 306, cx + side * 24, 326); c.stroke();
+    }
+    c.fillStyle = "rgba(80,45,25,0.16)";
+    c.beginPath(); c.ellipse(cx, 338, 30, 10, 0, 0, Math.PI * 2); c.fill();
+    c.fillStyle = "rgba(45,24,16,0.72)";
+    for (const side of [-1, 1]) {
+      c.beginPath(); c.ellipse(cx + side * 16, 334, 7.5, 4.6, side * 0.35, 0, Math.PI * 2); c.fill();
+    }
+    c.strokeStyle = "rgba(80,45,25,0.28)";
+    c.lineWidth = 4;
+    for (const side of [-1, 1]) {
+      c.beginPath(); c.arc(cx + side * 27, 326, 13, side < 0 ? 0.4 : Math.PI - 1.5, side < 0 ? 1.7 : Math.PI - 0.4); c.stroke();
+    }
+    // Philtrum + chin shadow.
+    c.strokeStyle = "rgba(80,45,25,0.16)";
+    c.lineWidth = 4;
+    for (const side of [-1, 1]) {
+      c.beginPath(); c.moveTo(cx + side * 9, 348); c.lineTo(cx + side * 10, 368); c.stroke();
+    }
+    c.fillStyle = "rgba(80,45,25,0.13)";
+    c.beginPath(); c.ellipse(cx, 440, 34, 10, 0, 0, Math.PI * 2); c.fill();
+
+    // Eyes: almond whites, iris/pupil/highlight, lash + lid crease.
+    for (const side of [-1, 1]) {
+      const ex = cx + side * eyeDX;
+      const closed = o.eye === "closed" || (o.eye === "wink" && side === 1);
+      // Socket shading above the eye.
+      c.fillStyle = "rgba(80,45,25,0.10)";
+      c.beginPath(); c.ellipse(ex, eyeY - 16, 40, 15, 0, Math.PI, Math.PI * 2); c.fill();
+      if (closed) {
+        c.strokeStyle = "rgba(40,26,18,0.9)";
+        c.lineWidth = 5;
+        c.beginPath();
+        c.moveTo(ex - 30, eyeY - 2);
+        c.quadraticCurveTo(ex, eyeY + 10, ex + 30, eyeY - 2);
+        c.stroke();
+      } else {
+        const h = o.eye === "narrow" ? 8 : o.eye === "wide" ? 15 : 12;
+        const w = 33;
+        c.beginPath();
+        c.moveTo(ex - w, eyeY);
+        c.quadraticCurveTo(ex - w * 0.35, eyeY - h * 1.55, ex + w * 0.25, eyeY - h * 1.35);
+        c.quadraticCurveTo(ex + w * 0.8, eyeY - h * 0.8, ex + w, eyeY);
+        c.quadraticCurveTo(ex + w * 0.4, eyeY + h * 0.95, ex - w * 0.3, eyeY + h * 0.85);
+        c.quadraticCurveTo(ex - w * 0.85, eyeY + h * 0.45, ex - w, eyeY);
+        c.closePath();
+        c.fillStyle = "#f7f3ec";
+        c.fill();
+        c.save();
+        c.clip();
+        c.fillStyle = "#3a2617";
+        c.beginPath(); c.arc(ex, eyeY - 1, 13.5, 0, Math.PI * 2); c.fill();
+        c.fillStyle = "#120d0a";
+        c.beginPath(); c.arc(ex, eyeY - 1, 6.2, 0, Math.PI * 2); c.fill();
+        c.fillStyle = "rgba(255,255,255,0.95)";
+        c.beginPath(); c.arc(ex + 4.5, eyeY - 6, 3.2, 0, Math.PI * 2); c.fill();
+        if (o.star) {
+          c.fillStyle = "#f5b301";
+          c.beginPath();
+          for (let k = 0; k < 10; k++) {
+            const r = k % 2 === 0 ? 8 : 3.6;
+            const a = (k / 10) * Math.PI * 2 - Math.PI / 2;
+            const px = ex - 7 + Math.cos(a) * r;
+            const py = eyeY + 5 + Math.sin(a) * r;
+            if (k === 0) c.moveTo(px, py); else c.lineTo(px, py);
+          }
+          c.closePath(); c.fill();
+        }
+        // Upper-lid shadow so the eye sits in its socket.
+        c.fillStyle = "rgba(90,55,35,0.18)";
+        c.fillRect(ex - w, eyeY - h * 1.7, w * 2, h * 0.75);
+        c.restore();
+        // Lash line + lower lid + crease.
+        c.strokeStyle = "rgba(35,22,15,0.92)";
+        c.lineWidth = 5;
+        c.beginPath();
+        c.moveTo(ex - w, eyeY);
+        c.quadraticCurveTo(ex - w * 0.35, eyeY - h * 1.55, ex + w * 0.25, eyeY - h * 1.35);
+        c.quadraticCurveTo(ex + w * 0.8, eyeY - h * 0.8, ex + w, eyeY);
+        c.stroke();
+        c.strokeStyle = "rgba(90,55,35,0.45)";
+        c.lineWidth = 3;
+        c.beginPath();
+        c.moveTo(ex - w * 0.8, eyeY + h * 0.55);
+        c.quadraticCurveTo(ex, eyeY + h * 1.05, ex + w * 0.85, eyeY + h * 0.4);
+        c.stroke();
+        c.strokeStyle = "rgba(90,55,35,0.30)";
+        c.beginPath();
+        c.moveTo(ex - w * 0.85, eyeY - h * 1.9);
+        c.quadraticCurveTo(ex, eyeY - h * 2.5, ex + w * 0.9, eyeY - h * 1.8);
+        c.stroke();
+      }
+      // Brow: tapered, following the brow bone; angle per expression.
+      const browY = eyeY - (o.brow === "up" ? 42 : o.brow === "angry" ? 33 : 38);
+      const tilt = o.brow === "angry" ? side * 13 : o.brow === "soft" ? side * -5 : side * 2;
+      c.fillStyle = mixHex(hairColor.startsWith("#") ? hairColor : "#1c1c22", skin, 0.12);
+      c.beginPath();
+      c.moveTo(ex - side * 34, browY + tilt);
+      c.quadraticCurveTo(ex - side * 6, browY - 9 + tilt * 0.4, ex + side * 38, browY + 3 - tilt * 0.3);
+      c.quadraticCurveTo(ex + side * 10, browY + 8, ex - side * 30, browY + 9 + tilt);
+      c.closePath();
+      c.fill();
+    }
+
+    // Mouth per expression — lips, not a red cartoon hole.
+    const lipShape = (smile: number, openH = 0) => {
+      c.fillStyle = lip;
+      c.beginPath();
+      c.moveTo(cx - 52, mouthY - smile * 10);
+      c.quadraticCurveTo(cx - 18, mouthY - 13 - smile * 4, cx, mouthY - 8);
+      c.quadraticCurveTo(cx + 18, mouthY - 13 - smile * 4, cx + 52, mouthY - smile * 10);
+      c.quadraticCurveTo(cx + 26, mouthY + 13 + openH, cx, mouthY + 15 + openH);
+      c.quadraticCurveTo(cx - 26, mouthY + 13 + openH, cx - 52, mouthY - smile * 10);
+      c.fill();
+      c.strokeStyle = lipDark;
+      c.lineWidth = 4;
+      c.beginPath();
+      c.moveTo(cx - 52, mouthY - smile * 10);
+      c.quadraticCurveTo(cx, mouthY + 3 - smile * 7, cx + 52, mouthY - smile * 10);
+      c.stroke();
+    };
+    if (o.mouth === "grin") {
+      // Smile with a modest strip of upper teeth.
+      c.fillStyle = "#f6f1e7";
+      c.beginPath();
+      c.moveTo(cx - 46, mouthY - 8);
+      c.quadraticCurveTo(cx, mouthY + 20, cx + 46, mouthY - 8);
+      c.quadraticCurveTo(cx, mouthY + 2, cx - 46, mouthY - 8);
+      c.fill();
+      c.strokeStyle = lipDark;
+      c.lineWidth = 5;
+      c.beginPath();
+      c.moveTo(cx - 52, mouthY - 10);
+      c.quadraticCurveTo(cx, mouthY + 24, cx + 52, mouthY - 10);
+      c.stroke();
+      c.strokeStyle = "rgba(120,90,70,0.35)";
+      c.lineWidth = 2.5;
+      for (const dx of [-24, 0, 24]) {
+        c.beginPath(); c.moveTo(cx + dx, mouthY + 1); c.lineTo(cx + dx, mouthY + 11); c.stroke();
+      }
+    } else if (o.mouth === "calm") {
+      lipShape(0.55);
+    } else if (o.mouth === "flat") {
+      lipShape(-0.15);
+    } else if (o.mouth === "smirk") {
+      c.fillStyle = lip;
+      c.beginPath();
+      c.moveTo(cx - 48, mouthY + 2);
+      c.quadraticCurveTo(cx + 6, mouthY - 12, cx + 54, mouthY - 16);
+      c.quadraticCurveTo(cx + 20, mouthY + 12, cx - 30, mouthY + 13);
+      c.quadraticCurveTo(cx - 46, mouthY + 10, cx - 48, mouthY + 2);
+      c.fill();
+      c.strokeStyle = lipDark;
+      c.lineWidth = 4;
+      c.beginPath();
+      c.moveTo(cx - 48, mouthY + 2);
+      c.quadraticCurveTo(cx + 8, mouthY - 2, cx + 54, mouthY - 16);
+      c.stroke();
+    } else if (o.mouth === "grit") {
+      c.fillStyle = "#f2ecdf";
+      c.beginPath();
+      c.roundRect(cx - 44, mouthY - 11, 88, 24, 9);
+      c.fill();
+      c.strokeStyle = lipDark;
+      c.lineWidth = 5;
+      c.stroke();
+      c.strokeStyle = "rgba(120,90,70,0.45)";
+      c.lineWidth = 2.5;
+      for (const dx of [-27, -9, 9, 27]) {
+        c.beginPath(); c.moveTo(cx + dx, mouthY - 10); c.lineTo(cx + dx, mouthY + 12); c.stroke();
+      }
+      c.beginPath(); c.moveTo(cx - 44, mouthY + 1); c.lineTo(cx + 44, mouthY + 1); c.stroke();
+    } else if (o.mouth === "shout" || o.mouth === "o") {
+      const w = o.mouth === "shout" ? 30 : 20;
+      const h = o.mouth === "shout" ? 38 : 26;
+      c.fillStyle = lip;
+      c.beginPath(); c.ellipse(cx, mouthY + 6, w + 9, h + 8, 0, 0, Math.PI * 2); c.fill();
+      c.fillStyle = "#571f18";
+      c.beginPath(); c.ellipse(cx, mouthY + 6, w, h, 0, 0, Math.PI * 2); c.fill();
+      c.fillStyle = "#f6f1e7";
+      c.beginPath(); c.ellipse(cx, mouthY + 6 - h + 7, w * 0.82, 8, 0, 0, Math.PI); c.fill();
+      c.fillStyle = "#c65a68";
+      c.beginPath(); c.ellipse(cx, mouthY + 6 + h - 9, w * 0.66, 10, 0, Math.PI, Math.PI * 2); c.fill();
+    } else {
+      // Tongue-out: smile line + a small tongue below it.
+      lipShape(0.8);
+      c.fillStyle = "#d96a7a";
+      c.beginPath();
+      c.roundRect(cx - 4, mouthY + 8, 38, 34, 16);
+      c.fill();
+      c.strokeStyle = "rgba(140,50,60,0.6)";
+      c.lineWidth = 3;
+      c.beginPath(); c.moveTo(cx + 15, mouthY + 14); c.lineTo(cx + 15, mouthY + 34); c.stroke();
+    }
+    void shadow;
+  });
+  // glTF UVs have v=0 at the top of the image.
+  tex.flipY = false;
+  tex.anisotropy = 8;
   return tex;
 }
 
@@ -626,6 +931,21 @@ function wristOffsetDir(batDir: THREE.Vector3): THREE.Vector3 {
   return perp.normalize();
 }
 
+/** Plane bent to hug a curved surface (jersey torso, sleeve, helmet):
+ *  z += bendX*x^2 + bendY*y^2 in geometry space, so patch edges wrap
+ *  toward the body instead of floating off it. */
+function curvedPlane(w: number, h: number, bendX: number, bendY: number): THREE.PlaneGeometry {
+  const geo = new THREE.PlaneGeometry(w, h, 24, 10);
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    pos.setZ(i, bendX * x * x + bendY * y * y);
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
 class GlbCharacter {
   group = new THREE.Group();
   private bones = new Map<BoneName, THREE.Bone>();
@@ -633,8 +953,8 @@ class GlbCharacter {
   private limbLen = new Map<string, [number, number]>();
   private mats = new Map<string, THREE.MeshStandardMaterial>();
   private accessories = new Map<string, THREE.Group>();
-  private numberMat: THREE.MeshBasicMaterial | null = null;
-  private sponsorMats: THREE.MeshBasicMaterial[] = [];
+  private numberMat: THREE.MeshStandardMaterial | null = null;
+  private sponsorMats: THREE.MeshStandardMaterial[] = [];
   private sponsorMeshes: THREE.Mesh[] = [];
   private wristbandMeshes: THREE.Mesh[] = [];
   private wristbandMat = new THREE.MeshStandardMaterial({ roughness: 0.85 });
@@ -880,168 +1200,21 @@ class GlbCharacter {
         g.add(strand);
       }
     });
-    // Faces: real 3D features proud of the face surface — eyes with
-    // whites/iris/pupil/highlight, brows, nose, mouth — one distinct
-    // expression per face item. (The model's face texture alone was
-    // washed out and sat under the cap brim: "no eyes or a face".)
-    // Head-local landmarks from the mesh: eyes (±0.041, 0.082, ~0.11),
-    // nose tip (0, 0.055, 0.125), mouth (0, 0.018, ~0.115).
-    const eyeWhite = new THREE.MeshStandardMaterial({ color: "#ffffff", roughness: 0.25 });
-    const irisMat = new THREE.MeshStandardMaterial({ color: "#3b2a1a", roughness: 0.2 });
-    const pupilMat = new THREE.MeshBasicMaterial({ color: "#0a0a0c" });
-    const lipMat = new THREE.MeshStandardMaterial({ color: "#9c4a3c", roughness: 0.55 });
-    const teethMat = new THREE.MeshStandardMaterial({ color: "#ffffff", roughness: 0.3 });
-    const cheekMat = new THREE.MeshStandardMaterial({ color: "#e88a6a", roughness: 0.8, transparent: true, opacity: 0.55 });
+    // Face features are painted into the Face_H texture (see
+    // faceTexture) at human proportions. The model head has no ears,
+    // so add small ones at the sides of the skull (eye height).
     const skinShade = new THREE.MeshStandardMaterial({ color: "#b97a4e", roughness: 0.7 });
     this.mats.set("__skinShade", skinShade);
-    const buildFace = (
-      id: string,
-      o: {
-        eye: "open" | "wink" | "closed" | "narrow" | "wide" | "star";
-        brow: "up" | "flat" | "angry" | "soft";
-        mouth: "grin" | "flat" | "smirk" | "grit" | "shout" | "tongue" | "calm" | "o";
-        cheeks?: boolean;
-      },
-    ) => mk(id, (g) => {
-      for (const side of [-1, 1]) {
-        const ex = side * 0.041;
-        const closed = o.eye === "closed" || (o.eye === "wink" && side === 1);
-        if (closed) {
-          const lid = new THREE.Mesh(new THREE.TorusGeometry(0.016, 0.0035, 8, 18, Math.PI), pupilMat);
-          lid.position.set(ex, 0.086, 0.114);
-          lid.rotation.z = Math.PI;
-          g.add(lid);
-        } else if (o.eye === "star") {
-          const shape = new THREE.Shape();
-          for (let k = 0; k < 10; k++) {
-            const r = k % 2 === 0 ? 0.019 : 0.009;
-            const a = (k / 10) * Math.PI * 2 - Math.PI / 2;
-            if (k === 0) shape.moveTo(Math.cos(a) * r, Math.sin(a) * r);
-            else shape.lineTo(Math.cos(a) * r, Math.sin(a) * r);
-          }
-          shape.closePath();
-          const star = new THREE.Mesh(
-            new THREE.ExtrudeGeometry(shape, { depth: 0.006, bevelEnabled: false }),
-            new THREE.MeshBasicMaterial({ color: "#f5b301" }));
-          star.position.set(ex, 0.084, 0.112);
-          g.add(star);
-        } else {
-          const hgt = o.eye === "narrow" ? 0.55 : o.eye === "wide" ? 1.25 : 1;
-          const white = new THREE.Mesh(new THREE.SphereGeometry(0.021, 16, 12), eyeWhite);
-          white.position.set(ex, 0.084, 0.106);
-          white.scale.set(1.15, hgt, 0.55);
-          g.add(white);
-          const iris = new THREE.Mesh(new THREE.SphereGeometry(0.0115, 14, 10), irisMat);
-          iris.position.set(ex, 0.084, 0.1145);
-          iris.scale.set(1, hgt, 0.45);
-          g.add(iris);
-          const pupil = new THREE.Mesh(new THREE.SphereGeometry(0.0048, 10, 8), pupilMat);
-          pupil.position.set(ex, 0.084, 0.1185);
-          pupil.scale.set(1, hgt, 0.4);
-          g.add(pupil);
-          const spark = new THREE.Mesh(new THREE.SphereGeometry(0.0026, 8, 6),
-            new THREE.MeshBasicMaterial({ color: "#ffffff" }));
-          spark.position.set(ex + 0.0035, 0.089, 0.1205);
-          g.add(spark);
-          // Upper lid line
-          const lid = new THREE.Mesh(new THREE.TorusGeometry(0.018, 0.0028, 8, 18, Math.PI), pupilMat);
-          lid.position.set(ex, 0.086, 0.113);
-          lid.scale.y = hgt;
-          g.add(lid);
-        }
-        // Brow
-        const brow = new THREE.Mesh(new THREE.CapsuleGeometry(0.0055, 0.036, 4, 8), hairMat);
-        const browY = o.brow === "up" ? 0.122 : o.brow === "angry" ? 0.112 : 0.117;
-        brow.position.set(ex, browY, 0.112);
-        brow.rotation.z = Math.PI / 2 + (o.brow === "angry" ? side * -0.42 : o.brow === "soft" ? side * 0.14 : side * 0.05);
-        brow.rotation.y = side * -0.18;
-        g.add(brow);
-        if (o.cheeks) {
-          const cheek = new THREE.Mesh(new THREE.SphereGeometry(0.02, 12, 9), cheekMat);
-          cheek.position.set(side * 0.062, 0.038, 0.096);
-          cheek.scale.set(1, 0.7, 0.35);
-          g.add(cheek);
-        }
-      }
-      // Nose: bridge + tip, skin-shaded so it reads in profile too.
-      const nose = new THREE.Mesh(new THREE.CapsuleGeometry(0.0085, 0.026, 4, 10), skinShade);
-      nose.position.set(0, 0.058, 0.118);
-      nose.rotation.x = 0.35;
-      g.add(nose);
-      const noseTip = new THREE.Mesh(new THREE.SphereGeometry(0.0105, 12, 9), skinShade);
-      noseTip.position.set(0, 0.044, 0.122);
-      noseTip.scale.set(1.25, 0.8, 0.8);
-      g.add(noseTip);
-      // Mouth per expression.
-      const my = 0.016;
-      if (o.mouth === "grin" || o.mouth === "calm") {
-        const smile = new THREE.Mesh(new THREE.TorusGeometry(o.mouth === "grin" ? 0.026 : 0.019, 0.0042, 8, 22, Math.PI * 0.85), lipMat);
-        smile.position.set(0, my + 0.008, 0.113);
-        smile.rotation.z = Math.PI + Math.PI * 0.075;
-        g.add(smile);
-        if (o.mouth === "grin") {
-          const teeth = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.011, 0.006), teethMat);
-          teeth.position.set(0, my + 0.004, 0.112);
-          g.add(teeth);
-        }
-      } else if (o.mouth === "smirk") {
-        const smirk = new THREE.Mesh(new THREE.TorusGeometry(0.022, 0.0042, 8, 20, Math.PI * 0.6), lipMat);
-        smirk.position.set(0.008, my + 0.006, 0.113);
-        smirk.rotation.z = Math.PI * 1.12;
-        g.add(smirk);
-      } else if (o.mouth === "grit") {
-        const teeth = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.016, 0.007), teethMat);
-        teeth.position.set(0, my, 0.112);
-        g.add(teeth);
-        for (let i = -1; i <= 1; i++) {
-          const line = new THREE.Mesh(new THREE.BoxGeometry(0.0025, 0.016, 0.002), pupilMat);
-          line.position.set(i * 0.013, my, 0.1165);
-          g.add(line);
-        }
-        const lipLine = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.003, 0.003), lipMat);
-        lipLine.position.set(0, my, 0.116);
-        g.add(lipLine);
-      } else if (o.mouth === "shout" || o.mouth === "o") {
-        const open = new THREE.Mesh(new THREE.SphereGeometry(o.mouth === "shout" ? 0.02 : 0.013, 14, 11),
-          new THREE.MeshStandardMaterial({ color: "#5c1f16", roughness: 0.6 }));
-        open.position.set(0, my - 0.004, 0.108);
-        open.scale.set(0.95, o.mouth === "shout" ? 1.3 : 1.15, 0.5);
-        g.add(open);
-        const tongue = new THREE.Mesh(new THREE.SphereGeometry(0.011, 12, 9),
-          new THREE.MeshStandardMaterial({ color: "#d96a7a", roughness: 0.5 }));
-        tongue.position.set(0, my - 0.016, 0.112);
-        tongue.scale.set(1.1, 0.55, 0.5);
-        g.add(tongue);
-      } else if (o.mouth === "tongue") {
-        const smile = new THREE.Mesh(new THREE.TorusGeometry(0.024, 0.0042, 8, 22, Math.PI * 0.85), lipMat);
-        smile.position.set(0, my + 0.01, 0.113);
-        smile.rotation.z = Math.PI + Math.PI * 0.075;
-        g.add(smile);
-        const tongue = new THREE.Mesh(new THREE.CapsuleGeometry(0.009, 0.02, 4, 10),
-          new THREE.MeshStandardMaterial({ color: "#e87a8a", roughness: 0.45 }));
-        tongue.position.set(0.012, my - 0.012, 0.114);
-        tongue.rotation.z = 0.25;
-        tongue.scale.z = 0.55;
-        g.add(tongue);
-      } else {
-        const flat = new THREE.Mesh(new THREE.CapsuleGeometry(0.0038, 0.032, 4, 8), lipMat);
-        flat.position.set(0, my, 0.114);
-        flat.rotation.z = Math.PI / 2;
-        g.add(flat);
-      }
-    });
-    buildFace("face-grin", { eye: "open", brow: "up", mouth: "grin", cheeks: true });
-    buildFace("face-focus", { eye: "narrow", brow: "angry", mouth: "flat" });
-    buildFace("face-wink", { eye: "wink", brow: "up", mouth: "smirk", cheeks: true });
-    buildFace("face-beard", { eye: "open", brow: "flat", mouth: "calm" });
-    buildFace("face-smirk", { eye: "narrow", brow: "up", mouth: "smirk" });
-    buildFace("face-grit", { eye: "narrow", brow: "angry", mouth: "grit" });
-    buildFace("face-calm", { eye: "open", brow: "soft", mouth: "calm" });
-    buildFace("face-shout", { eye: "wide", brow: "up", mouth: "shout" });
-    buildFace("face-cheeky", { eye: "wink", brow: "up", mouth: "tongue", cheeks: true });
-    buildFace("face-sleepy", { eye: "closed", brow: "soft", mouth: "o" });
-    buildFace("face-determined", { eye: "narrow", brow: "angry", mouth: "grit" });
-    buildFace("face-starstruck", { eye: "star", brow: "up", mouth: "o", cheeks: true });
+    for (const side of [-1, 1]) {
+      const ear = new THREE.Mesh(new THREE.SphereGeometry(0.033, 14, 11), skinShade);
+      ear.position.set(side * 0.084, 0.072, 0.006);
+      ear.scale.set(0.38, 1, 0.62);
+      ear.rotation.z = side * -0.07;
+      const inner = new THREE.Mesh(new THREE.SphereGeometry(0.019, 12, 9), skinShade);
+      inner.position.set(side * 0.092, 0.074, 0.01);
+      inner.scale.set(0.3, 0.82, 0.5);
+      head.add(ear, inner);
+    }
     // Facial hair (colour follows hair colour via __hairAcc)
     const beard = (id: string, build: (g: THREE.Group) => void) => mk(id, build);
     beard("fh-stubble", (g) => {
@@ -1232,11 +1405,13 @@ class GlbCharacter {
     this.mats.set("__hatAccent", hatAccentMat);
     // Brim: flattened half-disc whose root overlaps the dome front.
     const brimMesh = (w: number, len: number, y: number, dir: 1 | -1, tilt = 0.1) => {
-      const brim = new THREE.Mesh(new THREE.CylinderGeometry(w, w, 0.008, 26, 1, false, 0, Math.PI), hatAccentMat);
+      const brim = new THREE.Mesh(new THREE.CylinderGeometry(w, w, 0.011, 26, 1, false, 0, Math.PI), hatMat);
       // Local +X is the shade's length axis (rotated to ±Z world);
-      // root sits at z=±0.055, buried inside the dome.
+      // root sits at z=±0.072, buried inside the dome front so the
+      // shade grows out of the crown (accent-white read as a floating
+      // line across the forehead).
       brim.scale.set(len / w, 1, 1);
-      brim.position.set(0, y, dir * 0.055);
+      brim.position.set(0, y, dir * 0.072);
       brim.rotation.order = "YXZ";
       brim.rotation.y = dir === 1 ? -Math.PI / 2 : Math.PI / 2;
       brim.rotation.x = dir * tilt;
@@ -1245,169 +1420,187 @@ class GlbCharacter {
     const domeMesh = (r: number, y: number, squash = 0.82, cover = 0.62) => {
       const dome = new THREE.Mesh(
         new THREE.SphereGeometry(r, 26, 16, 0, Math.PI * 2, 0, Math.PI * cover), hatMat);
-      dome.position.set(0, y, -0.01);
-      dome.scale.set(0.96, squash, 1.04);
+      // Skull centre is z≈+0.02 (face plane z≈0.13, back z≈-0.09);
+      // domes centred behind it swallowed the forehead.
+      dome.position.set(0, y, 0.018);
+      dome.scale.set(0.97, squash, 1.12);
       return dome;
     };
     const buttonMesh = (y: number) => {
       const btn = new THREE.Mesh(new THREE.SphereGeometry(0.016, 12, 8), hatAccentMat);
-      btn.position.set(0, y, -0.01);
+      btn.position.set(0, y, 0.018);
       btn.scale.y = 0.6;
       return btn;
     };
     // Baseball cap (all cap-* items): crown + curved shade + button.
     mk("hat-cap", (g) => {
-      g.add(domeMesh(0.122, 0.128, 0.8, 0.6));
-      g.add(brimMesh(0.088, 0.125, 0.152, 1, 0.14));
-      g.add(buttonMesh(0.228));
-      const band = new THREE.Mesh(new THREE.TorusGeometry(0.117, 0.009, 8, 30), hatAccentMat);
-      band.position.set(0, 0.132, -0.01);
+      // Rim at y≈0.127 — above the brows (y≈0.10), on the forehead.
+      g.add(domeMesh(0.1, 0.142, 0.78, 0.56));
+      g.add(brimMesh(0.086, 0.115, 0.13, 1, 0.16));
+      g.add(buttonMesh(0.222));
+      const band = new THREE.Mesh(new THREE.TorusGeometry(0.094, 0.008, 8, 30), hatAccentMat);
+      band.position.set(0, 0.132, 0.018);
       band.rotation.x = Math.PI / 2;
-      band.scale.set(0.96, 1.04, 1);
+      band.scale.set(0.97, 1.12, 1);
       g.add(band);
     });
     // Batting helmet (helmet-* items): hard shell lower over the
     // ears, short shade, ridge down the middle.
     mk("hat-helmet", (g) => {
-      const shell = domeMesh(0.13, 0.118, 0.88, 0.72);
-      g.add(shell);
-      g.add(brimMesh(0.082, 0.1, 0.15, 1, 0.1));
-      const ridge = new THREE.Mesh(new THREE.CapsuleGeometry(0.014, 0.15, 4, 10), hatAccentMat);
-      ridge.position.set(0, 0.228, -0.01);
+      // Shell rim y≈0.105 just above the brows, 8 mm proud of the
+      // skull at the sides — a helmet, not a bucket over the head.
+      g.add(domeMesh(0.103, 0.136, 0.82, 0.62));
+      g.add(brimMesh(0.084, 0.105, 0.12, 1, 0.14));
+      const ridge = new THREE.Mesh(new THREE.CapsuleGeometry(0.009, 0.06, 4, 10), hatAccentMat);
+      ridge.position.set(0, 0.214, 0.018);
       ridge.rotation.x = Math.PI / 2;
       ridge.scale.set(0.7, 1, 0.55);
       g.add(ridge);
       for (const side of [-1, 1]) {
-        const ear = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.046, 0.016, 18), hatMat);
+        const ear = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.044, 0.016, 18), hatMat);
         ear.rotation.z = Math.PI / 2;
-        ear.position.set(side * 0.118, 0.075, -0.005);
+        ear.position.set(side * 0.096, 0.072, 0.008);
         g.add(ear);
       }
     });
     mk("hat-earflap", (g) => {
-      g.add(domeMesh(0.13, 0.118, 0.88, 0.72));
-      g.add(brimMesh(0.082, 0.1, 0.15, 1, 0.1));
+      g.add(domeMesh(0.103, 0.136, 0.82, 0.62));
+      g.add(brimMesh(0.084, 0.105, 0.12, 1, 0.14));
       for (const side of [-1, 1]) {
-        const flap = new THREE.Mesh(new THREE.CylinderGeometry(0.058, 0.064, 0.018, 18), hatMat);
+        const flap = new THREE.Mesh(new THREE.CylinderGeometry(0.054, 0.06, 0.018, 18), hatMat);
         flap.rotation.z = Math.PI / 2;
-        flap.position.set(side * 0.12, 0.062, 0.0);
+        flap.position.set(side * 0.098, 0.06, 0.006);
         g.add(flap);
       }
       const guard = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.1, 0.11), hatAccentMat);
-      guard.position.set(0.122, 0.015, 0.045);
+      guard.position.set(0.104, 0.015, 0.045);
       guard.rotation.z = 0.08;
       g.add(guard);
     });
     mk("hat-backwards", (g) => {
-      g.add(domeMesh(0.122, 0.128, 0.8, 0.6));
-      g.add(brimMesh(0.088, 0.125, 0.14, -1, -0.06));
-      g.add(buttonMesh(0.228));
-      const strap = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.032, 0.018), hatAccentMat);
-      strap.position.set(0, 0.145, 0.108);
+      g.add(domeMesh(0.1, 0.142, 0.78, 0.56));
+      g.add(brimMesh(0.086, 0.115, 0.128, -1, -0.06));
+      g.add(buttonMesh(0.222));
+      const strap = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.03, 0.018), hatAccentMat);
+      strap.position.set(0, 0.14, 0.12);
       strap.rotation.x = -0.18;
       g.add(strap);
     });
     mk("hat-visor", (g) => {
       const band = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.12, 0.124, 0.052, 26, 1, true), hatMat);
-      band.position.set(0, 0.152, -0.008);
-      band.scale.set(0.96, 1, 1.04);
+        new THREE.CylinderGeometry(0.098, 0.102, 0.05, 26, 1, true), hatMat);
+      band.position.set(0, 0.148, 0.018);
+      band.scale.set(0.97, 1, 1.12);
       g.add(band);
-      g.add(brimMesh(0.09, 0.13, 0.152, 1, 0.14));
+      g.add(brimMesh(0.088, 0.12, 0.13, 1, 0.16));
     });
     mk("hat-mascot", (g) => {
-      g.add(domeMesh(0.13, 0.118, 0.88, 0.72));
-      g.add(brimMesh(0.082, 0.1, 0.15, 1, 0.1));
+      g.add(domeMesh(0.103, 0.136, 0.82, 0.62));
+      g.add(brimMesh(0.084, 0.105, 0.12, 1, 0.14));
       for (const side of [-1, 1]) {
-        const ear = new THREE.Mesh(new THREE.SphereGeometry(0.045, 14, 10), hatAccentMat);
-        ear.position.set(side * 0.092, 0.245, -0.01);
+        const ear = new THREE.Mesh(new THREE.SphereGeometry(0.042, 14, 10), hatAccentMat);
+        ear.position.set(side * 0.08, 0.232, 0.01);
         ear.scale.set(1, 1.3, 0.55);
         g.add(ear);
-        const inner = new THREE.Mesh(new THREE.SphereGeometry(0.026, 12, 9), hatMat);
-        inner.position.set(side * 0.092, 0.245, 0.012);
+        const inner = new THREE.Mesh(new THREE.SphereGeometry(0.024, 12, 9), hatMat);
+        inner.position.set(side * 0.08, 0.232, 0.032);
         inner.scale.set(1, 1.3, 0.4);
         g.add(inner);
       }
       const tuft = new THREE.Mesh(new THREE.CapsuleGeometry(0.018, 0.06, 4, 8), hatAccentMat);
-      tuft.position.set(0, 0.272, -0.01);
+      tuft.position.set(0, 0.258, 0.018);
       tuft.rotation.z = 0.35;
       g.add(tuft);
     });
     mk("hat-beanie", (g) => {
-      g.add(domeMesh(0.124, 0.122, 0.86, 0.66));
-      const cuff = new THREE.Mesh(new THREE.CylinderGeometry(0.122, 0.126, 0.045, 26, 1, true), hatAccentMat);
-      cuff.position.set(0, 0.128, -0.01);
-      cuff.scale.set(0.96, 1, 1.04);
+      g.add(domeMesh(0.102, 0.138, 0.84, 0.62));
+      const cuff = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.104, 0.042, 26, 1, true), hatAccentMat);
+      cuff.position.set(0, 0.126, 0.018);
+      cuff.scale.set(0.97, 1, 1.12);
       g.add(cuff);
-      const pom = new THREE.Mesh(new THREE.SphereGeometry(0.032, 14, 10), hatAccentMat);
-      pom.position.set(0, 0.242, -0.01);
+      const pom = new THREE.Mesh(new THREE.SphereGeometry(0.03, 14, 10), hatAccentMat);
+      pom.position.set(0, 0.23, 0.018);
       g.add(pom);
     });
     mk("hat-bucket", (g) => {
-      const crown = new THREE.Mesh(new THREE.CylinderGeometry(0.105, 0.118, 0.1, 26, 1, true), hatMat);
-      crown.position.set(0, 0.175, -0.01);
-      crown.scale.set(0.96, 1, 1.04);
-      const top = new THREE.Mesh(new THREE.CircleGeometry(0.105, 26), hatMat);
+      const crown = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.1, 0.095, 26, 1, true), hatMat);
+      crown.position.set(0, 0.17, 0.018);
+      crown.scale.set(0.97, 1, 1.12);
+      const top = new THREE.Mesh(new THREE.CircleGeometry(0.09, 26), hatMat);
       top.rotation.x = -Math.PI / 2;
-      top.position.set(0, 0.225, -0.01);
-      top.scale.set(0.96, 1.04, 1);
-      const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.118, 0.168, 0.045, 26, 1, true), hatMat);
-      brim.position.set(0, 0.112, -0.01);
-      brim.scale.set(0.96, 1, 1.04);
-      const band = new THREE.Mesh(new THREE.TorusGeometry(0.117, 0.01, 8, 30), hatAccentMat);
-      band.position.set(0, 0.132, -0.01);
+      top.position.set(0, 0.218, 0.018);
+      top.scale.set(0.97, 1.12, 1);
+      const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.15, 0.04, 26, 1, true), hatMat);
+      brim.position.set(0, 0.128, 0.018);
+      brim.scale.set(0.97, 1, 1.12);
+      const band = new THREE.Mesh(new THREE.TorusGeometry(0.099, 0.009, 8, 30), hatAccentMat);
+      band.position.set(0, 0.132, 0.018);
       band.rotation.x = Math.PI / 2;
-      band.scale.set(0.96, 1.04, 1);
+      band.scale.set(0.97, 1.12, 1);
       g.add(crown, top, brim, band);
     });
     mk("hat-cowboy", (g) => {
-      const crown = domeMesh(0.112, 0.145, 0.95, 0.62);
+      const crown = domeMesh(0.096, 0.15, 0.95, 0.6);
       g.add(crown);
-      const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.2, 0.012, 30), hatMat);
-      brim.position.set(0, 0.142, -0.01);
+      const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.165, 0.175, 0.011, 30), hatMat);
+      brim.position.set(0, 0.136, 0.018);
       brim.scale.set(1, 1, 1.12);
       brim.rotation.x = 0.04;
-      const band = new THREE.Mesh(new THREE.TorusGeometry(0.11, 0.013, 8, 30), hatAccentMat);
-      band.position.set(0, 0.15, -0.01);
+      const band = new THREE.Mesh(new THREE.TorusGeometry(0.094, 0.012, 8, 30), hatAccentMat);
+      band.position.set(0, 0.144, 0.018);
       band.rotation.x = Math.PI / 2;
-      band.scale.set(0.96, 1.04, 1);
+      band.scale.set(0.97, 1.12, 1);
       g.add(brim, band);
     });
     mk("hat-headband", (g) => {
-      const band = new THREE.Mesh(new THREE.CylinderGeometry(0.121, 0.124, 0.042, 26, 1, true), hatMat);
-      band.position.set(0, 0.15, -0.008);
-      band.scale.set(0.96, 1, 1.04);
-      const knot = new THREE.Mesh(new THREE.SphereGeometry(0.02, 12, 9), hatAccentMat);
-      knot.position.set(0.105, 0.15, -0.05);
+      const band = new THREE.Mesh(new THREE.CylinderGeometry(0.099, 0.102, 0.04, 26, 1, true), hatMat);
+      band.position.set(0, 0.146, 0.018);
+      band.scale.set(0.97, 1, 1.12);
+      const knot = new THREE.Mesh(new THREE.SphereGeometry(0.019, 12, 9), hatAccentMat);
+      knot.position.set(0.092, 0.146, -0.04);
       const tail = new THREE.Mesh(new THREE.CapsuleGeometry(0.011, 0.07, 4, 8), hatMat);
-      tail.position.set(0.118, 0.1, -0.062);
+      tail.position.set(0.102, 0.098, -0.052);
       tail.rotation.z = 0.3;
       g.add(band, knot, tail);
     });
-    // Back number, attached to the chest bone.
+    // Hair, facial hair and eyewear were modelled oversized for the
+    // old cartoon head; shrink them onto the real skull (half-width
+    // 0.086, top y≈0.20, face plane z≈0.13).
+    for (const [id, g] of this.accessories) {
+      if (id.startsWith("hair-")) { g.scale.set(0.86, 0.93, 0.9); g.position.set(0, 0.014, 0.01); }
+      else if (id.startsWith("fh-")) { g.scale.set(0.82, 0.92, 0.9); g.position.set(0, 0.006, 0.008); }
+      else if (id.startsWith("glasses-") || id.startsWith("patch-")) {
+        g.scale.set(0.88, 0.96, 0.96); g.position.set(0, 0.004, 0.002);
+      }
+    }
+    // Back number + nameplate, curved flush onto the jersey back.
     const chest = this.bones.get("Chest");
     if (chest) {
-      this.numberMat = new THREE.MeshBasicMaterial({ transparent: true });
-      const num = new THREE.Mesh(new THREE.PlaneGeometry(0.32, 0.32), this.numberMat);
-      num.position.set(0, 0.08, -0.165);
+      this.numberMat = new THREE.MeshStandardMaterial({
+        transparent: true, roughness: 0.85, alphaTest: 0.04,
+        polygonOffset: true, polygonOffsetFactor: -2,
+      });
+      const num = new THREE.Mesh(curvedPlane(0.3, 0.28, -1.35, -0.75), this.numberMat);
+      num.position.set(0, 0.07, -0.128);
       num.rotation.y = Math.PI;
       chest.add(num);
-      // Sponsor chest patch (front), same bone.
-      const chestPatch = this.sponsorPlane(0.23, 0.085);
-      chestPatch.position.set(0, 0.05, 0.162);
+      // Sponsor chest patch (front), same bone, curved onto the chest
+      // (front surface z≈0.118 at patch height; old plane floated 3 cm).
+      const chestPatch = this.sponsorPlane(0.2, 0.08, -1.4);
+      chestPatch.position.set(0, 0.05, 0.138);
       chest.add(chestPatch);
     }
     // Sponsor sleeve patch on the front (left) upper arm, facing out.
     const upperArmL = this.bones.get("UpperArm_L");
     if (upperArmL) {
-      const sleeve = this.sponsorPlane(0.115, 0.075);
-      sleeve.position.set(0.07, -0.12, 0);
+      const sleeve = this.sponsorPlane(0.1, 0.065, -3);
+      sleeve.position.set(0.06, -0.12, 0);
       sleeve.rotation.y = Math.PI / 2;
       upperArmL.add(sleeve);
     }
     // Sponsor helmet sticker on the side of the head.
-    const sticker = this.sponsorPlane(0.09, 0.058);
-    sticker.position.set(0.13, 0.17, 0.01);
+    const sticker = this.sponsorPlane(0.07, 0.045, -4);
+    sticker.position.set(0.102, 0.165, 0.018);
     sticker.rotation.y = Math.PI / 2;
     head.add(sticker);
     // Wristbands: short cylinders around each forearm near the wrist.
@@ -1425,9 +1618,12 @@ class GlbCharacter {
     }
   }
 
-  private sponsorPlane(w: number, h: number): THREE.Mesh {
-    const mat = new THREE.MeshBasicMaterial({ transparent: true });
-    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat);
+  private sponsorPlane(w: number, h: number, bend = -1.4): THREE.Mesh {
+    const mat = new THREE.MeshStandardMaterial({
+      transparent: true, roughness: 0.85, alphaTest: 0.04,
+      polygonOffset: true, polygonOffsetFactor: -2,
+    });
+    const mesh = new THREE.Mesh(curvedPlane(w, h, bend, 0), mat);
     mesh.visible = false;
     this.sponsorMats.push(mat);
     this.sponsorMeshes.push(mesh);
@@ -1460,9 +1656,21 @@ class GlbCharacter {
     }
     const set = (name: string, color: string) => this.mats.get(name)?.color.set(color);
     set("Skin_1", look.skin);
-    // Face texture already carries skin tone + features; tint gently.
+    // Painted human face for the equipped expression, in the chosen
+    // skin tone with brows in the hair colour (pitcher: locked-in).
     const face = this.mats.get("Face_H");
-    if (face) face.color.set("#ffffff").lerp(new THREE.Color(look.skin), 0.18);
+    if (face) {
+      const faceId = this.isPitcher ? "face-focus" : look.face;
+      const key = `face|${faceId}|${look.skin}|${look.hairColor}`;
+      let tex = this.texCache.get(key);
+      if (!tex) {
+        tex = faceTexture(faceId, look.skin, look.hairColor);
+        this.texCache.set(key, tex);
+      }
+      face.map = tex;
+      face.color.set("#ffffff");
+      face.needsUpdate = true;
+    }
     set("Hair_Brown", look.hairColor);
     set("__hairAcc", look.hairColor);
     // Kit designs are canvas pattern textures on the model's materials
@@ -1591,28 +1799,48 @@ class GlbCharacter {
     };
     set("__darkAcc", eyewearColor[look.eyePatch] ?? eyewearColor[look.glasses] ?? "#111827");
     if (this.numberMat) {
-      this.numberMat.map?.dispose();
       const text = this.isPitcher ? "34" : look.jerseyNumber;
       const name = this.isPitcher ? "" : look.nameplate;
-      this.numberMat.map = canvasTexture(256, 256, (c) => {
-        c.clearRect(0, 0, 256, 256);
-        c.textAlign = "center";
-        c.textBaseline = "middle";
-        if (name) {
-          c.font = "900 34px system-ui, sans-serif";
-          c.lineWidth = 7;
-          c.strokeStyle = "rgba(10,16,32,0.85)";
-          c.strokeText(name, 128, 42, 240);
-          c.fillStyle = look.jerseyAccent;
-          c.fillText(name, 128, 42, 240);
-        }
-        c.font = `900 ${text.length > 1 ? 150 : 175}px system-ui, sans-serif`;
-        c.lineWidth = 16;
-        c.strokeStyle = "rgba(10,16,32,0.85)";
-        c.strokeText(text, 128, 158);
-        c.fillStyle = this.isPitcher ? "#f8fafc" : look.jerseyAccent;
-        c.fillText(text, 128, 158);
-      });
+      const fill = this.isPitcher ? "#f8fafc" : look.jerseyAccent;
+      const key = `num|${name}|${text}|${fill}`;
+      let tex = this.texCache.get(key);
+      if (!tex) {
+        tex = canvasTexture(512, 512, (c) => {
+          c.clearRect(0, 0, 512, 512);
+          c.textAlign = "center";
+          c.textBaseline = "middle";
+          c.lineJoin = "round";
+          if (name) {
+            // Name arched over the number, like a real jersey.
+            c.font = "900 52px system-ui, sans-serif";
+            const radius = 430;
+            const spread = Math.min(1.15, name.length * 0.145);
+            for (let i = 0; i < name.length; i++) {
+              const a = name.length === 1 ? 0 : -spread / 2 + (spread * i) / (name.length - 1);
+              const x = 256 + Math.sin(a) * radius;
+              const y = 512 + 86 - Math.cos(a) * radius;
+              c.save();
+              c.translate(x, y);
+              c.rotate(a);
+              c.lineWidth = 10;
+              c.strokeStyle = "rgba(10,16,32,0.88)";
+              c.strokeText(name[i] as string, 0, 0);
+              c.fillStyle = fill;
+              c.fillText(name[i] as string, 0, 0);
+              c.restore();
+            }
+          }
+          c.font = `900 ${text.length > 1 ? 285 : 330}px system-ui, sans-serif`;
+          c.lineWidth = 26;
+          c.strokeStyle = "rgba(10,16,32,0.88)";
+          const ny = name ? 348 : 262;
+          c.strokeText(text, 256, ny);
+          c.fillStyle = fill;
+          c.fillText(text, 256, ny);
+        });
+        this.texCache.set(key, tex);
+      }
+      this.numberMat.map = tex;
       this.numberMat.needsUpdate = true;
     }
   }
@@ -1738,20 +1966,23 @@ class GlbCharacter {
       new THREE.Euler(lean * 0.35, p.torsoTwist * 0.55, -roll * 0.3, "YXZ"));
     this.group.updateMatrixWorld(true);
 
-    // Head tracks the look direction relative to the torso.
+    // Head tracks the look direction relative to the torso: chin
+    // over the front shoulder, gaze at the pitcher, then tracking
+    // the ball in. World head yaw = hips yaw + torso twist + neck/
+    // head local yaw, so local yaw = lookYaw - yaw - twist. (This
+    // was negated, which turned the face AWAY from the target —
+    // in the stance he stared back at the catcher/camera instead
+    // of at the pitcher.)
     const neck = this.bone("Neck");
     const head = this.bone("Head");
     const lookYaw = Math.atan2(p.headLook.x, p.headLook.z);
-    let relYaw = lookYaw - yaw;
+    let relYaw = lookYaw - yaw - p.torsoTwist;
     while (relYaw > Math.PI) relYaw -= Math.PI * 2;
     while (relYaw < -Math.PI) relYaw += Math.PI * 2;
     const headPitch = clamp(-p.headLook.y * 0.45, -0.4, 0.45);
-    // Neck/head bone local Y runs opposite world Y on this rig:
-    // a positive local yaw turns the face AWAY from the look target
-    // (verified in screenshots — present pose stared screen-right
-    // instead of at the camera). Negate to track the target.
-    if (neck) neck.quaternion.setFromEuler(new THREE.Euler(headPitch * 0.4, -clamp(relYaw, -1.38, 1.38) * 0.35, 0));
-    if (head) head.quaternion.setFromEuler(new THREE.Euler(headPitch * 0.6, -clamp(relYaw, -1.38, 1.38) * 0.65, 0));
+    const neckYaw = clamp(relYaw, -1.5, 1.5);
+    if (neck) neck.quaternion.setFromEuler(new THREE.Euler(headPitch * 0.4, neckYaw * 0.38, 0));
+    if (head) head.quaternion.setFromEuler(new THREE.Euler(headPitch * 0.6, neckYaw * 0.62, 0));
     this.group.updateMatrixWorld(true);
 
     // Legs: feet on their marks, knees toward facing.
@@ -2314,7 +2545,18 @@ function batterPoseRaw(state: SceneState): JointPose {
     if (p.grip) { p.grip = p.grip.clone(); p.grip.y += breathe * 0.012; }
     return p;
   }
-  if (state.swingT >= 0) return swingPose(state.swingT, state.aimX, state.aimY, state);
+  if (state.swingT >= 0) {
+    const p = swingPose(state.swingT, state.aimX, state.aimY, state);
+    // After contact the head comes up and tracks the ball flight
+    // (also drives the replay gaze — same pose path).
+    if (state.flightBall && state.swingT > 0.11) {
+      const ball = vis(state.flightBall.x, Math.max(0.9, state.flightBall.y), state.flightBall.z);
+      const toBall = ball.sub(V(-0.88, 1.55, 0)).normalize();
+      const w = clamp((state.swingT - 0.11) / 0.18, 0, 1);
+      p.headLook = p.headLook.clone().lerp(toBall, w).normalize();
+    }
+    return p;
+  }
   if (state.pointing && state.calledShot !== null && state.pitchT === 0) {
     const dir = (state.batterHand === "L" ? -state.calledShot : state.calledShot) as -1 | 0 | 1;
     const p = pointPose(dir);
@@ -2329,7 +2571,15 @@ function batterPoseRaw(state: SceneState): JointPose {
   let coil = 0;
   if (state.pitcherT >= 0 && state.pitcherT < 0.62) coil = easeInOut(state.pitcherT / 0.62) * 0.55;
   if (state.pitchT > 0) coil = 0.55 + clamp((state.pitchT - 0.2) / 0.8, 0, 1) * 0.45;
-  return stanceWithAim(state, coil);
+  const p = stanceWithAim(state, coil);
+  // Gaze locked on the pitcher through the windup, then tracking
+  // the ball all the way in to the plate — never back at camera.
+  if (state.pitchBall) {
+    const m = zoneToMetres(state.pitchBall.x, state.pitchBall.y);
+    const ball = vis(m.x, m.y, state.pitchBall.z);
+    p.headLook = ball.sub(V(-0.88, 1.55, 0)).normalize();
+  }
+  return p;
 }
 
 /** Mirror a right-handed pose into a left-handed one: batter crosses
@@ -3895,7 +4145,7 @@ export class Renderer {
     const sideSign = state.batterHand === "L" ? 1 : -1;
     this.podium.visible = front;
     this.podium.position.x = sideSign * 0.95;
-    this.backdrop.visible = front && Math.abs(state.customizeOrbit) < 0.85;
+    this.backdrop.visible = front && Math.abs(Math.atan2(Math.sin(state.customizeOrbit), Math.cos(state.customizeOrbit))) < 0.85;
     this.backdrop.position.x = sideSign * 0.9;
     this.batterBlob.position.x = sideSign * 0.95;
     this.batter.group.position.y = front ? 0.14 : 0;
@@ -4431,7 +4681,11 @@ export class Renderer {
         // panel at phone aspect (the old framing buried his legs
         // behind the panel). Orbit + zoom + pan are the player's.
         const zoom = clamp(state.customizeZoom, 0.5, 3);
+        // Azimuth is unrestricted — drag all the way around (360°)
+        // to see the name/number on his back. Polar tilt is clamped
+        // so you can't go under the floor or directly overhead.
         const ang = state.customizeOrbit;
+        const polar = clamp(state.customizePolar, -0.5, 0.9);
         const cx = bs * 0.92;
         const dist = (portrait ? 7.2 : 6.0) / zoom;
         const ox = (-bs * 0.24) * dist;
@@ -4443,12 +4697,13 @@ export class Renderer {
         // preset) levels the camera at head height instead of
         // staring down at the crown.
         const zoomK = clamp((zoom - 1) / 1.6, 0, 1);
-        const camY = 1.6 + zoomK * 0.35 + panY;
         const lookY = -0.55 + zoomK * 1.7 + panY;
+        const camY = 1.6 + zoomK * 0.35 + panY + Math.sin(polar) * dist * 0.72;
+        const horiz = Math.cos(polar);
         targetPos = V(
-          cx + ox * Math.cos(ang) + oz * Math.sin(ang) + panX,
+          cx + (ox * Math.cos(ang) + oz * Math.sin(ang)) * horiz + panX,
           camY,
-          -ox * Math.sin(ang) + oz * Math.cos(ang),
+          (-ox * Math.sin(ang) + oz * Math.cos(ang)) * horiz,
         );
         targetLook = V(cx + panX, lookY, 0);
         cut = modeChanged;

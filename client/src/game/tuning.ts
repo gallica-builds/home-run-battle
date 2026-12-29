@@ -4,16 +4,9 @@
 
 export const FIELD = {
   moundZ: 18.4, // metres from home plate
-  /** Centre-field wall distance (m). Wall radius shrinks toward the poles. */
-  wallZ: 112,
-  wallHeight: 4.2,
-  /** Foul poles sit on the 45° foul lines, ~99 m (325 ft) from home. */
-  foulPoleX: 70,
-  foulPoleZ: 70,
-  foulPoleHeight: 18,
-  /** Jumbotron / scoreboard in left-centre, beyond the wall. Board hits
-   *  are real trajectory intersections with this box. */
-  jumbotron: { x: 0, y: 17, z: 122, w: 30, h: 13, depth: 2 },
+  // Wall profile / height / Jumbotron placement are per-stadium —
+  // see stadiums.ts. Board and pole hits are real trajectory
+  // intersections with that park's geometry.
 } as const;
 
 /** Strike-zone / aim space: x in [-1, 1], y in [0, 1] (0 = knees, 1 = letters). */
@@ -50,6 +43,11 @@ export const FEEL = {
   vibrateBarrelMs: 60,
   vibrateHitMs: 25,
   slowMoFactor: 0.38,
+  /** Batted-ball presentation speed. The scored trajectory is simulated
+   *  in real physics time; the animated flight runs this much faster so
+   *  a homer cracks off the bat and reaches the wall punchy, like the
+   *  original, instead of floating out there. */
+  flightTimeScale: 1.5,
 } as const;
 
 export type ModeId = "training" | "classic" | "arcade" | "duel";

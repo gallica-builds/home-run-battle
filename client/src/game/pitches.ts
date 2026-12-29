@@ -42,11 +42,11 @@ export function nextPitch(mode: ModeId, outs: number, streak: number, difficulty
   // Brisk, like the original: readable but no waiting around. The tap
   // window is generous; the cadence is what makes it engaging.
   const base: Record<PitchType, number> = {
-    fastball: 0.84,
-    curveball: 0.99,
-    screwball: 0.93,
-    changeup: 1.1,
-    goldball: 0.87,
+    fastball: 0.78,
+    curveball: 0.92,
+    screwball: 0.87,
+    changeup: 1.02,
+    goldball: 0.8,
   };
   const flightTime = (base[type] * (gentle ? 1.3 : 1)) / difficulty;
 

@@ -74,16 +74,24 @@ export function applySwing(state: ModeState, result: SwingResult | null): ModeSt
   }
 
   if (s.mode === "classic") {
+    // Derby rules, stated everywhere the player can see them: only a
+    // homer counts; anything else — fair hit included — is an out.
     if (homer) {
       s.score += 1;
       s.homeRuns += 1;
       s.hits += 1;
       s.streak += 1;
       s.lastPoints = 1;
+      s.lastNote = "Homer — that counts";
     } else {
       s.outs += 1;
       s.streak = 0;
       if (hit) s.hits += 1;
+      s.lastNote = hit
+        ? "Fair hit, but Classic only counts homers"
+        : result?.kind === "foul"
+          ? "Foul ball — out in Classic"
+          : "No homer — out in Classic";
     }
     if (s.outs >= outLimit(s.mode)) s.finished = true;
     return s;
@@ -165,9 +173,25 @@ export function cpuAtBat(state: ModeState, cpuSkill = 0.52): ModeState {
   return s;
 }
 
-export const MODE_INFO: Record<ModeId, { name: string; blurb: string }> = {
-  training: { name: "Training", blurb: "Gentle pitches, no outs. Learn the oval." },
-  classic: { name: "Classic", blurb: "Fastballs only. 1 pt per homer, 10 outs." },
-  arcade: { name: "Arcade", blurb: "Breaking balls, every hit scores, streak bonuses." },
-  duel: { name: "Duel vs CPU", blurb: `Race the CPU to ${SCORING.duelTarget} points.` },
+export const MODE_INFO: Record<ModeId, { name: string; blurb: string; hint: string }> = {
+  training: {
+    name: "Training",
+    blurb: "Gentle pitches, no outs. Learn the oval.",
+    hint: "Training: no outs — oval on the ball, tap as it crosses.",
+  },
+  classic: {
+    name: "Classic",
+    blurb: "Only homers count — anything else is an out. 10 outs.",
+    hint: "Classic: only homers count, anything else is an out.",
+  },
+  arcade: {
+    name: "Arcade",
+    blurb: "Every fair hit scores, no out. Combos, calls, cycle.",
+    hint: "Arcade: fair hits score with no out — only whiff, foul or taken costs one.",
+  },
+  duel: {
+    name: "Duel vs CPU",
+    blurb: `Race the CPU to ${SCORING.duelTarget}. Fair hits score, no outs.`,
+    hint: `Duel: first to ${SCORING.duelTarget}. Fair hits score — call your shot for +${SCORING.calledShotBonus}.`,
+  },
 };

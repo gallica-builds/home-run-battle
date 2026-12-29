@@ -6,7 +6,7 @@
 export type Category =
   | "skin" | "hairStyle" | "hairColor" | "face"
   | "jersey" | "pants" | "cleats" | "glasses" | "eyePatch"
-  | "helmet" | "bat";
+  | "helmet" | "bat" | "stadium";
 
 export interface Item {
   id: string;
@@ -24,18 +24,21 @@ const item = (
   color: string, accent?: string, power = 0, contact = 0,
 ): Item => ({ id, category, name, price, color, accent, power, contact });
 
+// Equipment first — bat / hat / top / bottom / shoes carry the stat
+// boosts; appearance categories follow. Stadiums are selected from the
+// main menu, not this tab list.
 export const CATEGORIES: { id: Category; label: string }[] = [
+  { id: "bat", label: "Bat" },
+  { id: "helmet", label: "Hat" },
+  { id: "jersey", label: "Jersey" },
+  { id: "pants", label: "Pants" },
+  { id: "cleats", label: "Shoes" },
+  { id: "glasses", label: "Glasses" },
+  { id: "eyePatch", label: "Eye patch" },
   { id: "skin", label: "Skin" },
   { id: "hairStyle", label: "Hair" },
   { id: "hairColor", label: "Hair colour" },
   { id: "face", label: "Face" },
-  { id: "jersey", label: "Jersey" },
-  { id: "pants", label: "Pants" },
-  { id: "cleats", label: "Cleats" },
-  { id: "glasses", label: "Glasses" },
-  { id: "eyePatch", label: "Eye patch" },
-  { id: "helmet", label: "Helmet" },
-  { id: "bat", label: "Bat" },
 ];
 
 export const CATALOG: Item[] = [
@@ -91,8 +94,10 @@ export const CATALOG: Item[] = [
   item("patch-none", "eyePatch", "None", 0, "transparent"),
   item("patch-pirate", "eyePatch", "Pirate patch", 450, "#111827", undefined, 1, 0),
   item("patch-skull", "eyePatch", "Skull patch", 900, "#e2e8f0", "#111827", 2, 1),
-  // Helmets
-  item("helmet-blue", "helmet", "Team blue", 0, "#1d4ed8", "#f8fafc", 0, 1),
+  // Hats / helmets — top gear, stat boosts like the rest of the kit
+  item("helmet-blue", "helmet", "Team blue helmet", 0, "#1d4ed8", "#f8fafc", 0, 1),
+  item("cap-navy", "helmet", "Classic navy cap", 250, "#1e3a8a", "#f8fafc", 0, 2),
+  item("cap-red", "helmet", "Rally red cap", 550, "#dc2626", "#ffffff", 1, 2),
   item("helmet-red", "helmet", "Crimson shell", 400, "#b91c1c", "#ffffff", 1, 1),
   item("helmet-flame", "helmet", "Flame decal", 1000, "#18181b", "#f97316", 2, 2),
   item("helmet-gold", "helmet", "Golden dome", 2000, "#f59e0b", "#78350f", 3, 3),
@@ -102,6 +107,11 @@ export const CATALOG: Item[] = [
   item("bat-black", "bat", "Black barrel", 1200, "#27272a", "#f59e0b", 4, 2),
   item("bat-flame", "bat", "Flame bat", 2200, "#7f1d1d", "#f97316", 6, 3),
   item("bat-gold", "bat", "Golden slugger", 4000, "#fbbf24", "#92400e", 9, 5),
+  // Stadiums — unlocked with Gold Balls, selected from the main menu.
+  // Geometry/palette live in client/src/game/stadiums.ts (ids must match).
+  item("stadium-slugger", "stadium", "Slugger Park", 0, "#14532d", "#e8c832"),
+  item("stadium-harbor", "stadium", "Harbor Day Park", 1500, "#0f5e6b", "#f8fafc"),
+  item("stadium-neon", "stadium", "Neon Dome", 3000, "#1b2a52", "#22d3ee"),
 ];
 
 export const DEFAULT_SLUGGER: Record<Category, string> = {
@@ -116,6 +126,7 @@ export const DEFAULT_SLUGGER: Record<Category, string> = {
   eyePatch: "patch-none",
   helmet: "helmet-blue",
   bat: "bat-wood",
+  stadium: "stadium-slugger",
 };
 
 export function findItem(id: string): Item | undefined {

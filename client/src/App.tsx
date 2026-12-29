@@ -18,6 +18,7 @@ import {
 } from "./game/physics";
 import { MODE_INFO, applySwing, cpuAtBat, newModeState, setCalledShot, type ModeState } from "./game/modes";
 import { Renderer, type Look, type Particle, type SceneState } from "./game/renderer";
+import { STADIUMS, stadiumById } from "./game/stadiums";
 import * as sfx from "./game/audio";
 
 type Profile = ApiResponse<typeof api, "getProfile">;
@@ -74,6 +75,9 @@ export function App() {
   screenRef.current = screen;
   const profileRef = useRef<Profile | undefined>(undefined);
   profileRef.current = profile;
+  const stadium = stadiumById(profile?.slugger.stadium);
+  const stadiumRef = useRef(stadium);
+  stadiumRef.current = stadium;
 
   const engine = useRef({
     phase: "idle" as Phase,
@@ -93,9 +97,11 @@ export function App() {
     lastResult: null as SwingResult | null,
     replayDone: false,
     perfectTiming: false,
-    replaySwingT: -1,
+    replayT: 0,
+    replayShot: -1,
+    replayShotAt: 0,
+    replayLaunched: false,
     recorded: false,
-    cpuTimer: 0,
     time: 0,
     pitcherT: -1,
     boardFlash: 0,
@@ -186,6 +192,8 @@ export function App() {
     e.flight = null;
     e.trail = [];
     e.replayDone = false;
+    e.replayShot = -1;
+    e.replayLaunched = false;
     setPitchLabel("");
     setBanner(null);
   }, []);
@@ -273,7 +281,7 @@ export function App() {
       e.phase = "between";
       e.phaseT = 0;
       e.swingT = -1;
-      e.replaySwingT = -1;
+      e.replayShot = -1;
       setReplaying(false);
       setBanner(null);
       afterPlay();
@@ -294,6 +302,7 @@ export function App() {
       power: p?.power ?? 10,
       contact: p?.contact ?? 12,
       pitch: e.pitch,
+      stadium: stadiumRef.current,
     });
     // The result lands when the barrel reaches the plate (~110 ms into
     // the swing) — see the frame loop. Until then the ball keeps coming
@@ -321,7 +330,6 @@ export function App() {
     e.mode = mode;
     e.state = newModeState(mode);
     e.recorded = false;
-    e.cpuTimer = 0;
     e.particles = [];
     e.flight = null;
     e.pending = null;
@@ -369,7 +377,7 @@ export function App() {
         last = now;
         const e = engine.current;
         const frozen = now < e.hitStopUntil;
-        const dt = frozen ? 0 : rawDt * (e.phase === "replay" ? FEEL.slowMoFactor : 1);
+        const dt = frozen ? 0 : rawDt;
         e.time += rawDt;
         e.shake = Math.max(0, e.shake - rawDt * 26);
 
@@ -394,15 +402,6 @@ export function App() {
 
         if (screenRef.current === "game" && e.state && dt > 0) {
           e.phaseT += dt;
-          if (e.mode === "duel" && !e.state.finished) {
-            e.cpuTimer += rawDt;
-            if (e.cpuTimer > 5.2) {
-              e.cpuTimer = 0;
-              e.state = cpuAtBat(e.state);
-              syncHud();
-              if (e.state.finished) finishGame();
-            }
-          }
           switch (e.phase) {
             case "between":
               if (e.phaseT > 0.34) startPitch();
@@ -445,26 +444,38 @@ export function App() {
             }
             case "flight":
             case "replay": {
-              if (e.phase === "replay" && e.replaySwingT >= 0) {
-                // Slow-mo swing first (~0.95 s real time to contact+wrap),
-                // then launch the flight in slow motion.
-                e.replaySwingT += rawDt;
-                e.swingT = Math.min(0.5, e.replaySwingT * 0.42);
-                if (e.replaySwingT >= 0.95 && e.lastResult) {
-                  e.replaySwingT = -1;
+              // Replay director timeline (real seconds): close-up slow-mo
+              // contact, then quick cuts — side fast-pan, low hero,
+              // behind-the-board finale. Tap skips at any point.
+              let stepScale: number = FEEL.flightTimeScale;
+              if (e.phase === "replay") {
+                e.replayT += rawDt;
+                // Slow-mo swing through contact and into the wrap.
+                e.swingT = Math.min(0.6, e.replayT * 0.22);
+                if (!e.replayLaunched && e.replayT >= 0.5 && e.lastResult) {
+                  e.replayLaunched = true;
                   e.flight = launchFlight(e.lastResult);
                   e.trail = [];
-                  e.phaseT = 0;
                   sfx.batCrack(1);
+                  e.shake = Math.max(e.shake, 4);
                 }
-                break;
+                const z = e.flight?.z ?? 0;
+                const nextShot =
+                  e.replayT < 1.05 ? 0 : z < 58 ? 1 : z < 90 ? 2 : 3;
+                if (nextShot !== e.replayShot) {
+                  e.replayShot = nextShot;
+                  e.replayShotAt = e.replayT;
+                }
+                // Slow at contact, faster than live through the pan,
+                // easing off for the landing celebration.
+                stepScale = [FEEL.slowMoFactor, 1.7, 1.55, 0.95][e.replayShot] ?? 1;
               }
               if (e.flight) {
-                e.flight = stepFlight(e.flight, dt);
+                e.flight = stepFlight(e.flight, dt * stepScale, stadiumRef.current);
                 const lastTrail = e.trail[e.trail.length - 1];
                 if (!lastTrail || Math.hypot(e.flight.x - lastTrail.x, e.flight.y - lastTrail.y, e.flight.z - lastTrail.z) > 1.6) {
                   e.trail.push({ x: e.flight.x, y: e.flight.y, z: e.flight.z });
-                  if (e.trail.length > 34) e.trail.shift();
+                  if (e.trail.length > 40) e.trail.shift();
                 }
                 const ev = e.flight.event;
                 if (ev === "board") {
@@ -473,13 +484,17 @@ export function App() {
                   sfx.boardThud();
                   sfx.vibrate([40, 30, 60]);
                   burst(e.flight.x, e.flight.y, e.flight.z, ["#ffc61a", "#f8fafc", "#60a5fa"], 46, 9);
-                  setBanner({ title: "BOARD HIT!", sub: `Jumbotron bonus +${SCORING.jumbotronBonus}`, tone: "gold" });
+                  if (e.phase === "flight") {
+                    setBanner({ title: "BOARD HIT!", sub: `Jumbotron bonus +${SCORING.jumbotronBonus}`, tone: "gold" });
+                  }
                 } else if (ev === "pole") {
                   e.poleFlash = 1;
                   sfx.poleClang();
                   sfx.vibrate([30, 20, 50]);
                   burst(e.flight.x, e.flight.y, e.flight.z, ["#facc15", "#f8fafc"], 30, 7);
-                  setBanner({ title: "OFF THE POLE!", sub: `Fair ball — pole bonus +${SCORING.foulPoleBonus}`, tone: "gold" });
+                  if (e.phase === "flight") {
+                    setBanner({ title: "OFF THE POLE!", sub: `Fair ball — pole bonus +${SCORING.foulPoleBonus}`, tone: "gold" });
+                  }
                 } else if (ev === "wall") {
                   sfx.wallThud();
                   burst(e.flight.x, e.flight.y, e.flight.z, ["#a7f3d0", "#f8fafc"], 16, 5);
@@ -487,38 +502,46 @@ export function App() {
                   sfx.crowdSwell(true);
                 }
               }
-              const done = (e.phase === "flight" && !e.flight) || (e.flight?.landed ?? false) || e.phaseT > 5.2;
-              if (done && e.phase === "flight") {
-                const r = e.lastResult;
-                const s = e.state;
-                const wantsReplay = r !== null && isHomer(r.kind) && !e.replayDone &&
-                  (e.perfectTiming || r.distanceFt >= SWING.replayMinFt || (s?.streak ?? 0) >= SWING.replayStreak);
-                if (wantsReplay && r) {
-                  // Like the original: perfect timing earns a slow-mo
-                  // replay of the swing itself, then the flight, from a
-                  // broadcast angle. Tap skips.
-                  e.replayDone = true;
-                  e.flight = null;
-                  e.trail = [];
-                  e.replaySwingT = 0;
-                  e.swingT = 0;
-                  e.phase = "replay";
-                  e.phaseT = 0;
-                  setReplaying(true);
-                  setBanner({
-                    title: e.perfectTiming ? "PERFECT TIMING" : "SLOW-MO REPLAY",
-                    sub: `${r.distanceFt} ft · ${r.timingMs > 0 ? "+" : ""}${r.timingMs} ms — tap to skip`,
-                    tone: "gold",
-                  });
-                } else {
+              if (e.phase === "flight") {
+                const done = !e.flight || e.flight.landed || e.phaseT > 4.2;
+                if (done) {
+                  const r = e.lastResult;
+                  const s = e.state;
+                  const wantsReplay = r !== null && isHomer(r.kind) && !e.replayDone &&
+                    (e.perfectTiming || r.distanceFt >= SWING.replayMinFt || (s?.streak ?? 0) >= SWING.replayStreak);
+                  if (wantsReplay && r) {
+                    e.replayDone = true;
+                    e.flight = null;
+                    e.trail = [];
+                    e.replayT = 0;
+                    e.replayShot = 0;
+                    e.replayShotAt = 0;
+                    e.replayLaunched = false;
+                    e.swingT = 0;
+                    e.phase = "replay";
+                    e.phaseT = 0;
+                    setReplaying(true);
+                    setBanner({
+                      title: e.perfectTiming ? "PERFECT TIMING" : "REPLAY",
+                      sub: `${r.distanceFt} ft · ${r.timingMs > 0 ? "+" : ""}${r.timingMs} ms — tap to skip`,
+                      tone: "gold",
+                    });
+                  } else {
+                    afterPlay();
+                  }
+                }
+              } else {
+                const landed = e.flight?.landed ?? false;
+                const done =
+                  (landed && e.replayT - e.replayShotAt > 0.55) ||
+                  e.replayT > 4.8;
+                if (done) {
+                  e.swingT = -1;
+                  e.replayShot = -1;
+                  setReplaying(false);
+                  setBanner(null);
                   afterPlay();
                 }
-              } else if (done && e.phase === "replay") {
-                e.swingT = -1;
-                e.replaySwingT = -1;
-                setReplaying(false);
-                setBanner(null);
-                afterPlay();
               }
               break;
             }
@@ -574,6 +597,9 @@ export function App() {
             : "HOME RUN\nBATTLE",
           particles: e.particles,
           shake: e.shake,
+          stadium: stadiumRef.current,
+          replayShot: e.phase === "replay" ? e.replayShot : -1,
+          replayT: e.replayT,
         };
         renderer.draw(scene, rawDt);
       } catch (err) {
@@ -667,6 +693,13 @@ export function App() {
         if (e.pitch) { e.aimX = e.pitch.targetX; e.aimY = e.pitch.targetY + dy; }
       },
       call: (dir: -1 | 0 | 1) => callShot(dir),
+      swingTimed: (ms = 0, dy = 0) => {
+        const e = engine.current;
+        if (!e.pitch) return;
+        e.aimX = e.pitch.targetX;
+        e.aimY = e.pitch.targetY + dy;
+        swing(e.pitchStartAt + (e.pitch.flightTime - 0.07 + ms / 1000) * 1000);
+      },
       state: () => ({
         screen: screenRef.current,
         phase: engine.current.phase,
@@ -675,6 +708,9 @@ export function App() {
         result: engine.current.lastResult,
         flight: engine.current.flight,
         mode: engine.current.state,
+        replayShot: engine.current.replayShot,
+        replayT: engine.current.replayT,
+        stadium: stadiumRef.current.id,
       }),
     };
   }, [startMode, swing, callShot]);
@@ -803,6 +839,14 @@ export function App() {
           </div>
         )}
 
+        {screen === "game" && hud && hud.swings === 0 && !replaying && (
+          <div className="pointer-events-none relative z-10 mt-1.5 flex justify-center px-3">
+            <p className="rounded-full bg-black/65 px-3 py-1 text-center text-[11px] font-black text-[#ffe9a8] backdrop-blur">
+              {MODE_INFO[hud.mode].hint}
+            </p>
+          </div>
+        )}
+
         {/* Result banner: small and off-centre (top-left under the HUD)
             so it never blocks the ball's flight path. */}
         {banner && screen === "game" && (
@@ -843,6 +887,55 @@ export function App() {
           {screen === "menu" && (
             <section aria-label="Main menu" className="px-3 pb-safe">
               <div className="mx-auto max-w-xl pb-3">
+                <div className="mb-2" role="group" aria-label="Choose stadium">
+                  <div className="grid grid-cols-3 gap-2">
+                    {STADIUMS.map((park) => {
+                      const price = findItem(park.id)?.price ?? 0;
+                      const owned = price === 0 || (profile?.unlocks.includes(park.id) ?? false);
+                      const selected = stadium.id === park.id;
+                      return (
+                        <button
+                          key={park.id}
+                          type="button"
+                          disabled={buy.isPending || equip.isPending}
+                          aria-label={
+                            selected
+                              ? `${park.name}, selected stadium`
+                              : owned
+                                ? `Play at ${park.name}`
+                                : `Unlock ${park.name} for ${price} Gold Balls`
+                          }
+                          aria-pressed={selected}
+                          onClick={() => {
+                            sfx.ensureAudio();
+                            if (selected) return;
+                            if (owned) equip.mutate(park.id);
+                            else buy.mutate(park.id);
+                          }}
+                          className={`rounded-2xl px-2 py-1.5 text-left shadow-lg backdrop-blur active:scale-[0.98] ${
+                            selected
+                              ? "bg-[#ffc61a] text-[#451a03]"
+                              : "bg-black/60 text-white"
+                          }`}
+                        >
+                          <span className="block whitespace-nowrap text-[10px] font-black leading-tight">
+                            {park.name}
+                          </span>
+                          <span className="mt-0.5 block text-[10px] font-bold leading-tight opacity-85">
+                            {selected
+                              ? "Selected ✓"
+                              : owned
+                                ? "Tap to play here"
+                                : `● ${price.toLocaleString()} to unlock`}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <p className="mt-1 text-center text-[11px] font-bold text-white/85 drop-shadow">
+                    {stadium.blurb} · poles {Math.round(stadium.wallPoleM * 3.281)} ft
+                  </p>
+                </div>
                 <div className="grid grid-cols-2 gap-2">
                   {(Object.keys(MODE_INFO) as ModeId[]).map((mode) => (
                     <button
@@ -908,10 +1001,11 @@ export function App() {
                   {(replaying || hud?.mode === "training") && (
                     <p className="text-xs font-bold text-white/90 drop-shadow">
                       {replaying
-                        ? "Slow-mo replay — tap anywhere to skip"
+                        ? "Replay — tap anywhere to skip"
                         : "Oval on the ball, tap as it crosses. Early pulls left, late pushes right."}
                     </p>
                   )}
+                  {hud?.mode !== "classic" && (
                   <div className="mt-2 flex items-center gap-1" role="group" aria-label="Called shot">
                     <span className="mr-0.5 text-[11px] font-black tracking-wider text-[#ffc61a] drop-shadow">CALL</span>
                     {([[-1, "◀ Left"], [0, "Centre"], [1, "Right ▶"]] as const).map(([dir, label]) => (
@@ -929,9 +1023,16 @@ export function App() {
                       </button>
                     ))}
                   </div>
-                  {hud && hud.cycleMask !== 0 && (
+                  )}
+                  {hud && (hud.mode === "arcade" || hud.mode === "duel") && (
                     <p className="mt-1 text-[11px] font-black text-white/85 drop-shadow">
-                      Cycle: {hud.cycleMask & 1 ? "◀✓ " : "◀· "}{hud.cycleMask & 2 ? "●✓ " : "●· "}{hud.cycleMask & 4 ? "▶✓" : "▶·"}
+                      Cycle +{SCORING.cycleBonus}: {hud.cycleMask & 1 ? "◀✓ " : "◀· "}{hud.cycleMask & 2 ? "●✓ " : "●· "}{hud.cycleMask & 4 ? "▶✓" : "▶·"}
+                      {hud.streak >= 2 ? ` · COMBO ×${hud.streak}` : ""}
+                    </p>
+                  )}
+                  {hud?.mode === "classic" && (
+                    <p className="mt-1 text-[11px] font-black text-white/85 drop-shadow">
+                      Classic: only homers count — anything else is an out.
                     </p>
                   )}
                 </div>
@@ -994,6 +1095,9 @@ export function App() {
                     const owned = item.price === 0 || (profile?.unlocks.includes(item.id) ?? false);
                     const equipped = profile?.slugger[item.category] === item.id;
                     const afford = (profile?.goldBalls ?? 0) >= item.price;
+                    const equippedItem = findItem(profile?.slugger[item.category] ?? "");
+                    const dPower = item.power - (equippedItem?.power ?? 0);
+                    const dContact = item.contact - (equippedItem?.contact ?? 0);
                     return (
                       <button
                         key={item.id}
@@ -1034,6 +1138,8 @@ export function App() {
                               : `● ${item.price.toLocaleString()} Gold Balls`}
                           {(item.power > 0 || item.contact > 0) &&
                             ` · ${item.power ? `PWR +${item.power} ` : ""}${item.contact ? `CON +${item.contact}` : ""}`}
+                          {!equipped && (dPower !== 0 || dContact !== 0) &&
+                            ` (${dPower > 0 ? "+" : ""}${dPower} PWR, ${dContact > 0 ? "+" : ""}${dContact} CON vs equipped)`}
                         </span>
                       </button>
                     );

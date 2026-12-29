@@ -16,7 +16,11 @@
 
 import * as THREE from "three";
 import { FIELD } from "./tuning";
-import { wallRadiusAt, zoneToMetres } from "./physics";
+import { zoneToMetres } from "./physics";
+import {
+  DEFAULT_STADIUM, FOUL_POLE_HEIGHT_M, foulPolePos, wallRadiusAt,
+  type StadiumConfig,
+} from "./stadiums";
 
 export interface Look {
   skin: string; hairStyle: string; hairColor: string; face: string;
@@ -60,6 +64,13 @@ export interface SceneState {
   /** 0..1 impact flashes for board / pole hits. */
   boardFlash: number;
   poleFlash: number;
+  /** Which park to dress (geometry + palette). */
+  stadium: StadiumConfig;
+  /** Replay director shot: 0 close-up contact, 1 side fast-pan,
+   *  2 low hero, 3 behind-the-board finale; -1 when not replaying. */
+  replayShot: number;
+  /** Seconds since the replay started (real time). */
+  replayT: number;
 }
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
@@ -108,11 +119,11 @@ function canvasTexture(w: number, h: number, draw: (c: CanvasRenderingContext2D)
 /* Textures                                                            */
 /* ------------------------------------------------------------------ */
 
-function grassTexture(): THREE.CanvasTexture {
+function grassTexture(base = "#2b7038", alt = "#327c40"): THREE.CanvasTexture {
   const tex = canvasTexture(256, 256, (c) => {
-    c.fillStyle = "#2b7038";
+    c.fillStyle = base;
     c.fillRect(0, 0, 256, 256);
-    c.fillStyle = "#327c40";
+    c.fillStyle = alt;
     c.fillRect(0, 0, 128, 256);
     let seed = 7;
     const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
@@ -178,89 +189,6 @@ function shadowTexture(): THREE.CanvasTexture {
     c.fillRect(0, 0, 128, 128);
   });
 }
-
-function jerseyTexture(base: string, accent: string): THREE.CanvasTexture {
-  return canvasTexture(256, 256, (c) => {
-    c.fillStyle = base;
-    c.fillRect(0, 0, 256, 256);
-    c.globalAlpha = 0.2;
-    c.fillStyle = accent;
-    for (let x = 8; x < 256; x += 24) c.fillRect(x, 0, 3, 256);
-    c.globalAlpha = 0.9;
-    c.fillRect(0, 196, 256, 10); // waist stripe
-    c.globalAlpha = 1;
-    // cloth folds: soft vertical light/shadow bands so the jersey reads
-    // as fabric over a torso, not painted plastic
-    for (let x = 0; x < 256; x += 18) {
-      const fg = c.createLinearGradient(x, 0, x + 18, 0);
-      fg.addColorStop(0, "rgba(0,0,0,0.07)");
-      fg.addColorStop(0.45, "rgba(255,255,255,0.05)");
-      fg.addColorStop(1, "rgba(0,0,0,0.05)");
-      c.fillStyle = fg;
-      c.fillRect(x, 0, 18, 256);
-    }
-    const g = c.createLinearGradient(0, 0, 0, 256);
-    g.addColorStop(0, "rgba(255,255,255,0.10)");
-    g.addColorStop(1, "rgba(0,0,0,0.12)");
-    c.fillStyle = g;
-    c.fillRect(0, 0, 256, 256);
-  });
-}
-
-function pantsTexture(base: string, accent: string): THREE.CanvasTexture {
-  return canvasTexture(256, 256, (c) => {
-    c.fillStyle = base;
-    c.fillRect(0, 0, 256, 256);
-    c.globalAlpha = 0.15;
-    c.fillStyle = accent;
-    for (let x = 8; x < 256; x += 24) c.fillRect(x, 0, 3, 256);
-    c.globalAlpha = 0.9;
-    c.fillRect(0, 226, 256, 12); // stirrup band at the ankle
-    c.globalAlpha = 1;
-    for (let x = 0; x < 256; x += 20) {
-      const fg = c.createLinearGradient(x, 0, x + 20, 0);
-      fg.addColorStop(0, "rgba(0,0,0,0.06)");
-      fg.addColorStop(0.5, "rgba(255,255,255,0.04)");
-      fg.addColorStop(1, "rgba(0,0,0,0.05)");
-      c.fillStyle = fg;
-      c.fillRect(x, 0, 20, 256);
-    }
-    const g = c.createLinearGradient(0, 0, 0, 256);
-    g.addColorStop(0, "rgba(255,255,255,0.08)");
-    g.addColorStop(1, "rgba(0,0,0,0.14)");
-    c.fillStyle = g;
-    c.fillRect(0, 0, 256, 256);
-  });
-}
-
-function batTexture(base: string, accent: string): THREE.CanvasTexture {
-  return canvasTexture(128, 256, (c) => {
-    c.fillStyle = base;
-    c.fillRect(0, 0, 128, 256);
-    let seed = 13;
-    const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
-    c.strokeStyle = accent;
-    for (let i = 0; i < 26; i++) {
-      c.globalAlpha = 0.12 + rnd() * 0.2;
-      c.lineWidth = 1 + rnd() * 2;
-      const x = rnd() * 128;
-      c.beginPath();
-      c.moveTo(x, 0);
-      c.bezierCurveTo(x + 6, 80, x - 6, 170, x + 3, 256);
-      c.stroke();
-    }
-    c.globalAlpha = 1;
-  });
-}
-
-const AD_COPY: [string, string, string][] = [
-  ["HOME RUN BATTLE", "#123a7a", "#ffffff"],
-  ["GOLD BALLS", "#8a5a10", "#fff7dd"],
-  ["SLUGGER GEAR", "#14532d", "#e7f6ec"],
-  ["ARCADE MODE", "#7f1d2d", "#ffe9ec"],
-  ["CALLED SHOT +300", "#1e3a5f", "#dbeafe"],
-  ["CYCLE +1000", "#334155", "#f1f5f9"],
-];
 
 function adTexture(copy: [string, string, string]): THREE.CanvasTexture {
   return canvasTexture(512, 128, (c) => {
@@ -529,12 +457,6 @@ class GlbCharacter {
     return this.bones.get(n);
   }
 
-  private worldPos(n: BoneName, out: THREE.Vector3): THREE.Vector3 {
-    const b = this.bone(n);
-    if (b) b.getWorldPosition(out);
-    return out;
-  }
-
   /** Rotate a bone so its child joint points at a world-space target. */
   private aimBone(bone: THREE.Bone, child: THREE.Bone, targetWorld: THREE.Vector3) {
     bone.updateWorldMatrix(true, false);
@@ -629,8 +551,8 @@ class GlbCharacter {
     while (relYaw > Math.PI) relYaw -= Math.PI * 2;
     while (relYaw < -Math.PI) relYaw += Math.PI * 2;
     const headPitch = clamp(-p.headLook.y * 0.45, -0.4, 0.45);
-    if (neck) neck.quaternion.setFromEuler(new THREE.Euler(headPitch * 0.4, clamp(relYaw, -1.1, 1.1) * 0.35, 0));
-    if (head) head.quaternion.setFromEuler(new THREE.Euler(headPitch * 0.6, clamp(relYaw, -1.1, 1.1) * 0.65, 0));
+    if (neck) neck.quaternion.setFromEuler(new THREE.Euler(headPitch * 0.4, clamp(relYaw, -1.38, 1.38) * 0.35, 0));
+    if (head) head.quaternion.setFromEuler(new THREE.Euler(headPitch * 0.6, clamp(relYaw, -1.38, 1.38) * 0.65, 0));
     this.group.updateMatrixWorld(true);
 
     // Legs: feet on their marks, knees toward facing.
@@ -665,8 +587,8 @@ class GlbCharacter {
     const elbowPoleR = new THREE.Vector3(-0.25, -1, 0).addScaledVector(facingVec, -0.55);
     // Side-outward component relative to facing, so elbows don't chicken-wing.
     const side = new THREE.Vector3(facingVec.z, 0, -facingVec.x);
-    elbowPoleL.addScaledVector(side, 0.45);
-    elbowPoleR.addScaledVector(side, -0.45);
+    elbowPoleL.addScaledVector(side, 0.25);
+    elbowPoleR.addScaledVector(side, -0.25);
     this.solveLimb("UpperArm_L", "LowerArm_L", "Hand_L", handL, elbowPoleL, "armL");
     this.solveLimb("UpperArm_R", "LowerArm_R", "Hand_R", handR, elbowPoleR, "armR");
 
@@ -758,74 +680,82 @@ function mixPoseLag(a: JointPose, b: JointPose, tBody: number, tBat: number): Jo
   return p;
 }
 
-// Athletic stance: knees bent, weight centred, hands back at shoulder
-// height, barrel angled back over the rear shoulder.
+// Real batting stance (right-handed, left of the plate): feet about
+// shoulder-width apart in the box with toes pointing at the opposite
+// box (+x), knees bent in an athletic crouch, hips hinged, chest
+// side-on to the pitcher, head turned to him, hands held at rear-
+// shoulder height behind the shoulder, elbows relaxed and down, and
+// the barrel angled ~45° up and back over the rear shoulder — not
+// upright like a flagpole, not a lunge, legs never crossed.
 const B_STANCE = pose({
-  pelvis: V(-0.98, 0.735, 0.10), chest: V(-0.90, 1.215, 0.03), facing: 0.42,
-  footL: V(-1.10, 0, -0.44), footR: V(-0.82, 0, 0.54),
-  footYawL: Math.PI - 0.12, footYawR: Math.PI + 0.38,
-  grip: V(-0.74, 1.34, 0.34), batDir: V(-0.49, 0.80, 0.22),
-  headLook: V(0.12, 0, -1),
+  pelvis: V(-0.98, 0.83, 0.02), chest: V(-0.86, 1.27, 0.0), facing: -0.08,
+  footL: V(-1.0, 0, -0.31), footR: V(-0.93, 0, 0.33),
+  footYawL: 1.78, footYawR: 1.62,
+  grip: V(-1.02, 1.20, 0.30), batDir: V(-0.34, 0.58, 0.62),
+  headLook: V(0.05, 0, -1),
 });
-// Load/coil: hips and shoulders turn in, hands drift back, front heel
-// lifts, weight sinks into the back leg.
+// Load/coil: hips and shoulders turn in a touch, hands drift back and
+// up slightly, front heel lifts, weight sinks into the back leg.
 const B_LOAD = pose({
-  pelvis: V(-1.0, 0.715, 0.17), chest: V(-0.93, 1.20, 0.11), facing: 0.66,
-  footL: V(-1.10, 0.06, -0.44), footR: V(-0.81, 0, 0.58),
-  footYawL: Math.PI - 0.12, footYawR: Math.PI + 0.38,
-  grip: V(-0.80, 1.40, 0.42), batDir: V(-0.57, 0.73, 0.24),
-  headLook: V(0.12, 0, -1),
+  pelvis: V(-0.99, 0.81, 0.06), chest: V(-0.88, 1.25, 0.04), facing: 0.16,
+  footL: V(-1.0, 0.04, -0.31), footR: V(-0.92, 0, 0.35),
+  footYawL: 1.78, footYawR: 1.62,
+  grip: V(-1.08, 1.33, 0.36), batDir: V(-0.40, 0.62, 0.60),
+  headLook: V(0.05, 0, -1),
 });
 // Stride + hip fire: front foot plants toward the pitcher, hips start
-// opening while hands and barrel still lag behind (bat drag).
+// opening while hands and barrel stay back (bat drag).
 const B_STRIDE = pose({
-  pelvis: V(-0.97, 0.79, 0.03), chest: V(-0.88, 1.26, 0.0), facing: 0.10,
-  footL: V(-1.09, 0, -0.58), footR: V(-0.84, 0.02, 0.60),
-  footYawL: Math.PI - 0.08, footYawR: Math.PI + 0.55,
-  grip: V(-0.86, 1.38, 0.40), batDir: V(-0.66, 0.52, 0.42),
-  headLook: V(0.08, 0, -1),
+  pelvis: V(-0.96, 0.86, -0.02), chest: V(-0.87, 1.30, -0.02), facing: -0.12,
+  footL: V(-1.0, 0, -0.52), footR: V(-0.92, 0.01, 0.36),
+  footYawL: 1.72, footYawR: 1.78,
+  grip: V(-1.06, 1.34, 0.34), batDir: V(-0.48, 0.55, 0.62),
+  headLook: V(0.03, 0, -1),
 });
 // Lag: hips nearly open, torso unwinding, barrel still behind the hands.
 const B_LAG = pose({
-  pelvis: V(-0.96, 0.81, -0.01), chest: V(-0.82, 1.27, -0.03), facing: -0.34,
-  footL: V(-1.09, 0, -0.58), footR: V(-0.83, 0.06, 0.58),
-  footYawL: Math.PI - 0.08, footYawR: Math.PI + 0.75,
-  grip: V(-0.84, 1.24, 0.34), batDir: V(-0.42, 0.34, 0.84),
+  pelvis: V(-0.95, 0.87, -0.03), chest: V(-0.84, 1.31, -0.03), facing: -0.45,
+  footL: V(-1.0, 0, -0.52), footR: V(-0.91, 0.05, 0.34),
+  footYawL: 1.72, footYawR: 2.0,
+  grip: V(-1.0, 1.28, 0.28), batDir: V(-0.55, 0.38, 0.74),
   headLook: V(0, 0, -1),
 });
 // Extension: arms long through the zone just after contact.
 const B_EXTEND = pose({
-  pelvis: V(-0.94, 0.85, -0.04), chest: V(-0.76, 1.30, -0.07), facing: -0.98,
-  footL: V(-1.09, 0, -0.58), footR: V(-0.82, 0.11, 0.55),
-  footYawL: Math.PI - 0.05, footYawR: Math.PI + 0.95,
-  grip: V(-0.48, 1.20, -0.26), batDir: V(0.40, 0.54, -0.74),
+  pelvis: V(-0.93, 0.89, -0.04), chest: V(-0.78, 1.32, -0.05), facing: -1.05,
+  footL: V(-1.0, 0, -0.52), footR: V(-0.90, 0.10, 0.32),
+  footYawL: 1.7, footYawR: 2.25,
+  grip: V(-0.42, 1.22, -0.30), batDir: V(0.35, 0.45, -0.82),
   headLook: V(-0.2, 0.15, -1),
 });
 // Balanced follow-through: barrel wrapped behind the back, chest to the
 // outfield, back foot up on its toe, weight fully transferred.
 const B_FOLLOW = pose({
-  pelvis: V(-0.93, 0.87, -0.05), chest: V(-0.82, 1.34, -0.07), facing: -1.40,
-  footL: V(-1.09, 0, -0.58), footR: V(-0.78, 0.15, 0.48),
-  footYawL: Math.PI - 0.05, footYawR: Math.PI + 1.2,
-  grip: V(-1.08, 1.42, -0.32), batDir: V(-0.64, 0.26, -0.72),
+  pelvis: V(-0.92, 0.90, -0.04), chest: V(-0.84, 1.35, -0.05), facing: -1.42,
+  footL: V(-1.0, 0, -0.52), footR: V(-0.88, 0.14, 0.26),
+  footYawL: 1.7, footYawR: 2.5,
+  grip: V(-1.02, 1.40, -0.28), batDir: V(-0.58, 0.30, -0.72),
   headLook: V(-0.45, 0.3, -1),
 });
+// Customize presentation: the same athletic stance, opened toward the
+// camera so the kit reads — feet shoulder-width along the stance line,
+// hands at the rear shoulder, barrel up and back at ~45°.
 const B_PRESENT = pose({
-  pelvis: V(-0.95, 0.88, 0.05), chest: V(-0.95, 1.34, 0.05), facing: 1.12,
-  footL: V(-1.15, 0, -0.14), footR: V(-0.75, 0, 0.28),
-  footYawL: 0.45, footYawR: 0.85,
-  grip: V(-0.60, 1.16, 0.44), batDir: V(0.16, 0.96, 0.14),
-  headLook: V(0.35, 0, 1),
+  pelvis: V(-0.95, 0.86, 0.05), chest: V(-0.91, 1.30, 0.11), facing: 0.92,
+  footL: V(-0.69, 0, -0.15), footR: V(-1.21, 0, 0.25),
+  footYawL: 0.8, footYawR: 0.65,
+  grip: V(-1.15, 1.32, 0.29), batDir: V(-0.46, 0.68, 0.35),
+  headLook: V(0.45, 0, 1),
 });
 
 /** Contact pose derived from the aim oval, so the barrel's sweet spot
  *  passes through the oval the player is aiming with. */
 function contactPose(aimX: number, aimY: number): JointPose {
   return pose({
-    pelvis: V(-0.95, 0.83, -0.01), chest: V(-0.71, 1.24, -0.04), facing: -0.74,
-    footL: V(-1.09, 0, -0.58), footR: V(-0.83, 0.10, 0.57),
-    footYawL: Math.PI - 0.06, footYawR: Math.PI + 0.9,
-    grip: V(-0.60 + aimX * 0.5, 0.56 + aimY * 0.68, 0.18),
+    pelvis: V(-0.94, 0.88, -0.03), chest: V(-0.80, 1.29, -0.04), facing: -0.82,
+    footL: V(-1.0, 0, -0.52), footR: V(-0.90, 0.09, 0.32),
+    footYawL: 1.7, footYawR: 2.2,
+    grip: V(-0.58 + aimX * 0.45, 0.62 + aimY * 0.62, 0.10),
     batDir: V(0.90, (aimY - 0.5) * 0.35, -0.30),
     headLook: V(0, -0.1, -1),
   });
@@ -833,9 +763,9 @@ function contactPose(aimX: number, aimY: number): JointPose {
 
 function pointPose(dir: -1 | 0 | 1): JointPose {
   const p = mixPose(B_STANCE, B_STANCE, 0);
-  p.facing = 0.1;
-  p.grip = V(-0.80, 1.42, 0.02);
-  p.batDir = V(dir * 0.55, 0.48, -0.72).normalize();
+  p.facing = -0.25;
+  p.grip = V(-0.92, 1.38, 0.18);
+  p.batDir = V(dir * 0.5, 0.42, -0.75).normalize();
   p.headLook = V(dir * 0.6, 0.2, -1);
   return p;
 }
@@ -927,16 +857,16 @@ function stanceWithAim(state: SceneState, coil: number): JointPose {
   p.facing += Math.sin(t * 1.35) * 0.03 * calm;
   const tap = Math.max(0, Math.sin(t * 3.1)) ** 3;
   p.footL = p.footL.clone();
-  p.footL.y += tap * 0.045 * calm;
+  p.footL.y += tap * 0.02 * calm;
   if (p.grip && p.batDir) {
     p.grip = p.grip.clone();
     p.batDir = p.batDir.clone();
-    const wag = t * 4.6;
-    p.grip.x += state.aimX * 0.13 + Math.sin(wag) * 0.014 * calm;
-    p.grip.y += (state.aimY - 0.5) * 0.3 + Math.cos(wag * 0.9) * 0.016 * calm;
-    p.batDir.x += state.aimX * 0.3 + Math.sin(wag) * 0.06 * calm;
-    p.batDir.y += (state.aimY - 0.5) * 0.38 + Math.cos(wag) * 0.045 * calm;
-    p.batDir.z += Math.cos(wag * 0.9) * 0.05 * calm;
+    const wag = t * 3.4;
+    p.grip.x += state.aimX * 0.1 + Math.sin(wag) * 0.008 * calm;
+    p.grip.y += (state.aimY - 0.5) * 0.2 + Math.cos(wag * 0.9) * 0.009 * calm;
+    p.batDir.x += state.aimX * 0.22 + Math.sin(wag) * 0.03 * calm;
+    p.batDir.y += (state.aimY - 0.5) * 0.26 + Math.cos(wag) * 0.022 * calm;
+    p.batDir.z += Math.cos(wag * 0.9) * 0.025 * calm;
     p.batDir.normalize();
   }
   return p;
@@ -1093,19 +1023,115 @@ function arcBand(r0: number, r1: number, a0: number, a1: number, y: number, mat:
 /** Rotation.y so a plane's +Z normal points back at home plate. */
 const faceHome = (logicX: number, logicZ: number) => Math.atan2(-logicX, logicZ);
 
-function buildStadium(): Stadium {
-  const group = new THREE.Group();
 
-  // Dusk sky dome
+/** Smooth curved ribbon between two arc curves — the outfield wall and
+ *  grandstand are ONE continuous curve each, not arranged slabs. Points
+ *  are sampled every degree in logic space and compressed with the
+ *  shell, so the curve the player sees is the curve physics uses. */
+function curvedBand(
+  a0: number, a1: number,
+  pointA: (deg: number) => THREE.Vector3,
+  pointB: (deg: number) => THREE.Vector3,
+  mat: THREE.Material,
+  uRepeat = 1,
+): THREE.Mesh {
+  const seg = Math.max(24, Math.round(Math.abs(a1 - a0)));
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+  for (let i = 0; i <= seg; i++) {
+    const deg = a0 + ((a1 - a0) * i) / seg;
+    const pa = pointA(deg);
+    const pb = pointB(deg);
+    positions.push(pa.x, pa.y, pa.z, pb.x, pb.y, pb.z);
+    uvs.push((i / seg) * uRepeat, 0, (i / seg) * uRepeat, 1);
+    if (i < seg) {
+      const a = i * 2;
+      indices.push(a, a + 2, a + 1, a + 1, a + 2, a + 3);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.receiveShadow = true;
+  return mesh;
+}
+
+const arcPt = (deg: number, r: number, y: number): THREE.Vector3 => {
+  const rad = (deg * Math.PI) / 180;
+  const v = vis(Math.sin(rad) * r, y, Math.cos(rad) * r);
+  return new THREE.Vector3(v.x, y, v.z);
+};
+
+/** Padded outfield wall with integrated ad panels — one texture wrapped
+ *  around the curve, sensible baseball ads, trim line along the top. */
+function wallTexture(cfg: StadiumConfig): THREE.CanvasTexture {
+  const ads: [string, string, string][] = [
+    ["SLUGGER GEAR", "#123a7a", "#ffffff"],
+    ["GOLD BALLS", "#8a5a10", "#fff7dd"],
+    ["HOME RUN BATTLE", "#7f1d2d", "#ffe9ec"],
+    ["ARCADE MODE", "#14532d", "#e7f6ec"],
+    ["CALLED SHOT +300", "#1e3a5f", "#dbeafe"],
+    ["CYCLE +1000", "#334155", "#f1f5f9"],
+  ];
+  return canvasTexture(4096, 256, (c) => {
+    c.fillStyle = cfg.palette.wall;
+    c.fillRect(0, 0, 4096, 256);
+    // padding seams
+    c.fillStyle = "rgba(0,0,0,0.22)";
+    for (let x = 0; x <= 4096; x += 128) c.fillRect(x, 0, 3, 256);
+    c.fillRect(0, 124, 4096, 3);
+    // ad panels, evenly spaced around the curve; text condensed to
+    // compensate for the texture stretching around the arc
+    const panelW = 4096 / ads.length;
+    ads.forEach((ad, i) => {
+      const x = i * panelW;
+      c.fillStyle = ad[1];
+      c.fillRect(x + 16, 92, panelW - 32, 132);
+      c.strokeStyle = "rgba(255,255,255,0.45)";
+      c.lineWidth = 4;
+      c.strokeRect(x + 24, 100, panelW - 48, 116);
+      c.fillStyle = ad[2];
+      c.textAlign = "center";
+      c.textBaseline = "middle";
+      let size = 74;
+      c.font = `900 ${size}px system-ui, sans-serif`;
+      while (c.measureText(ad[0]).width * 0.55 > panelW - 70 && size > 24) {
+        size -= 4;
+        c.font = `900 ${size}px system-ui, sans-serif`;
+      }
+      c.save();
+      c.translate(x + panelW / 2, 160);
+      c.scale(0.55, 1);
+      c.fillText(ad[0], 0, 0);
+      c.restore();
+    });
+    // top trim line (the home-run line)
+    c.fillStyle = cfg.palette.wallTrim;
+    c.fillRect(0, 0, 4096, 14);
+    c.fillStyle = "rgba(0,0,0,0.28)";
+    c.fillRect(0, 232, 4096, 24);
+  });
+}
+
+function buildStadium(cfg: StadiumConfig): Stadium {
+  const group = new THREE.Group();
+  const pal = cfg.palette;
+  const baseR = cfg.wallCentreM + 10; // grandstand front radius (logic m)
+
+  // Sky dome in the park's palette
   const sky = new THREE.Mesh(
     new THREE.SphereGeometry(460, 24, 14),
     new THREE.ShaderMaterial({
       side: THREE.BackSide,
       depthWrite: false,
       uniforms: {
-        top: { value: new THREE.Color("#2456a0") },
-        mid: { value: new THREE.Color("#6fa3d4") },
-        low: { value: new THREE.Color("#f2cd97") },
+        top: { value: new THREE.Color(pal.skyTop) },
+        mid: { value: new THREE.Color(pal.skyMid) },
+        low: { value: new THREE.Color(pal.skyLow) },
       },
       vertexShader: "varying vec3 vP; void main(){ vP = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }",
       fragmentShader: `varying vec3 vP; uniform vec3 top; uniform vec3 mid; uniform vec3 low;
@@ -1116,48 +1142,51 @@ function buildStadium(): Stadium {
   );
   group.add(sky);
 
-  // Low sun glow + clouds
   const glow = glowTexture();
-  const sun = new THREE.Sprite(new THREE.SpriteMaterial({
-    map: glow, color: "#ffd9a0", transparent: true, opacity: 0.85, depthWrite: false,
-  }));
-  sun.position.set(-150, 42, -260);
-  sun.scale.set(150, 150, 1);
-  group.add(sun);
-  const cloudMat = new THREE.MeshBasicMaterial({ color: "#ffffff", transparent: true, opacity: 0.7 });
+  if (!pal.dome) {
+    const sun = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: glow, color: "#ffd9a0", transparent: true, opacity: 0.85, depthWrite: false,
+    }));
+    sun.position.set(-150, 42, -260);
+    sun.scale.set(150, 150, 1);
+    group.add(sun);
+  }
   let seed = 99;
   const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
-  for (let i = 0; i < 9; i++) {
-    const cloud = new THREE.Mesh(new THREE.SphereGeometry(16 + rnd() * 18, 14, 10), cloudMat);
-    const ang = (-70 + rnd() * 140) * (Math.PI / 180);
-    cloud.position.set(Math.sin(ang) * 320, 46 + rnd() * 42, -Math.cos(ang) * 320);
-    cloud.scale.y = 0.28;
-    group.add(cloud);
+  if (!pal.dome) {
+    const cloudMat = new THREE.MeshBasicMaterial({ color: "#ffffff", transparent: true, opacity: 0.7 });
+    for (let i = 0; i < 9; i++) {
+      const cloud = new THREE.Mesh(new THREE.SphereGeometry(16 + rnd() * 18, 14, 10), cloudMat);
+      const ang = (-70 + rnd() * 140) * (Math.PI / 180);
+      cloud.position.set(Math.sin(ang) * 320, 46 + rnd() * 42, -Math.cos(ang) * 320);
+      cloud.scale.y = 0.28;
+      group.add(cloud);
+    }
   }
 
-  // Grass + mow arcs + warning track
+  // Grass + mow arcs + warning track (track follows the wall curve)
   const grass = new THREE.Mesh(
     new THREE.CircleGeometry(240, 48),
-    new THREE.MeshStandardMaterial({ map: grassTexture(), roughness: 1 }),
+    new THREE.MeshStandardMaterial({ map: grassTexture(pal.grass, pal.grassDark), roughness: 1 }),
   );
   grass.rotation.x = -Math.PI / 2;
   grass.position.y = -0.02;
   grass.receiveShadow = true;
   group.add(grass);
-  const mowLight = new THREE.MeshStandardMaterial({ color: "#3f9a52", roughness: 1, transparent: true, opacity: 0.42 });
+  const mowLight = new THREE.MeshStandardMaterial({ color: pal.grass, roughness: 1, transparent: true, opacity: 0.42 });
   for (const [r0, r1] of [[34, 46], [58, 70], [82, 94]] as [number, number][]) {
     group.add(arcBand(r0, r1, -48, 48, 0.012, mowLight));
   }
-  const mowDark = new THREE.MeshStandardMaterial({ color: "#276e35", roughness: 1, transparent: true, opacity: 0.45 });
+  const mowDark = new THREE.MeshStandardMaterial({ color: pal.grassDark, roughness: 1, transparent: true, opacity: 0.45 });
   for (let deg = -48; deg < 48; deg += 12) {
-    if (Math.round((deg + 48) / 12) % 2 === 0) group.add(arcBand(16, 112, deg, deg + 12, 0.008, mowDark));
+    if (Math.round((deg + 48) / 12) % 2 === 0) group.add(arcBand(16, cfg.wallCentreM, deg, deg + 12, 0.008, mowDark));
   }
   const dirtMat = new THREE.MeshStandardMaterial({ map: dirtTexture(), roughness: 1 });
-  group.add(arcBand(0, 4.2, -47, 47, 0.018, dirtMat, (deg) => wallRadiusAt(deg) + 0.1));
+  group.add(arcBand(0, 4.2, -50, 50, 0.018, dirtMat, (deg) => wallRadiusAt(deg, cfg) + 0.1));
 
   // Infield
   group.add(flatShape([[0, -3.2], [15.5, 12.3], [0, 27.8], [-15.5, 12.3]], 0.02, dirtMat));
-  group.add(flatShape([[0, 1.2], [11.5, 12.7], [0, 24.2], [-11.5, 12.7]], 0.035, std("#2f8340", 1)));
+  group.add(flatShape([[0, 1.2], [11.5, 12.7], [0, 24.2], [-11.5, 12.7]], 0.035, std(pal.grass, 1)));
   const mound = new THREE.Mesh(new THREE.CylinderGeometry(2.2, 2.7, 0.42, 28), dirtMat);
   mound.position.copy(vis(0, 0.12, FIELD.moundZ));
   mound.receiveShadow = true;
@@ -1171,7 +1200,6 @@ function buildStadium(): Stadium {
   homeCircle.position.y = 0.032;
   homeCircle.receiveShadow = true;
   group.add(homeCircle);
-  // Basepath dirt band across the infield, as in the reference frames
   group.add(flatShape([[-17, 9.6], [17, 9.6], [14.5, 15.2], [-14.5, 15.2]], 0.022, dirtMat));
 
   const white = std("#f8fafc", 0.85);
@@ -1181,8 +1209,9 @@ function buildStadium(): Stadium {
     base.rotation.y = Math.PI / 4;
     group.add(base);
   }
-  for (const side of [-1, 1]) {
-    const poleVis = vis(side * FIELD.foulPoleX, 0, FIELD.foulPoleZ);
+  for (const side of [-1, 1] as const) {
+    const pole = foulPolePos(cfg, side);
+    const poleVis = vis(pole.x, 0, pole.z);
     const lineLen = Math.hypot(poleVis.x, poleVis.z);
     const line = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.02, lineLen), white);
     line.position.set(poleVis.x / 2, 0.04, poleVis.z / 2);
@@ -1202,65 +1231,42 @@ function buildStadium(): Stadium {
   }
   group.add(flatShape([[-0.36, -0.28], [0.36, -0.28], [0.36, 0.22], [0, 0.52], [-0.36, 0.22]], 0.05, white));
 
-  // Outfield wall + ad boards + distance markers (all facing home)
-  const wallMat = std("#14532d", 0.85);
-  const railMat = std("#e8c832", 0.5);
-  const adMats = AD_COPY.map((copy) => new THREE.MeshStandardMaterial({ map: adTexture(copy), roughness: 0.75 }));
-  for (let deg = -45; deg < 45; deg += 5) {
-    const mid = deg + 2.5;
-    const rad = (mid * Math.PI) / 180;
-    const r = wallRadiusAt(mid);
-    const segLen = ((5 * Math.PI) / 180) * r * 0.8 + 0.15;
-    const pos = vis(Math.sin(rad) * r, 0, Math.cos(rad) * r);
-    const seg = new THREE.Mesh(new THREE.BoxGeometry(segLen, 4.6, 0.5), wallMat);
-    seg.position.set(pos.x, 2.3, pos.z);
-    seg.rotation.y = -rad;
-    group.add(seg);
-    const rail = new THREE.Mesh(new THREE.BoxGeometry(segLen, 0.16, 0.58), railMat);
-    rail.position.set(pos.x, 4.68, pos.z);
-    rail.rotation.y = -rad;
-    group.add(rail);
-    if (Math.round((deg + 45) / 5) % 2 === 0) {
-      const adPos = vis(Math.sin(rad) * (r - 0.45), 0, Math.cos(rad) * (r - 0.45));
-      const ad = new THREE.Mesh(
-        new THREE.PlaneGeometry(segLen * 1.92, 3.5),
-        adMats[Math.abs(Math.round(deg / 10)) % adMats.length],
-      );
-      ad.position.set(adPos.x, 2.05, adPos.z);
-      ad.rotation.y = -rad;
-      group.add(ad);
-    }
-  }
-  const markers: [number, string][] = [[-40, "325"], [-20, "375"], [0, "405"], [20, "375"], [40, "325"]];
-  for (const [deg, text] of markers) {
+  // ---- Outfield wall: ONE smooth padded curve at the physics radius,
+  // consistent height, integrated ads, trim cap, true distance markers.
+  const wallH = cfg.wallHeightM;
+  const wallMat = new THREE.MeshStandardMaterial({
+    map: wallTexture(cfg), roughness: 0.85, side: THREE.DoubleSide,
+  });
+  group.add(curvedBand(-52, 52,
+    (deg) => arcPt(deg, wallRadiusAt(deg, cfg), 0),
+    (deg) => arcPt(deg, wallRadiusAt(deg, cfg), wallH),
+    wallMat));
+  const capMat = new THREE.MeshStandardMaterial({ color: pal.wallTrim, roughness: 0.5, side: THREE.DoubleSide });
+  group.add(curvedBand(-52, 52,
+    (deg) => arcPt(deg, wallRadiusAt(deg, cfg) - 0.06, wallH),
+    (deg) => arcPt(deg, wallRadiusAt(deg, cfg) + 0.6, wallH + 0.05),
+    capMat));
+  const wallBackMat = new THREE.MeshStandardMaterial({ color: pal.fascia, roughness: 0.95, side: THREE.DoubleSide });
+  group.add(curvedBand(-52, 52,
+    (deg) => arcPt(deg, wallRadiusAt(deg, cfg) + 0.6, 0),
+    (deg) => arcPt(deg, wallRadiusAt(deg, cfg) + 0.6, wallH + 0.05),
+    wallBackMat));
+  // Distance markers flush on the curve, labelled with the park's real
+  // distances at those angles.
+  for (const deg of [-40, -20, 0, 20, 40]) {
     const rad = (deg * Math.PI) / 180;
-    const r = wallRadiusAt(deg) - 0.45;
+    const r = wallRadiusAt(deg, cfg) - 0.16;
     const pos = vis(Math.sin(rad) * r, 0, Math.cos(rad) * r);
+    const feet = Math.round(wallRadiusAt(deg, cfg) * 3.281);
     const marker = new THREE.Mesh(
-      new THREE.PlaneGeometry(4.6, 1.9),
-      new THREE.MeshBasicMaterial({ map: markerTexture(text) }),
+      new THREE.PlaneGeometry(3.4, 1.05),
+      new THREE.MeshBasicMaterial({ map: markerTexture(String(feet)) }),
     );
-    marker.position.set(pos.x, 3.85, pos.z);
+    marker.position.set(pos.x, wallH - 0.62, pos.z);
     marker.rotation.y = -rad;
     group.add(marker);
   }
 
-  // Bunting swags along the fascia — ballpark charm, original colours
-  const buntColors = ["#e63946", "#f8fafc", "#1d4ed8"];
-  for (let deg = -54; deg < 54; deg += 3) {
-    const rad = (deg * Math.PI) / 180;
-    const pos = vis(Math.sin(rad) * 115.5, 0, Math.cos(rad) * 115.5);
-    const tri = new THREE.Mesh(
-      new THREE.ConeGeometry(1.05, 2.1, 3),
-      new THREE.MeshStandardMaterial({
-        color: buntColors[Math.abs(Math.round(deg / 3)) % 3], roughness: 0.85, side: THREE.DoubleSide,
-      }),
-    );
-    tri.position.set(pos.x, 8.6, pos.z);
-    tri.rotation.set(Math.PI, -rad, 0);
-    tri.scale.z = 0.18;
-    group.add(tri);
-  }
   // Painted emblem in centre-field grass
   const emblem = new THREE.Mesh(
     new THREE.CircleGeometry(7.5, 36),
@@ -1279,60 +1285,70 @@ function buildStadium(): Stadium {
     }),
   );
   emblem.rotation.x = -Math.PI / 2;
-  const emblemPos = vis(0, 0, 78);
+  const emblemPos = vis(0, 0, cfg.wallCentreM * 0.7);
   emblem.position.set(emblemPos.x, 0.03, emblemPos.z);
   group.add(emblem);
 
-  // Foul poles
+  // Foul poles on the lines at the wall, with fair-side wings
   const poleMats: THREE.MeshStandardMaterial[] = [];
-  for (const side of [-1, 1]) {
+  for (const side of [-1, 1] as const) {
     const poleMat = std("#e8c832", 0.45, 0.15);
     poleMat.emissive = new THREE.Color("#e8c832");
     poleMat.emissiveIntensity = 0;
     poleMats.push(poleMat);
-    const pos = vis(side * FIELD.foulPoleX, 0, FIELD.foulPoleZ);
-    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.24, FIELD.foulPoleHeight, 14), poleMat);
-    pole.position.set(pos.x, FIELD.foulPoleHeight / 2, pos.z);
-    pole.castShadow = true;
-    group.add(pole);
-    const wing = new THREE.Mesh(new THREE.BoxGeometry(0.8, FIELD.foulPoleHeight * 0.72, 0.06), poleMat);
-    const wingPos = vis(side * (FIELD.foulPoleX - 0.55), 0, FIELD.foulPoleZ - 0.55);
-    wing.position.set(wingPos.x, FIELD.foulPoleHeight * 0.55, wingPos.z);
+    const pole = foulPolePos(cfg, side);
+    const pos = vis(pole.x, 0, pole.z);
+    const poleMesh = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.2, 0.24, FOUL_POLE_HEIGHT_M, 14), poleMat);
+    poleMesh.position.set(pos.x, FOUL_POLE_HEIGHT_M / 2, pos.z);
+    poleMesh.castShadow = true;
+    group.add(poleMesh);
+    const wing = new THREE.Mesh(
+      new THREE.BoxGeometry(0.85, FOUL_POLE_HEIGHT_M * 0.72, 0.06), poleMat);
+    const wingPos = vis(pole.x - side * 0.55, 0, pole.z - 0.55);
+    wing.position.set(wingPos.x, FOUL_POLE_HEIGHT_M * 0.55, wingPos.z);
     wing.rotation.y = side * Math.PI / 4;
     group.add(wing);
   }
 
-  // Grandstand tiers + fascia + crowd with heads
-  const concrete = std("#39538a", 0.95);
-  const concrete2 = std("#2c4472", 0.95);
+  // ---- Grandstand: curved tiers (front face + deck), fascia lettering,
+  // bunting, crowd. Same one-curve treatment as the wall.
   for (let tier = 0; tier < 4; tier++) {
-    const r0 = 120 + tier * 8.5;
-    const y = 5.5 + tier * 5.4;
-    for (let deg = -58; deg < 58; deg += 8) {
-      const mid = deg + 4;
-      const rad = (mid * Math.PI) / 180;
-      const segLen = ((8 * Math.PI) / 180) * r0 * 0.8 + 0.2;
-      const pos = vis(Math.sin(rad) * r0, 0, Math.cos(rad) * r0);
-      const seg = new THREE.Mesh(new THREE.BoxGeometry(segLen, 5.8, 7.5), tier % 2 ? concrete : concrete2);
-      seg.position.set(pos.x, y, pos.z);
-      seg.rotation.y = -rad;
-      group.add(seg);
-    }
-    // fascia band with lettering on the lowest tier
-    if (tier === 0) {
-      for (let deg = -48; deg < 48; deg += 12) {
-        const mid = deg + 6;
-        const rad = (mid * Math.PI) / 180;
-        const pos = vis(Math.sin(rad) * 116.5, 0, Math.cos(rad) * 116.5);
-        const fascia = new THREE.Mesh(
-          new THREE.PlaneGeometry(15, 2.2),
-          new THREE.MeshStandardMaterial({ map: adTexture(["SLUGGER STADIUM", "#10294f", "#f5c542"]), roughness: 0.8 }),
-        );
-        fascia.position.set(pos.x, 6.4, pos.z);
-        fascia.rotation.y = -rad;
-        group.add(fascia);
-      }
-    }
+    const r = baseR + tier * 8.5;
+    const yBase = 4.4 + tier * 5.2;
+    const tierMat = new THREE.MeshStandardMaterial({
+      color: tier % 2 ? pal.stands : pal.standsAlt, roughness: 0.95, side: THREE.DoubleSide,
+    });
+    group.add(curvedBand(-58, 58,
+      (deg) => arcPt(deg, r, yBase - 1.2),
+      (deg) => arcPt(deg, r, yBase + 3.6),
+      tierMat));
+    group.add(curvedBand(-58, 58,
+      (deg) => arcPt(deg, r, yBase + 3.6),
+      (deg) => arcPt(deg, r + 8.5, yBase + 4.8),
+      tierMat));
+  }
+  const fasciaTex = adTexture([cfg.name.toUpperCase(), pal.fascia, "#f5c542"]);
+  fasciaTex.wrapS = THREE.RepeatWrapping;
+  const fasciaMat = new THREE.MeshStandardMaterial({ map: fasciaTex, roughness: 0.8, side: THREE.DoubleSide });
+  group.add(curvedBand(-54, 54,
+    (deg) => arcPt(deg, baseR - 0.18, 5.1),
+    (deg) => arcPt(deg, baseR - 0.18, 7.3),
+    fasciaMat, 6));
+  const buntColors = ["#e63946", "#f8fafc", "#1d4ed8"];
+  for (let deg = -54; deg < 54; deg += 3) {
+    const rad = (deg * Math.PI) / 180;
+    const pos = vis(Math.sin(rad) * (baseR - 0.7), 0, Math.cos(rad) * (baseR - 0.7));
+    const tri = new THREE.Mesh(
+      new THREE.ConeGeometry(1.05, 2.1, 3),
+      new THREE.MeshStandardMaterial({
+        color: buntColors[Math.abs(Math.round(deg / 3)) % 3], roughness: 0.85, side: THREE.DoubleSide,
+      }),
+    );
+    tri.position.set(pos.x, 4.15, pos.z);
+    tri.rotation.set(Math.PI, -rad, 0);
+    tri.scale.z = 0.18;
+    group.add(tri);
   }
   const crowdCount = 2300;
   const crowd = new THREE.InstancedMesh(
@@ -1354,9 +1370,9 @@ function buildStadium(): Stadium {
     const deg = -57 + rnd() * 114;
     const rad = (deg * Math.PI) / 180;
     const tier = Math.floor(rnd() * 4);
-    const r = 118 + tier * 8.5 + rnd() * 6;
+    const r = baseR + 1 + tier * 8.5 + rnd() * 6;
     const pos = vis(Math.sin(rad) * r, 0, Math.cos(rad) * r);
-    const y = 7.9 + tier * 5.4 + rnd() * 3.1;
+    const y = 7.6 + tier * 5.2 + rnd() * 2.8;
     dummy.position.set(pos.x, y, pos.z);
     dummy.rotation.y = -rad + (rnd() - 0.5) * 0.4;
     const s = 1.0 + rnd() * 0.4;
@@ -1370,125 +1386,114 @@ function buildStadium(): Stadium {
     heads.setColorAt(i, color.set(skinTones[Math.floor(rnd() * skinTones.length)] ?? "#b97a4e"));
   }
   group.add(crowd, heads);
-  for (let deg = -58; deg < 58; deg += 8) {
-    const mid = deg + 4;
-    const rad = (mid * Math.PI) / 180;
-    const segLen = ((8 * Math.PI) / 180) * 152 * 0.8 + 0.2;
-    const pos = vis(Math.sin(rad) * 152, 0, Math.cos(rad) * 152);
-    const seg = new THREE.Mesh(new THREE.BoxGeometry(segLen, 0.6, 10), std("#1a3260", 0.9));
-    seg.position.set(pos.x, 28.5, pos.z);
-    seg.rotation.y = -rad;
-    group.add(seg);
+  // Roof rim over the top tier
+  const roofMat = new THREE.MeshStandardMaterial({ color: pal.fascia, roughness: 0.9, side: THREE.DoubleSide });
+  group.add(curvedBand(-58, 58,
+    (deg) => arcPt(deg, baseR + 30, 27.6),
+    (deg) => arcPt(deg, baseR + 42, 28.6),
+    roofMat));
+  if (pal.dome) {
+    // Neon dome ring + translucent shell sector over the outfield
+    const neonMat = new THREE.MeshBasicMaterial({ color: pal.wallTrim, side: THREE.DoubleSide });
+    group.add(curvedBand(-62, 62,
+      (deg) => arcPt(deg, baseR + 40, 28.4),
+      (deg) => arcPt(deg, baseR + 40, 29.1),
+      neonMat));
+    group.add(curvedBand(-62, 62,
+      (deg) => arcPt(deg, baseR + 40, 29.1),
+      (deg) => arcPt(deg, baseR + 8, 44),
+      new THREE.MeshStandardMaterial({
+        color: "#8fb6ff", roughness: 0.4, transparent: true, opacity: 0.16,
+        side: THREE.DoubleSide, depthWrite: false,
+      })));
   }
 
-  // Skyline silhouettes behind the stands
-  const skylineMat = new THREE.MeshStandardMaterial({
-    roughness: 1,
-    map: canvasTexture(128, 256, (c) => {
-      c.fillStyle = "#33507a";
-      c.fillRect(0, 0, 128, 256);
-      let sd = 55;
-      const r2 = () => { sd = (sd * 1103515245 + 12345) % 2147483648; return sd / 2147483648; };
-      for (let y = 10; y < 246; y += 16) {
-        for (let x = 8; x < 118; x += 14) {
-          c.fillStyle = r2() > 0.45 ? "rgba(255,224,150,0.9)" : "rgba(20,36,64,0.9)";
-          c.fillRect(x, y, 8, 10);
+  // Skyline silhouettes behind the stands (downtown parks)
+  if (pal.skyline) {
+    const skylineMat = new THREE.MeshStandardMaterial({
+      roughness: 1,
+      map: canvasTexture(128, 256, (c) => {
+        c.fillStyle = "#33507a";
+        c.fillRect(0, 0, 128, 256);
+        let sd = 55;
+        const r2 = () => { sd = (sd * 1103515245 + 12345) % 2147483648; return sd / 2147483648; };
+        for (let y = 10; y < 246; y += 16) {
+          for (let x = 8; x < 118; x += 14) {
+            c.fillStyle = r2() > 0.45 ? "rgba(255,224,150,0.9)" : "rgba(20,36,64,0.9)";
+            c.fillRect(x, y, 8, 10);
+          }
         }
-      }
-    }),
-  });
-  for (let i = 0; i < 16; i++) {
-    const deg = -75 + rnd() * 150;
-    const rad = (deg * Math.PI) / 180;
-    const r = 168 + rnd() * 42;
-    const hgt = 15 + rnd() * 28;
-    const pos = vis(Math.sin(rad) * r, 0, Math.cos(rad) * r);
-    const tower = new THREE.Mesh(new THREE.BoxGeometry(10 + rnd() * 14, hgt, 10), skylineMat);
-    tower.position.set(pos.x, hgt / 2, pos.z);
-    tower.rotation.y = -rad;
-    group.add(tower);
+      }),
+    });
+    for (let i = 0; i < 16; i++) {
+      const deg = -75 + rnd() * 150;
+      const rad = (deg * Math.PI) / 180;
+      const r = baseR + 52 + rnd() * 40;
+      const hgt = 15 + rnd() * 28;
+      const pos = vis(Math.sin(rad) * r, 0, Math.cos(rad) * r);
+      const tower = new THREE.Mesh(new THREE.BoxGeometry(10 + rnd() * 14, hgt, 10), skylineMat);
+      tower.position.set(pos.x, hgt / 2, pos.z);
+      tower.rotation.y = -rad;
+      group.add(tower);
+    }
   }
 
-  // Jumbotron — big centre-field board (the one you can hit)
-  const j = FIELD.jumbotron;
+  // Jumbotron — the board you can hit, placed per park
+  const j = cfg.board;
   const jCanvas = document.createElement("canvas");
   jCanvas.width = 1024; jCanvas.height = 430;
   const jTexture = new THREE.CanvasTexture(jCanvas);
   jTexture.colorSpace = THREE.SRGBColorSpace;
   const jMat = new THREE.MeshBasicMaterial({ map: jTexture });
   const boardGroup = new THREE.Group();
-  const frame = new THREE.Mesh(new THREE.BoxGeometry(33, 14, 2), std("#101c38", 0.55, 0.25));
+  const frame = new THREE.Mesh(new THREE.BoxGeometry(j.w + 3, j.h + 1.6, 2), std("#101c38", 0.55, 0.25));
   frame.castShadow = true;
   boardGroup.add(frame);
-  const screen = new THREE.Mesh(new THREE.PlaneGeometry(31, 12.4), jMat);
+  const screen = new THREE.Mesh(new THREE.PlaneGeometry(j.w + 1, j.h + 0.4), jMat);
   screen.position.z = 1.06;
   boardGroup.add(screen);
+  const colLen = Math.max(2, j.y - j.h / 2);
   for (const side of [-1, 1]) {
-    const column = new THREE.Mesh(new THREE.BoxGeometry(1.4, 17, 1.4), std("#334155", 0.7, 0.3));
-    column.position.set(side * 13, -13, 0);
+    const column = new THREE.Mesh(new THREE.BoxGeometry(1.4, colLen, 1.4), std("#334155", 0.7, 0.3));
+    column.position.set(side * (j.w / 2 - 2), -(j.h / 2 + colLen / 2) + 0.8, 0);
     boardGroup.add(column);
   }
   const jPos = vis(j.x, j.y, j.z);
   boardGroup.position.copy(jPos);
   boardGroup.rotation.y = faceHome(j.x, j.z);
   group.add(boardGroup);
-
-  // Tree line beyond the wall at the corners (concept density)
-  const treeMat = std("#1d4d2a", 1);
-  const trunkMat = std("#4a3421", 1);
-  for (let i = 0; i < 26; i++) {
-    const side = i % 2 === 0 ? -1 : 1;
-    const deg = side * (47 + rnd() * 26);
-    const rad = (deg * Math.PI) / 180;
-    const r = 118 + rnd() * 26;
-    const pos = vis(Math.sin(rad) * r, 0, Math.cos(rad) * r);
-    const hgt = 7 + rnd() * 6;
-    const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.5, hgt * 0.45, 7), trunkMat);
-    trunk.position.set(pos.x, hgt * 0.22, pos.z);
-    group.add(trunk);
-    const canopy = new THREE.Mesh(new THREE.SphereGeometry(2.6 + rnd() * 1.8, 12, 9), treeMat);
-    canopy.position.set(pos.x, hgt * 0.45 + 2.2, pos.z);
-    canopy.scale.y = 1.25;
-    group.add(canopy);
-  }
-  // Bulb row around the jumbotron frame
   const bulbMat = new THREE.MeshBasicMaterial({ color: "#ffe9a8" });
   for (let i = 0; i < 14; i++) {
     const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.32, 8, 6), bulbMat);
-    bulb.position.set(-16 + (32 * i) / 13, 7.35, 0.6);
+    bulb.position.set(-(j.w / 2 + 1) + ((j.w + 2) * i) / 13, j.h / 2 + 1.05, 0.6);
     boardGroup.add(bulb);
   }
 
-  // Side scoreboards, facing home
-  for (const side of [-1, 1]) {
-    const lx = side * 52;
-    const lz = 97;
-    const pos = vis(lx, 16.5, lz);
-    const rotY = faceHome(lx, lz);
-    const box = new THREE.Mesh(new THREE.BoxGeometry(21.5, 9, 1.6), std("#101c38", 0.6, 0.2));
-    box.position.copy(pos);
-    box.rotation.y = rotY;
-    group.add(box);
-    const face = new THREE.Mesh(
-      new THREE.PlaneGeometry(20.1, 7.8),
-      new THREE.MeshStandardMaterial({
-        map: adTexture(side < 0 ? ["DUEL NIGHTS", "#7f1d2d", "#ffe9ec"] : ["ARCADE MODE", "#14532d", "#e7f6ec"]),
-        roughness: 0.8,
-      }),
-    );
-    const normal = V(Math.sin(rotY), 0, Math.cos(rotY));
-    face.position.copy(pos).addScaledVector(normal, 0.86);
-    face.rotation.y = rotY;
-    group.add(face);
-    const post = new THREE.Mesh(new THREE.BoxGeometry(1.3, 13, 1.3), std("#334155", 0.7, 0.3));
-    post.position.set(pos.x, 6, pos.z);
-    group.add(post);
+  // Tree line beyond the wall at the corners (open-air parks)
+  if (pal.trees) {
+    const treeMat = std("#1d4d2a", 1);
+    const trunkMat = std("#4a3421", 1);
+    for (let i = 0; i < 26; i++) {
+      const side = i % 2 === 0 ? -1 : 1;
+      const deg = side * (50 + rnd() * 24);
+      const rad = (deg * Math.PI) / 180;
+      const r = baseR + 4 + rnd() * 22;
+      const pos = vis(Math.sin(rad) * r, 0, Math.cos(rad) * r);
+      const hgt = 7 + rnd() * 6;
+      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.5, hgt * 0.45, 7), trunkMat);
+      trunk.position.set(pos.x, hgt * 0.22, pos.z);
+      group.add(trunk);
+      const canopy = new THREE.Mesh(new THREE.SphereGeometry(2.6 + rnd() * 1.8, 12, 9), treeMat);
+      canopy.position.set(pos.x, hgt * 0.45 + 2.2, pos.z);
+      canopy.scale.y = 1.25;
+      group.add(canopy);
+    }
   }
 
   // Floodlight towers, lamps facing home
   for (const deg of [-52, -25, 25, 52]) {
     const rad = (deg * Math.PI) / 180;
-    const r = 142;
+    const r = baseR + 24;
     const lx = Math.sin(rad) * r;
     const lz = Math.cos(rad) * r;
     const pos = vis(lx, 0, lz);
@@ -1508,7 +1513,8 @@ function buildStadium(): Stadium {
     lamps.rotation.y = -rad;
     group.add(lamps);
     const sprite = new THREE.Sprite(new THREE.SpriteMaterial({
-      map: glow, color: "#fff2c8", transparent: true, opacity: 0.52, depthWrite: false,
+      map: glow, color: "#fff2c8", transparent: true,
+      opacity: pal.dome ? 0.8 : 0.52, depthWrite: false,
     }));
     sprite.position.set(pos.x, 37, pos.z);
     sprite.scale.set(44, 44, 1);
@@ -1518,7 +1524,7 @@ function buildStadium(): Stadium {
   return { group, jumbotronCanvas: jCanvas, jumbotronTexture: jTexture, poleMats };
 }
 
-/* ------------------------------------------------------------------ */
+
 /* Renderer + camera director                                          */
 /* ------------------------------------------------------------------ */
 
@@ -1550,6 +1556,10 @@ export class Renderer {
   private particles: THREE.Points;
   private particlePositions = new Float32Array(500 * 3);
   private particleColors = new Float32Array(500 * 3);
+  private hemi: THREE.HemisphereLight;
+  private keyLight: THREE.DirectionalLight;
+  private stadiumId = DEFAULT_STADIUM.id;
+  private lastReplayShot = -1;
   private camPos = new THREE.Vector3(0, 3, 10);
   private camLook = new THREE.Vector3(0, 1.3, -16);
   private lastCamera: CameraMode | null = null;
@@ -1572,9 +1582,12 @@ export class Renderer {
     this.camera = new THREE.PerspectiveCamera(58, 1, 0.1, 1000);
     this.scene.fog = new THREE.Fog("#9db8d4", 170, 460);
 
-    // Dusk light rig: warm low sun key with shadows, cool sky fill, rim.
-    this.scene.add(new THREE.HemisphereLight("#cfe4ff", "#2e5d33", 0.95));
+    // Light rig: key with shadows, sky fill, rim. Intensities and key
+    // colour follow the selected park's palette (day / dusk / dome).
+    this.hemi = new THREE.HemisphereLight("#cfe4ff", "#2e5d33", 0.95);
+    this.scene.add(this.hemi);
     const key = new THREE.DirectionalLight("#ffe3b3", 2.6);
+    this.keyLight = key;
     key.position.set(-38, 52, 28);
     key.castShadow = true;
     key.shadow.mapSize.set(1024, 1024);
@@ -1591,7 +1604,7 @@ export class Renderer {
     fill.position.set(26, 16, 36);
     this.scene.add(fill);
 
-    this.stadium = buildStadium();
+    this.stadium = buildStadium(DEFAULT_STADIUM);
     this.scene.add(this.stadium.group);
 
     this.batter = new GlbCharacter(false);
@@ -1764,6 +1777,26 @@ export class Renderer {
 
   draw(state: SceneState, dt: number) {
     if (this.w === 0) this.resize();
+    if (state.stadium.id !== this.stadiumId) {
+      this.stadiumId = state.stadium.id;
+      this.scene.remove(this.stadium.group);
+      this.stadium.group.traverse((o) => {
+        if (o instanceof THREE.Mesh) {
+          o.geometry.dispose();
+          const mat = o.material as THREE.Material | THREE.Material[];
+          if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
+          else mat.dispose();
+        }
+      });
+      this.stadium = buildStadium(state.stadium);
+      this.scene.add(this.stadium.group);
+      this.jumbotronKey = "";
+      const pal = state.stadium.palette;
+      this.hemi.intensity = pal.hemiIntensity;
+      this.keyLight.intensity = pal.keyIntensity;
+      this.keyLight.color.set(pal.keyColor);
+      this.scene.fog = new THREE.Fog(pal.skyMid, 170, 460);
+    }
 
     const front = state.camera === "customize";
     const key = JSON.stringify(state.look) + (front ? "F" : "B");
@@ -1886,7 +1919,7 @@ export class Renderer {
     if (state.calledShot !== null && (state.camera === "batting" || state.camera === "flight")) {
       const deg = state.calledShot * 27;
       const rad = (deg * Math.PI) / 180;
-      const r = wallRadiusAt(deg) + 6;
+      const r = wallRadiusAt(deg, state.stadium) + 6;
       const pos = vis(Math.sin(rad) * r, 0, Math.cos(rad) * r);
       this.calledMarker.visible = true;
       this.calledMarker.position.set(pos.x, 11.5 + Math.sin(state.time * 3) * 0.5, pos.z);
@@ -1965,8 +1998,8 @@ export class Renderer {
         // Hero batter upper-left, fully clear of the menu panel below:
         // camera right + pitched down lifts him into the top half.
         const drift = Math.sin(t * 0.12) * 0.2;
-        targetPos = V(0.25 + drift, 1.62, portrait ? 5.5 : 5.6);
-        targetLook = V(-0.42, -0.32, -12);
+        targetPos = V(0.95 + drift, 1.88, portrait ? 7.5 : 6.4);
+        targetLook = V(-0.6, -0.62, -12);
         break;
       }
       case "customize": {
@@ -1978,13 +2011,14 @@ export class Renderer {
       case "flight": {
         const b = state.flightBall ?? { x: 0, y: 4, z: 40 };
         const ballV = vis(b.x, Math.max(1.1, b.y), b.z);
-        if (!this.flightCut && b.z > 44) {
+        if (!this.flightCut && b.z > 30) {
           this.flightCut = true;
           cut = true; // broadcast cut to a side tracking angle
         }
         if (this.flightCut) {
+          // Side tracking dolly: camera travels with the ball, fast pan.
           const side = b.x < 0 ? -1 : 1;
-          targetPos = V(side * 30, 9, -46);
+          targetPos = V(side * 27, 8.5, ballV.z + 14);
           targetLook = ballV.clone();
         } else {
           targetPos = V(0.6 + b.x * 0.04, 2.35 + b.y * 0.05, 5.4);
@@ -1993,12 +2027,39 @@ export class Renderer {
         break;
       }
       case "replay": {
-        // Broadcast angle: frames the slow-mo swing at the plate first,
-        // then tracks the flight.
+        // Multi-angle replay director, quick broadcast cuts:
+        //  0 close-up on the batter/contact (slow-mo), pan to the ball
+        //  1 side tracking dolly — fast pan with the flight
+        //  2 low hero angle, ball sails overhead toward the wall
+        //  3 behind-the-board finale, ball comes at the camera
         const b = state.flightBall;
-        targetPos = V(7.5, 2.1, 6.5);
-        targetLook = b ? vis(b.x, Math.max(0.9, b.y), b.z) : V(-0.7, 1.15, -0.5);
-        cut = modeChanged; // hard cut into the replay angle
+        const ballV = b ? vis(b.x, Math.max(0.9, b.y), b.z) : null;
+        const side = b && b.x > 2 ? 1 : -1;
+        cut = modeChanged || state.replayShot !== this.lastReplayShot;
+        switch (state.replayShot) {
+          case 1:
+            targetPos = V(side * 24, 7.5, (ballV?.z ?? -30) + 12);
+            targetLook = ballV ?? V(0, 6, -40);
+            break;
+          case 2:
+            targetPos = V(side * 10, 1.15, -50);
+            targetLook = ballV ?? V(0, 10, -70);
+            break;
+          case 3: {
+            const board = state.stadium.board;
+            const boardV = vis(board.x, board.y, board.z);
+            targetPos = V(boardV.x + 19, Math.max(10, boardV.y - 2), boardV.z - 11);
+            targetLook = ballV ?? boardV.clone();
+            break;
+          }
+          default:
+            // Close-up: front-side of the plate, batter fills the frame;
+            // after contact the look whips after the ball.
+            targetPos = V(2.35, 1.5, 2.45);
+            targetLook = ballV && state.replayT > 0.62
+              ? ballV.clone()
+              : V(-0.62, 1.08, -0.1);
+        }
         break;
       }
       default: {
@@ -2017,9 +2078,13 @@ export class Renderer {
     }
     if (state.camera !== "flight" && modeChanged) this.flightCut = false;
     this.lastCamera = state.camera;
+    this.lastReplayShot = state.camera === "replay" ? state.replayShot : -1;
 
     const k = cut || this.reducedMotion ? 1 : 1 - Math.pow(0.0001, Math.min(dt, 0.05));
-    const lookK = cut || this.reducedMotion ? 1 : 1 - Math.pow(0.000001, Math.min(dt, 0.05));
+    const lookK = cut || this.reducedMotion ? 1
+      : state.camera === "flight" || state.camera === "replay"
+        ? 1 - Math.pow(0.000000001, Math.min(dt, 0.05))
+        : 1 - Math.pow(0.000001, Math.min(dt, 0.05));
     this.camPos.lerp(targetPos, state.camera === "flight" && !cut ? Math.min(1, k * 0.55) : k);
     this.camLook.lerp(targetLook, lookK);
 

@@ -14,7 +14,13 @@
 //    trajectory actually goes. The animated flight replays the same
 //    integration with stadium collisions, so what you see is what scored.
 
-import { FIELD, SCORING, SWING, ZONE, type PitchType } from "./tuning";
+import { SCORING, SWING, ZONE, type PitchType } from "./tuning";
+import {
+  DEFAULT_STADIUM, FOUL_POLE_HEIGHT_M, foulPolePos, wallRadiusAt,
+  type StadiumConfig,
+} from "./stadiums";
+
+export { wallRadiusAt };
 import type { Pitch } from "./pitches";
 
 export type ContactKind =
@@ -47,6 +53,7 @@ export interface SwingResult {
 export interface SwingInput {
   aimX: number; // zone units
   aimY: number;
+  stadium?: StadiumConfig;
   /** Seconds relative to the ball crossing the plate; negative = early. */
   timingSec: number;
   power: number;
@@ -57,12 +64,6 @@ export interface SwingInput {
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 const DEG = Math.PI / 180;
 const FT_PER_M = 3.281;
-
-/** Outfield wall radius (m) at a spray angle: deep centre, short poles. */
-export function wallRadiusAt(sprayDeg: number): number {
-  const t = clamp(Math.abs(sprayDeg) / 45, 0, 1);
-  return FIELD.wallZ - 13 * Math.pow(t, 1.8);
-}
 
 export function timingLabelFor(timingSec: number): string {
   const ms = timingSec * 1000;
@@ -84,7 +85,7 @@ interface SimOutcome {
 
 /** Integrate a batted ball until it lands / hits board / pole / wall.
  *  Used at swing resolution so scoring matches the animated flight. */
-function simulate(exitMph: number, launchDeg: number, sprayDeg: number): SimOutcome {
+function simulate(exitMph: number, launchDeg: number, sprayDeg: number, stadium: StadiumConfig): SimOutcome {
   let f = launchFrom(exitMph, launchDeg, sprayDeg);
   let apex = f.y;
   let hitsJumbotron = false;
@@ -99,15 +100,15 @@ function simulate(exitMph: number, launchDeg: number, sprayDeg: number): SimOutc
     const spray = Math.atan2(f.x, f.z) / DEG;
     const radial = Math.hypot(f.x, f.z);
     if (Math.abs(spray) <= 45.5 && f.z > 10) {
-      const wallR = wallRadiusAt(spray);
+      const wallR = wallRadiusAt(spray, stadium);
       const prevRadial = Math.hypot(prev.x, prev.z);
       if (prevRadial < wallR && radial >= wallR) {
-        if (f.y > FIELD.wallHeight) clearsWall = true;
+        if (f.y > stadium.wallHeightM) clearsWall = true;
         else hitsWall = true;
       }
     }
-    if (poleHit(f)) hitsFoulPole = true;
-    if (boardHit(f)) { hitsJumbotron = true; break; }
+    if (poleHit(f, stadium)) hitsFoulPole = true;
+    if (boardHit(f, stadium)) { hitsJumbotron = true; break; }
     if (f.y <= 0.1 && f.vy < 0) break;
     if (radial > 175) break;
   }
@@ -121,8 +122,8 @@ function simulate(exitMph: number, launchDeg: number, sprayDeg: number): SimOutc
   return { carryM, apexM: apex, hitsJumbotron, hitsFoulPole, hitsWall, clearsWall };
 }
 
-function boardHit(f: FlightState): boolean {
-  const j = FIELD.jumbotron;
+function boardHit(f: FlightState, stadium: StadiumConfig): boolean {
+  const j = stadium.board;
   return (
     Math.abs(f.x - j.x) <= j.w / 2 &&
     Math.abs(f.y - j.y) <= j.h / 2 &&
@@ -130,11 +131,12 @@ function boardHit(f: FlightState): boolean {
   );
 }
 
-function poleHit(f: FlightState): boolean {
-  if (f.y > FIELD.foulPoleHeight || f.y < 0) return false;
-  for (const side of [-1, 1]) {
-    const dx = f.x - side * FIELD.foulPoleX;
-    const dz = f.z - FIELD.foulPoleZ;
+function poleHit(f: FlightState, stadium: StadiumConfig): boolean {
+  if (f.y > FOUL_POLE_HEIGHT_M || f.y < 0) return false;
+  for (const side of [-1, 1] as const) {
+    const pole = foulPolePos(stadium, side);
+    const dx = f.x - pole.x;
+    const dz = f.z - pole.z;
     if (dx * dx + dz * dz <= 1.15 * 1.15) return true;
   }
   return false;
@@ -142,6 +144,7 @@ function poleHit(f: FlightState): boolean {
 
 export function resolveSwing(input: SwingInput): SwingResult {
   const { aimX, aimY, timingSec, power, contact, pitch } = input;
+  const stadium = input.stadium ?? DEFAULT_STADIUM;
   const dx = aimX - pitch.targetX; // oval vs ball, horizontal
   const dy = aimY - pitch.targetY; // oval vs ball, vertical
   const aimError = Math.hypot(dx, dy * 0.92);
@@ -196,7 +199,7 @@ export function resolveSwing(input: SwingInput): SwingResult {
   const maxExit = batSpeedMph * 1.29 + pitchMph * 0.16 + (pitch.type === "goldball" ? 7 : 0);
   const exitMph = clamp(48 + Math.pow(quality, 1.05) * (maxExit - 48), 30, 120);
 
-  const sim = simulate(exitMph, launchDeg, sprayDeg);
+  const sim = simulate(exitMph, launchDeg, sprayDeg, stadium);
   const distanceFt = Math.round(clamp(sim.carryM * FT_PER_M, 8, 640));
   const fair = Math.abs(sprayDeg) <= 45 || sim.hitsFoulPole;
 
@@ -245,7 +248,7 @@ export function resolveSwing(input: SwingInput): SwingResult {
 
 /** Display pitch speed: arcade flight times mapped to believable mph. */
 export function pitchSpeedMph(pitch: Pitch): number {
-  return Math.round(clamp(90 * (0.86 / pitch.flightTime), 62, 104));
+  return Math.round(clamp(90 * (0.80 / pitch.flightTime), 62, 104));
 }
 
 /** Zone units -> metres at the plate, for the renderer. */
@@ -312,7 +315,7 @@ function integrate(f: FlightState, dt: number): FlightState {
  * and the stands beyond the wall. Sub-stepped so fast balls can't
  * tunnel through the board or a pole.
  */
-export function stepFlight(f: FlightState, dt: number): FlightState {
+export function stepFlight(f: FlightState, dt: number, stadium: StadiumConfig = DEFAULT_STADIUM): FlightState {
   if (f.landed) return { ...f, event: null };
   let cur: FlightState = { ...f, event: null };
   // First collision this step wins; sub-step integration would otherwise
@@ -327,10 +330,11 @@ export function stepFlight(f: FlightState, dt: number): FlightState {
     const spray = Math.atan2(cur.x, cur.z) / DEG;
 
     // Foul pole: cylinder on each foul line. Clang + deflect fair.
-    if (poleHit(cur) && cur.bounces < 6) {
-      for (const side of [-1, 1]) {
-        const dx = cur.x - side * FIELD.foulPoleX;
-        const dz = cur.z - FIELD.foulPoleZ;
+    if (poleHit(cur, stadium) && cur.bounces < 6) {
+      for (const side of [-1, 1] as const) {
+        const pole = foulPolePos(stadium, side);
+        const dx = cur.x - pole.x;
+        const dz = cur.z - pole.z;
         const d = Math.hypot(dx, dz);
         if (d <= 1.15 && d > 0.0001) {
           const nx = dx / d;
@@ -338,8 +342,8 @@ export function stepFlight(f: FlightState, dt: number): FlightState {
           const dot = cur.vx * nx + cur.vz * nz;
           cur = {
             ...cur,
-            x: side * FIELD.foulPoleX + nx * 1.2,
-            z: FIELD.foulPoleZ + nz * 1.2,
+            x: pole.x + nx * 1.2,
+            z: pole.z + nz * 1.2,
             vx: (cur.vx - 2 * dot * nx) * 0.45,
             vz: (cur.vz - 2 * dot * nz) * 0.45,
             vy: cur.vy * 0.7,
@@ -353,8 +357,8 @@ export function stepFlight(f: FlightState, dt: number): FlightState {
     }
 
     // Jumbotron board: AABB, ball thuds off the screen face.
-    if (boardHit(cur) && prev.z <= FIELD.jumbotron.z + FIELD.jumbotron.depth / 2) {
-      const j = FIELD.jumbotron;
+    if (boardHit(cur, stadium) && prev.z <= stadium.board.z + stadium.board.depth / 2) {
+      const j = stadium.board;
       cur = {
         ...cur,
         z: j.z - j.depth / 2 - 0.2,
@@ -369,8 +373,8 @@ export function stepFlight(f: FlightState, dt: number): FlightState {
     }
 
     // Outfield wall: radial boundary, only below the top rail.
-    if (Math.abs(spray) <= 46 && cur.z > 10 && cur.y < FIELD.wallHeight) {
-      const wallR = wallRadiusAt(spray);
+    if (Math.abs(spray) <= 46 && cur.z > 10 && cur.y < stadium.wallHeightM) {
+      const wallR = wallRadiusAt(spray, stadium);
       const prevRadial = Math.hypot(prev.x, prev.z);
       if (prevRadial < wallR && radial >= wallR) {
         const nx = cur.x / radial;
@@ -392,7 +396,7 @@ export function stepFlight(f: FlightState, dt: number): FlightState {
     }
 
     // Stands: balls that clear the wall die in the seats.
-    if (Math.abs(spray) <= 58 && radial > wallRadiusAt(spray) + 17 && cur.y < 26) {
+    if (Math.abs(spray) <= 58 && radial > wallRadiusAt(spray, stadium) + 17 && cur.y < 30) {
       return { ...cur, landed: true, event: stepEvent ?? "stands", vx: 0, vy: 0, vz: 0 };
     }
 

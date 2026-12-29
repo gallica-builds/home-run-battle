@@ -198,7 +198,8 @@ export function applySwing(state: ModeState, result: SwingResult | null): ModeSt
         if (fx("carbon")) s.lastBonuses.push({ label: "🖤 Carbon set", detail: "+250 extra", points: 0 });
       }
       if (result.hitsJumbotron) {
-        add("BOARD HIT!", SCORING.jumbotronBonus + (fx("camo") ? 150 : 0));
+        add(result.boardIndex === 0 ? "BOARD HIT!" : result.boardIndex === 1 ? "LEFT BOARD!" : "RIGHT BOARD!",
+          (result.boardIndex === 0 ? SCORING.jumbotronBonus : SCORING.sideBoardBonus) + (fx("camo") ? 150 : 0));
         if (fx("camo")) s.lastBonuses.push({ label: "🌿 Camo set", detail: "+150 extra", points: 0 });
       }
       if (result.hitsFoulPole) {

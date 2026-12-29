@@ -181,3 +181,15 @@
   .fx-critical, .fx-fire, .fx-ice, .fx-electric, .critical-banner,
   [class*="fx-ball-"], .special-hint, .hint-icon { animation: none; }
 }
+
+/* Horizontal carousels (slugger categories / items / camera row):
+   real touch scrolling sideways, no scrollbar, no page chaining. */
+.carousel-row {
+  overflow-x: auto;
+  overflow-y: hidden;
+  touch-action: pan-x;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+.carousel-row::-webkit-scrollbar { display: none; }

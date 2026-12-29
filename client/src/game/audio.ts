@@ -13,6 +13,19 @@
 let ctx: AudioContext | null = null;
 let crowdGain: GainNode | null = null; // quiet bed only
 let crowdBus: GainNode | null = null; // all discrete crowd events
+let masterBus: GainNode | null = null; // everything, through one limiter
+let sharedNoise: AudioBuffer | null = null;
+/** Hard voice budgets. The board-hit pile-up (roar + cheer + organ +
+ *  fireworks, each spawning dozens of voices, every voice allocating
+ *  its own noise buffer) saturated the audio thread: stutter, then
+ *  silence. Now buffers are shared and simultaneous voices/claps/SFX
+ *  are capped — excess events are dropped, never queued. */
+let activeVoices = 0;
+let activeClaps = 0;
+let activeSfx = 0;
+const MAX_VOICES = 22;
+const MAX_CLAPS = 26;
+const MAX_SFX = 40;
 let muted = false;
 /** Ambient bed level the crowd settles back to (hushed mid-pitch). */
 let crowdBase = 0.016;
@@ -45,23 +58,42 @@ export const isMuted = () => muted;
 
 export function ensureAudio() {
   if (typeof window === "undefined") return;
+  if (ctx && ctx.state === "closed") {
+    // Graph died (OS interruption / device switch): rebuild cleanly
+    // instead of staying silent for the rest of the session.
+    ctx = null; crowdGain = null; crowdBus = null; masterBus = null;
+    sharedNoise = null; activeVoices = 0; activeClaps = 0; activeSfx = 0;
+  }
   if (!ctx) {
     const AC = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!AC) return;
     ctx = new AC();
+    ctx.onstatechange = () => {
+      // iOS suspends/interrupts on calls, route changes, backgrounding.
+      if (ctx && ctx.state !== "running" && ctx.state !== "closed" && !document.hidden) {
+        void ctx.resume().catch(() => { /* next tap retries */ });
+      }
+    };
     startCrowd();
   }
-  if (ctx.state === "suspended") void ctx.resume();
+  if (ctx.state !== "running") void ctx.resume().catch(() => { /* next tap retries */ });
 }
 
 const rnd = (lo: number, hi: number) => lo + Math.random() * (hi - lo);
 
-function noiseBuffer(seconds: number): AudioBuffer {
-  const buffer = ctx!.createBuffer(1, Math.max(1, Math.floor(ctx!.sampleRate * seconds)), ctx!.sampleRate);
-  const data = buffer.getChannelData(0);
-  for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
-  return buffer;
+/** One shared 2 s noise buffer for every burst/clap/breath — sources
+ *  start at a random offset so repeats don't sound cloned. Allocating
+ *  a fresh buffer per voice was the main-thread jank. */
+function noiseBuffer(_seconds = 0): AudioBuffer {
+  void _seconds;
+  if (!sharedNoise) {
+    sharedNoise = ctx!.createBuffer(1, ctx!.sampleRate * 2, ctx!.sampleRate);
+    const data = sharedNoise.getChannelData(0);
+    for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+  }
+  return sharedNoise;
 }
+const noiseOffset = () => Math.random() * 1.4;
 
 /** Stereo placement for a crowd event; falls back gracefully. */
 function panOut(pan: number): AudioNode {
@@ -77,13 +109,19 @@ function panOut(pan: number): AudioNode {
 
 function startCrowd() {
   if (!ctx) return;
+  // One master limiter for crowd AND effects, so a board hit +
+  // roar + organ stack compresses instead of clipping/stuttering.
+  masterBus = ctx.createGain();
+  masterBus.gain.value = 0.9;
+  const comp = ctx.createDynamicsCompressor();
+  comp.threshold.value = -16;
+  comp.ratio.value = 8;
+  comp.attack.value = 0.003;
+  comp.release.value = 0.24;
+  masterBus.connect(comp).connect(ctx.destination);
   crowdBus = ctx.createGain();
   crowdBus.gain.value = muted ? 0 : 1;
-  // Gentle glue compression so 30 voices don't clip.
-  const comp = ctx.createDynamicsCompressor();
-  comp.threshold.value = -18;
-  comp.ratio.value = 6;
-  crowdBus.connect(comp).connect(ctx.destination);
+  crowdBus.connect(masterBus);
 
   // The bed: very quiet, spectrally wandering (two detuned bandpasses
   // swept by slow LFOs) — texture under the events, never the sound.
@@ -105,7 +143,7 @@ function startCrowd() {
     lfoGain.gain.value = freq * 0.35;
     lfo.connect(lfoGain).connect(filter.frequency);
     src.connect(filter).connect(crowdGain);
-    src.start();
+    src.start(0, noiseOffset());
     lfo.start();
   }
   // Ambient chatter: sparse individual voices + the odd vendor call.
@@ -143,6 +181,8 @@ interface VoiceOpts {
  *  formant bandpasses, with vibrato and a shout-shaped envelope. */
 function voice(o: VoiceOpts) {
   if (!ctx || muted) return;
+  if (activeVoices >= MAX_VOICES) return; // drop, never pile up
+  activeVoices += 1;
   const t = ctx.currentTime + o.at;
   const out = panOut(o.pan);
   const g = ctx.createGain();
@@ -188,14 +228,17 @@ function voice(o: VoiceOpts) {
   bg.gain.value = 0.12;
   breath.connect(bpF).connect(bg).connect(g);
 
+  osc.onended = () => { activeVoices = Math.max(0, activeVoices - 1); };
   osc.start(t); osc.stop(t + o.dur + 0.05);
   vib.start(t); vib.stop(t + o.dur + 0.05);
-  breath.start(t); breath.stop(t + o.dur + 0.05);
+  breath.start(t, noiseOffset()); breath.stop(t + o.dur + 0.05);
 }
 
 /** One clap: three staggered micro-bursts (palms never hit once). */
 function clap(at: number, gain: number, pan: number) {
   if (!ctx || muted) return;
+  if (activeClaps >= MAX_CLAPS) return;
+  activeClaps += 1;
   const out = panOut(pan);
   for (let i = 0; i < 3; i++) {
     const t = ctx.currentTime + at + i * rnd(0.008, 0.016);
@@ -210,7 +253,8 @@ function clap(at: number, gain: number, pan: number) {
     g.gain.setValueAtTime(level, t);
     g.gain.exponentialRampToValueAtTime(0.0001, t + 0.05);
     src.connect(bp).connect(g).connect(out);
-    src.start(t);
+    if (i === 0) src.onended = () => { activeClaps = Math.max(0, activeClaps - 1); };
+    src.start(t, noiseOffset());
     src.stop(t + 0.07);
   }
 }
@@ -269,7 +313,7 @@ export function crowdCheer(level: number, sustainSec = 0) {
   const register = [1, 1.12, 0.9, 1.05][variant] as number;
   const leadVowel: Vowel = (["ah", "oh", "eh", "ah"] as Vowel[])[variant] as Vowel;
   const density = 0.3 + crowdDensity * 0.7;
-  const voices = Math.round((6 + level * 24) * density);
+  const voices = Math.min(16, Math.round((5 + level * 13) * density));
   const span = sustainSec > 0 ? sustainSec : 0.7 + level * 1.9;
   for (let i = 0; i < voices; i++) {
     const female = Math.random() < 0.42;
@@ -289,12 +333,12 @@ export function crowdCheer(level: number, sustainSec = 0) {
       arc: rnd(1.12, 1.35),
     });
   }
-  const clapCount = Math.round((8 + level * 46) * density * (sustainSec > 0 ? 1.7 : 1));
+  const clapCount = Math.min(24, Math.round((6 + level * 20) * density * (sustainSec > 0 ? 1.4 : 1)));
   for (let i = 0; i < clapCount; i++) {
     clap(Math.pow(Math.random(), 1.25) * span, (0.02 + level * 0.045) * rnd(0.5, 1.2), rnd(-0.95, 0.95));
   }
   if (level > 0.55) {
-    const whistles = Math.round(level * 4 * density) + (sustainSec > 0 ? 3 : 0);
+    const whistles = Math.min(4, Math.round(level * 3 * density) + (sustainSec > 0 ? 2 : 0));
     for (let i = 0; i < whistles; i++) whistle(rnd(0.15, Math.max(0.4, span - 0.4)), 0.016, rnd(-0.9, 0.9));
   }
   // Bed lifts under the eruption and holds for the sustain, then settles.
@@ -319,13 +363,12 @@ export function crowdRoar(level: number, seconds = 5.2) {
   if (!ctx || muted) return;
   const lvl = Math.max(0.55, Math.min(1, level));
   crowdCheer(lvl, seconds);
-  // Second swell timed to the ball clearing the wall.
-  setTimeout(() => { if (!muted) crowdCheer(Math.min(1, lvl + 0.08), Math.max(1.6, seconds - 2.1)); }, 1250);
-  // Third rolling wave while the banner / replay plays.
-  setTimeout(() => { if (!muted) crowdCheer(lvl * 0.82, Math.max(1.2, seconds - 3.4)); }, 2700);
-  if (lvl > 0.72) {
-    setTimeout(() => { if (!muted) crowdRhythm(3); }, 650);
-    setTimeout(() => { if (!muted) organSting(); }, 420);
+  // One second swell timed to the ball clearing the wall. (Three
+  // overlapping eruptions + rhythm + organ was the pile-up that
+  // choked the audio thread on board hits.)
+  setTimeout(() => { if (!muted) crowdCheer(Math.min(1, lvl + 0.06), Math.max(1.4, seconds - 2.4)); }, 1300);
+  if (lvl > 0.8) {
+    setTimeout(() => { if (!muted) organSting(); }, 520);
   }
 }
 
@@ -337,12 +380,12 @@ export function crowdRhythm(combo: number) {
   const interval = 60 / (132 + Math.min(30, combo * 6)); // tempo rises with combo
   for (let b = 0; b < beats; b++) {
     const at = b * interval;
-    const hands = 7 + Math.min(10, combo * 2);
+    const hands = 5 + Math.min(6, combo);
     for (let i = 0; i < hands; i++) {
       clap(at + rnd(-0.018, 0.018), 0.03 * rnd(0.6, 1.2), rnd(-0.9, 0.9));
     }
     if (b % 2 === 0) {
-      for (let i = 0; i < 4; i++) {
+      for (let i = 0; i < 2; i++) {
         const f0 = rnd(130, 300);
         voice({
           at, dur: interval * 0.92, gain: 0.014, f0, f1: f0 * 0.9,
@@ -356,7 +399,7 @@ export function crowdRhythm(combo: number) {
 /** Rising gasp as a deep drive carries — breath + "oooh" climbing. */
 export function crowdGasp() {
   if (!ctx || muted) return;
-  for (let i = 0; i < Math.round(12 * (0.3 + crowdDensity * 0.7)); i++) {
+  for (let i = 0; i < Math.min(8, Math.round(9 * (0.3 + crowdDensity * 0.7))); i++) {
     const f0 = rnd(140, 320);
     voice({
       at: Math.random() * 0.12, dur: rnd(0.55, 0.9), gain: 0.013 * rnd(0.6, 1.2),
@@ -369,7 +412,7 @@ export function crowdGasp() {
  *  in pitch, a few disappointed claps dying out. */
 export function crowdGroan() {
   if (!ctx || muted) return;
-  for (let i = 0; i < Math.round(14 * (0.3 + crowdDensity * 0.7)); i++) {
+  for (let i = 0; i < Math.min(9, Math.round(11 * (0.3 + crowdDensity * 0.7))); i++) {
     const f0 = rnd(150, 330);
     voice({
       at: Math.random() * 0.14, dur: rnd(0.7, 1.15), gain: 0.015 * rnd(0.6, 1.2),
@@ -402,6 +445,8 @@ export function organSting() {
 }
 function burst(freq: number, q: number, gain: number, decay: number, type: BiquadFilterType = "bandpass") {
   if (!ctx || muted) return;
+  if (activeSfx >= MAX_SFX) return;
+  activeSfx += 1;
   const src = ctx.createBufferSource();
   src.buffer = noiseBuffer(decay + 0.05);
   const filter = ctx.createBiquadFilter();
@@ -412,13 +457,16 @@ function burst(freq: number, q: number, gain: number, decay: number, type: Biqua
   const t = ctx.currentTime;
   g.gain.setValueAtTime(gain, t);
   g.gain.exponentialRampToValueAtTime(0.0001, t + decay);
-  src.connect(filter).connect(g).connect(ctx.destination);
-  src.start();
+  src.connect(filter).connect(g).connect(masterBus ?? ctx.destination);
+  src.onended = () => { activeSfx = Math.max(0, activeSfx - 1); };
+  src.start(t, noiseOffset());
   src.stop(t + decay + 0.05);
 }
 
 function tone(freq: number, gain: number, decay: number, type: OscillatorType = "sine", slideTo?: number) {
   if (!ctx || muted) return;
+  if (activeSfx >= MAX_SFX) return;
+  activeSfx += 1;
   const osc = ctx.createOscillator();
   osc.type = type;
   const t = ctx.currentTime;
@@ -427,7 +475,8 @@ function tone(freq: number, gain: number, decay: number, type: OscillatorType = 
   const g = ctx.createGain();
   g.gain.setValueAtTime(gain, t);
   g.gain.exponentialRampToValueAtTime(0.0001, t + decay);
-  osc.connect(g).connect(ctx.destination);
+  osc.connect(g).connect(masterBus ?? ctx.destination);
+  osc.onended = () => { activeSfx = Math.max(0, activeSfx - 1); };
   osc.start();
   osc.stop(t + decay + 0.02);
 }

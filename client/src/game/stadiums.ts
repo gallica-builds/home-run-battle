@@ -78,9 +78,92 @@ export const STADIUMS: StadiumConfig[] = [
       dome: true, skyline: false, trees: false,
     },
   },
+  {
+    id: "stadium-mesa",
+    name: "Mesa Sunset Park",
+    blurb: "Desert dusk · 345 lines, 392 alleys, 422 centre, tall wall",
+    wallCentreM: 128.6,
+    wallPoleM: 105.2,
+    wallHeightM: 5.4,
+    board: { x: 18, y: 19, z: 141, w: 30, h: 12, depth: 2 },
+    palette: {
+      skyTop: "#3b2a63", skyMid: "#b3546e", skyLow: "#ffb36b",
+      grass: "#3d7a3a", grassDark: "#31652f",
+      wall: "#7c3f21", wallTrim: "#ffd23e",
+      stands: "#8a5a44", standsAlt: "#74482f", fascia: "#4a2417",
+      hemiIntensity: 0.9, keyIntensity: 2.7, keyColor: "#ffb36b",
+      dome: false, skyline: false, trees: false,
+    },
+  },
+  {
+    id: "stadium-palm",
+    name: "Palm Cove",
+    blurb: "Tropical short porch · 308 lines, 348 alleys, 378 centre",
+    wallCentreM: 115.2,
+    wallPoleM: 93.9,
+    wallHeightM: 2.8,
+    board: { x: 22, y: 13.5, z: 118, w: 25, h: 10.5, depth: 2 },
+    palette: {
+      skyTop: "#0e7c86", skyMid: "#5fc4c9", skyLow: "#fff3c4",
+      grass: "#2e9e57", grassDark: "#25834a",
+      wall: "#0b5563", wallTrim: "#ffd23e",
+      stands: "#d9c9a3", standsAlt: "#c2ad7f", fascia: "#0b3d4a",
+      hemiIntensity: 1.3, keyIntensity: 3.1, keyColor: "#fff7dc",
+      dome: false, skyline: false, trees: true,
+    },
+  },
+  {
+    id: "stadium-aurora",
+    name: "Aurora Field",
+    blurb: "Northern night · 335 lines, 382 alleys, 410 centre",
+    wallCentreM: 125.0,
+    wallPoleM: 102.1,
+    wallHeightM: 4.0,
+    board: { x: 0, y: 20, z: 138, w: 32, h: 13, depth: 2 },
+    palette: {
+      skyTop: "#04121f", skyMid: "#0b3550", skyLow: "#2ee6a8",
+      grass: "#1f6b46", grassDark: "#185738",
+      wall: "#0d2f3f", wallTrim: "#2ee6a8",
+      stands: "#1d3a52", standsAlt: "#152c40", fascia: "#071c2b",
+      hemiIntensity: 0.72, keyIntensity: 2.2, keyColor: "#d9fff2",
+      dome: false, skyline: true, trees: true,
+    },
+  },
 ];
 
 export const DEFAULT_STADIUM: StadiumConfig = STADIUMS[0] as StadiumConfig;
+
+export interface BonusBoard {
+  /** 0 centre Jumbotron, 1 left-field board, 2 right-field board. */
+  index: 0 | 1 | 2;
+  label: string;
+  x: number; y: number; z: number; w: number; h: number; depth: number;
+}
+
+/** Three hittable boards in every park: the centre Jumbotron plus a
+ *  bonus board over each alley (like the original's side displays).
+ *  Side boards sit lower and a touch closer than centre so a well-
+ *  timed drive to the gap can actually reach them; physics and the
+ *  renderer both read this one list, so what you see is what scores. */
+export function bonusBoards(cfg: StadiumConfig): BonusBoard[] {
+  const side = (index: 1 | 2, deg: number): BonusBoard => {
+    const rad = (deg * Math.PI) / 180;
+    const r = wallRadiusAt(deg, cfg) + 10;
+    return {
+      index,
+      label: deg < 0 ? "LEFT BOARD" : "RIGHT BOARD",
+      x: Math.sin(rad) * r,
+      y: Math.max(10.5, cfg.board.y - 5.5),
+      z: Math.cos(rad) * r,
+      w: 24, h: 12, depth: 2,
+    };
+  };
+  return [
+    { index: 0, label: "JUMBOTRON", ...cfg.board },
+    side(1, -28),
+    side(2, 28),
+  ];
+}
 
 export function stadiumById(id: string | undefined): StadiumConfig {
   return STADIUMS.find((s) => s.id === id) ?? DEFAULT_STADIUM;

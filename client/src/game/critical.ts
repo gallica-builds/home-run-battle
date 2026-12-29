@@ -63,7 +63,7 @@ export function evaluateCritical(
     add(`Out of the park · ${result.distanceFt} ft`, 2);
   }
   if (ctx.cycleCompleted) add("Cycle completed ◀ ● ▶", 3);
-  if (result.hitsJumbotron) add("Off the Jumbotron board", 2);
+  if (result.hitsJumbotron) add(result.boardIndex === 0 ? "Off the Jumbotron board" : "Off a side board", 2);
   if (result.hitsFoulPole) add("Off the foul pole", 2);
   if (ctx.calledShotHit) add("Called shot", 2);
   if (COMBO_MILESTONES.includes(ctx.streak) || ctx.streak > 10) {
@@ -110,7 +110,7 @@ function itemName(t: PitchType): string {
 export const CRITICAL_RULES: string[] = [
   `Perfect timing — tap within ±${SWING.perfectTimingMs} ms of the plate, barrelled, and homer`,
   `Monster shot (${SCORING.monsterFt} ft+) or out of the park (${SCORING.outOfParkFt} ft+)`,
-  "Off the Jumbotron board or the foul pole",
+  "Off a bonus board (centre / left / right) or the foul pole",
   "A called shot that lands where you called it",
   "The homer that completes the cycle (left + centre + right)",
   "Combo milestones — streak reaches ×3, ×5, ×7 or ×10",

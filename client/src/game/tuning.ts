@@ -34,6 +34,7 @@ export const SCORING = {
   classicOuts: 10,
   hrBonusBase: 100, // +100 per consecutive HR, like the original
   jumbotronBonus: 500,
+  sideBoardBonus: 350, // left / right alley boards
   foulPoleBonus: 300,
   wallBonus: 150, // smacking the outfield wall on the fly
   monsterFt: 500,
@@ -76,7 +77,7 @@ export const FEEL = {
    *  in real physics time; the animated flight runs this much faster so
    *  a homer cracks off the bat and reaches the wall punchy, like the
    *  original, instead of floating out there. */
-  flightTimeScale: 1.5,
+  flightTimeScale: 1.32,
 } as const;
 
 export type ModeId = "training" | "classic" | "arcade" | "duel";

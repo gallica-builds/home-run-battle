@@ -19,8 +19,8 @@
 
 import { SCORING, SWING, ZONE, type PitchType } from "./tuning";
 import {
-  DEFAULT_STADIUM, FOUL_POLE_HEIGHT_M, foulPolePos, wallRadiusAt,
-  type StadiumConfig,
+  DEFAULT_STADIUM, FOUL_POLE_HEIGHT_M, bonusBoards, foulPolePos, wallRadiusAt,
+  type BonusBoard, type StadiumConfig,
 } from "./stadiums";
 
 export { wallRadiusAt };
@@ -41,8 +41,10 @@ export interface SwingResult {
   launchDeg: number;
   /** Exit velocity mph, for the HUD. */
   exitMph: number;
-  /** True when the simulated trajectory intersects the Jumbotron box. */
+  /** True when the simulated trajectory intersects any bonus board. */
   hitsJumbotron: boolean;
+  /** Which board: 0 centre, 1 left, 2 right, -1 none. */
+  boardIndex: number;
   /** True when the simulated trajectory clips a foul pole (fair ball). */
   hitsFoulPole: boolean;
   /** True when the trajectory strikes the outfield wall on the fly. */
@@ -87,6 +89,7 @@ interface SimOutcome {
   carryM: number;
   apexM: number;
   hitsJumbotron: boolean;
+  boardIndex: number;
   hitsFoulPole: boolean;
   hitsWall: boolean;
   clearsWall: boolean;
@@ -98,6 +101,7 @@ function simulate(exitMph: number, launchDeg: number, sprayDeg: number, stadium:
   let f = launchFrom(exitMph, launchDeg, sprayDeg);
   let apex = f.y;
   let hitsJumbotron = false;
+  let boardIndex = -1;
   let hitsFoulPole = false;
   let hitsWall = false;
   let clearsWall = false;
@@ -117,7 +121,8 @@ function simulate(exitMph: number, launchDeg: number, sprayDeg: number, stadium:
       }
     }
     if (poleHit(f, stadium)) hitsFoulPole = true;
-    if (boardHit(f, stadium)) { hitsJumbotron = true; break; }
+    const hitBoard = boardHit(f, stadium);
+    if (hitBoard) { hitsJumbotron = true; boardIndex = hitBoard.index; break; }
     if (f.y <= 0.1 && f.vy < 0) break;
     if (radial > 175) break;
   }
@@ -128,16 +133,25 @@ function simulate(exitMph: number, launchDeg: number, sprayDeg: number, stadium:
     for (let i = 0; i < 240 * 4 && !(g.y <= 0.1 && g.vy < 0); i++) g = integrate(g, dt);
     carryM = Math.hypot(g.x, g.z);
   }
-  return { carryM, apexM: apex, hitsJumbotron, hitsFoulPole, hitsWall, clearsWall };
+  return { carryM, apexM: apex, hitsJumbotron, boardIndex, hitsFoulPole, hitsWall, clearsWall };
 }
 
-function boardHit(f: FlightState, stadium: StadiumConfig): boolean {
-  const j = stadium.board;
-  return (
-    Math.abs(f.x - j.x) <= j.w / 2 &&
-    Math.abs(f.y - j.y) <= j.h / 2 &&
-    Math.abs(f.z - j.z) <= j.depth / 2 + 0.6
-  );
+/** Board intersection in the board's own frame: side boards face home
+ *  plate at an angle, so transform into board-local axes first. */
+function boardHit(f: FlightState, stadium: StadiumConfig): BonusBoard | null {
+  for (const j of bonusBoards(stadium)) {
+    const yaw = Math.atan2(j.x, j.z); // board normal points back home
+    const dx = f.x - j.x;
+    const dz = f.z - j.z;
+    const localX = dx * Math.cos(yaw) - dz * Math.sin(yaw);
+    const localZ = dx * Math.sin(yaw) + dz * Math.cos(yaw);
+    if (
+      Math.abs(localX) <= j.w / 2 &&
+      Math.abs(f.y - j.y) <= j.h / 2 &&
+      Math.abs(localZ) <= j.depth / 2 + 0.6
+    ) return j;
+  }
+  return null;
 }
 
 function poleHit(f: FlightState, stadium: StadiumConfig): boolean {
@@ -191,7 +205,7 @@ export function resolveSwing(input: SwingInput): SwingResult {
 
   const whiff = (label: string): SwingResult => ({
     kind: "whiff", quality: 0, distanceFt: 0, sprayDeg: 0, launchDeg: 0,
-    exitMph: 0, hitsJumbotron: false, hitsFoulPole: false, hitsWall: false,
+    exitMph: 0, hitsJumbotron: false, boardIndex: -1, hitsFoulPole: false, hitsWall: false,
     timingMs, timingLabel, label, pitchType: pitch.type,
     multiCount: 1, bullseye: false,
   });
@@ -211,7 +225,7 @@ export function resolveSwing(input: SwingInput): SwingResult {
     return {
       kind: "foul", quality: 0.08, distanceFt: 95,
       sprayDeg: side * (52 + Math.random() * 10), launchDeg: 18,
-      exitMph: 58, hitsJumbotron: false, hitsFoulPole: false,
+      exitMph: 58, hitsJumbotron: false, boardIndex: -1, hitsFoulPole: false,
       hitsWall: false, timingMs, timingLabel, pitchType: pitch.type,
       multiCount: 1, bullseye: false,
       label: "Foul — clipped it out of bounds",
@@ -223,9 +237,14 @@ export function resolveSwing(input: SwingInput): SwingResult {
   // with rookie gear, decent contact still threatens the wall, and only
   // edge-of-the-oval contact dies on the track. (The previous curve had a
   // cliff: 0.2 zone-units of aim error turned a 406 ft homer into 257 ft.)
-  const aimScore = clamp(1 - 0.78 * Math.pow(aimError / contactRadius, 1.5), 0, 1);
-  const timingScore = clamp(1 - 0.62 * (Math.abs(timingSec) / timingWindow), 0, 1);
-  const quality = clamp(aimScore * 0.62 + timingScore * 0.38, 0, 1);
+  const aimScore = clamp(1 - 0.75 * Math.pow(aimError / contactRadius, 1.5), 0, 1);
+  // Timing is a real skill lever, not a garnish: squaring it up inside
+  // ±25 ms is worth a visible chunk of carry even on starter gear,
+  // while 90 ms+ off bleeds distance fast. (Old curve: P12 perfect
+  // 439 ft but aim error 0.3 fell off a cliff to 403 ft, and the
+  // centre board needed ~P26 — far ends felt unreachable.)
+  const timingScore = clamp(1 - 0.78 * Math.pow(Math.abs(timingSec) / timingWindow, 1.25), 0, 1);
+  const quality = clamp(aimScore * 0.55 + timingScore * 0.45, 0, 1);
 
   // Spray: timing is the steering wheel, from the batter's/camera's
   // point of view — EARLY drives it RIGHT (+spray), perfect timing is
@@ -247,7 +266,7 @@ export function resolveSwing(input: SwingInput): SwingResult {
   // Exit velocity: bat speed from Power, pitch speed adds a little,
   // quality is the multiplier that matters. Gold ball = livelier.
   const pitchMph = pitchSpeedMph(pitch);
-  const batSpeedMph = 69.5 + (power - 10) * 0.55;
+  const batSpeedMph = 68.9 + (power - 10) * 0.58;
   const itemExit =
     pitch.type === "heavyball"
       // Iron: only near-perfect contact carries it — then it flies
@@ -271,8 +290,16 @@ export function resolveSwing(input: SwingInput): SwingResult {
   const multiCount = pitch.type === "multiball"
     ? (quality >= 0.88 ? 3 : quality >= 0.68 ? 2 : 1)
     : 1;
-  const maxExit = batSpeedMph * 1.29 + pitchMph * 0.16 + itemExit;
-  const exitMph = clamp(48 + Math.pow(quality, 1.05) * (maxExit - 48), 30, 120);
+  const maxExit = batSpeedMph * 1.30 + pitchMph * 0.16 + itemExit;
+  // Perfect-timing bonus exit velocity, scaled by how well the oval
+  // was centred — timing AND aim together reach the deep seats;
+  // either one alone gets you to the wall, not over the boards.
+  const timingBoost =
+    (Math.abs(timingSec) <= 0.025 ? 3.4
+      : Math.abs(timingSec) <= 0.05 ? 2.4
+      : Math.abs(timingSec) <= 0.09 ? 0.8
+      : Math.abs(timingSec) >= 0.14 ? -2.0 : 0) * aimScore;
+  const exitMph = clamp(48 + Math.pow(quality, 1.05) * (maxExit - 48) + timingBoost, 30, 124);
 
   const sim = simulate(exitMph, launchDeg, sprayDeg, stadium);
   const distanceFt = Math.round(clamp(sim.carryM * FT_PER_M, 8, 640));
@@ -285,7 +312,7 @@ export function resolveSwing(input: SwingInput): SwingResult {
     label = quality < 0.22 ? "Foul tip" : "Foul ball";
   } else if (sim.hitsJumbotron) {
     kind = distanceFt >= SCORING.monsterFt ? "monster" : "homer";
-    label = "OFF THE BOARD!";
+    label = sim.boardIndex === 0 ? "OFF THE BOARD!" : sim.boardIndex === 1 ? "OFF THE LEFT BOARD!" : "OFF THE RIGHT BOARD!";
   } else if (sim.hitsFoulPole) {
     kind = "homer";
     label = "OFF THE POLE!";
@@ -324,6 +351,7 @@ export function resolveSwing(input: SwingInput): SwingResult {
     // simulation precisely — board/pole edges are centimetre-sensitive.
     exitMph,
     hitsJumbotron: sim.hitsJumbotron,
+    boardIndex: sim.boardIndex,
     hitsFoulPole: sim.hitsFoulPole,
     hitsWall: sim.hitsWall,
     timingMs, timingLabel, label, pitchType: pitch.type,
@@ -353,6 +381,8 @@ export interface FlightState {
   /** Collision that happened during the last step (consumed by the shell
    *  for sound/banner/particles; cleared on the next step). */
   event: FlightEvent;
+  /** Board struck this step (0 centre, 1 left, 2 right), else -1. */
+  eventBoardIndex: number;
   bounces: number;
 }
 
@@ -365,7 +395,7 @@ function launchFrom(exitMph: number, launchDeg: number, sprayDeg: number): Fligh
     vx: Math.sin(spray) * Math.cos(launch) * speed,
     vy: Math.sin(launch) * speed,
     vz: Math.cos(spray) * Math.cos(launch) * speed,
-    landed: false, event: null, bounces: 0,
+    landed: false, event: null, eventBoardIndex: -1, bounces: 0,
   };
 }
 
@@ -377,7 +407,7 @@ export function launchFlight(r: SwingResult): FlightState {
 /** One integration step: gravity + quadratic drag + backspin lift. */
 function integrate(f: FlightState, dt: number): FlightState {
   const speed = Math.hypot(f.vx, f.vy, f.vz);
-  const dragK = 0.0054; // tuned so 100 mph @ 28° carries ~405 ft
+  const dragK = 0.00515; // tuned so 100 mph @ 28° carries ~415 ft
   const liftK = 0.002; // backspin Magnus lift, fades with speed
   const ax = -dragK * speed * f.vx;
   const ay = -9.81 - dragK * speed * f.vy + liftK * speed * Math.hypot(f.vx, f.vz);
@@ -391,6 +421,7 @@ function integrate(f: FlightState, dt: number): FlightState {
     vy: f.vy + ay * dt,
     vz: f.vz + az * dt,
     event: null,
+    eventBoardIndex: -1,
   };
 }
 
@@ -401,11 +432,12 @@ function integrate(f: FlightState, dt: number): FlightState {
  * tunnel through the board or a pole.
  */
 export function stepFlight(f: FlightState, dt: number, stadium: StadiumConfig = DEFAULT_STADIUM): FlightState {
-  if (f.landed) return { ...f, event: null };
-  let cur: FlightState = { ...f, event: null };
+  if (f.landed) return { ...f, event: null, eventBoardIndex: -1 };
+  let cur: FlightState = { ...f, event: null, eventBoardIndex: -1 };
   // First collision this step wins; sub-step integration would otherwise
   // clear the event before the shell can read it.
   let stepEvent: FlightEvent = null;
+  let stepBoardIndex = -1;
   const steps = Math.max(1, Math.ceil(dt / (1 / 240)));
   const h = dt / steps;
   for (let i = 0; i < steps; i++) {
@@ -441,21 +473,30 @@ export function stepFlight(f: FlightState, dt: number, stadium: StadiumConfig = 
       continue;
     }
 
-    // Jumbotron board: AABB, ball thuds off the screen face.
-    if (boardHit(cur, stadium) && prev.z <= stadium.board.z + stadium.board.depth / 2) {
-      const j = stadium.board;
+    // Bonus boards (centre + both alleys): ball thuds off the screen
+    // face and drops back toward the field along the board normal.
+    const hitBoard = cur.bounces < 6 ? boardHit(cur, stadium) : null;
+    if (hitBoard) {
+      const j = hitBoard;
+      const r = Math.max(1, Math.hypot(j.x, j.z));
+      const nx = -j.x / r; // normal back toward home plate
+      const nz = -j.z / r;
+      const dot = cur.vx * nx + cur.vz * nz;
       cur = {
         ...cur,
-        z: j.z - j.depth / 2 - 0.2,
-        vz: -Math.abs(cur.vz) * 0.38,
-        vx: cur.vx * 0.6,
+        x: j.x + nx * (j.depth / 2 + 0.35),
+        z: j.z + nz * (j.depth / 2 + 0.35),
+        vx: (cur.vx - 1.62 * dot * nx) * 0.55,
+        vz: (cur.vz - 1.62 * dot * nz) * 0.55,
         vy: Math.min(cur.vy, 0) * 0.5,
         event: "board",
+        eventBoardIndex: j.index,
         bounces: cur.bounces + 1,
       };
-      stepEvent = stepEvent ?? cur.event;
+      if (!stepEvent) { stepEvent = "board"; stepBoardIndex = j.index; }
       continue;
     }
+    void prev;
 
     // Outfield wall: radial boundary, only below the top rail.
     if (Math.abs(spray) <= 46 && cur.z > 10 && cur.y < stadium.wallHeightM) {
@@ -482,7 +523,7 @@ export function stepFlight(f: FlightState, dt: number, stadium: StadiumConfig = 
 
     // Stands: balls that clear the wall die in the seats.
     if (Math.abs(spray) <= 58 && radial > wallRadiusAt(spray, stadium) + 17 && cur.y < 30) {
-      return { ...cur, landed: true, event: stepEvent ?? "stands", vx: 0, vy: 0, vz: 0 };
+      return { ...cur, landed: true, event: stepEvent ?? "stands", eventBoardIndex: stepBoardIndex, vx: 0, vy: 0, vz: 0 };
     }
 
     // Ground: bounce with restitution + friction, then roll out.
@@ -492,7 +533,7 @@ export function stepFlight(f: FlightState, dt: number, stadium: StadiumConfig = 
         const roll = Math.max(0, 1 - 2.6 * h);
         cur = { ...cur, y: 0.12, vy: 0, vx: cur.vx * roll, vz: cur.vz * roll };
         if (Math.hypot(cur.vx, cur.vz) < 0.7) {
-          return { ...cur, landed: true, event: stepEvent ?? cur.event ?? "ground" };
+          return { ...cur, landed: true, event: stepEvent ?? cur.event ?? "ground", eventBoardIndex: stepBoardIndex };
         }
       } else {
         cur = {
@@ -507,9 +548,9 @@ export function stepFlight(f: FlightState, dt: number, stadium: StadiumConfig = 
       }
     }
     if (cur.event && !stepEvent) stepEvent = cur.event;
-    if (radial > 185) return { ...cur, landed: true, event: stepEvent };
+    if (radial > 185) return { ...cur, landed: true, event: stepEvent, eventBoardIndex: stepBoardIndex };
   }
-  return { ...cur, event: stepEvent };
+  return { ...cur, event: stepEvent, eventBoardIndex: stepBoardIndex };
 }
 
 /** Which third of the park a spray angle lands in: -1 left, 0 centre, 1 right. */

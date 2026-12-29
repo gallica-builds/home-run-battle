@@ -418,6 +418,9 @@ export const CATALOG: Item[] = [
   item("stadium-slugger", "stadium", "Slugger Park", 0, "#14532d", "#e8c832"),
   item("stadium-harbor", "stadium", "Harbor Day Park", 1500, "#0f5e6b", "#f8fafc"),
   item("stadium-neon", "stadium", "Neon Dome", 3000, "#1b2a52", "#22d3ee"),
+  item("stadium-mesa", "stadium", "Mesa Sunset Park", 2200, "#7c3f21", "#ffd23e"),
+  item("stadium-palm", "stadium", "Palm Cove", 1800, "#0b5563", "#ffd23e"),
+  item("stadium-aurora", "stadium", "Aurora Field", 4200, "#0d2f3f", "#2ee6a8"),
 ];
 
 export const DEFAULT_SLUGGER: Record<Category, string> = {

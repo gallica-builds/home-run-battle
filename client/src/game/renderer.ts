@@ -18,7 +18,7 @@ import * as THREE from "three";
 import { FIELD } from "./tuning";
 import { zoneToMetres } from "./physics";
 import {
-  DEFAULT_STADIUM, FOUL_POLE_HEIGHT_M, MARKER_ANGLES, foulPolePos, markerFeet, wallRadiusAt,
+  DEFAULT_STADIUM, FOUL_POLE_HEIGHT_M, MARKER_ANGLES, bonusBoards, foulPolePos, markerFeet, wallRadiusAt,
   type StadiumConfig,
 } from "./stadiums";
 import { BRANDS, brandById, drawBrandMark, type Brand } from "./brands";
@@ -81,6 +81,11 @@ export interface SceneState {
   shake: number;
   /** 0..1 impact flashes for board / pole hits. */
   boardFlash: number;
+  /** Which board is flashing: 0 centre, 1 left, 2 right, -1 none. */
+  boardFlashIndex: number;
+  /** Flight camera tracks this ball (edge-of-HR / big moments only);
+   *  ordinary hits stay on the batting camera and resolve fast. */
+  trackBall: boolean;
   poleFlash: number;
   /** 0..1 contact flash at the plate, scaled by contact quality. */
   contactFlash: number;
@@ -141,8 +146,9 @@ function vis(x: number, y: number, z: number): THREE.Vector3 {
   // boards/crowd fill the frame like the original instead of shrinking
   // into a distant diorama.
   const scale = r <= 7 ? 1 : (7 + (r - 7) * 0.74) / r;
-  const yScale = 1 - 0.06 * smoothstep(20, 100, r);
-  return new THREE.Vector3(x * scale, y * yScale, -z * scale);
+  // Height is NOT compressed: the old y-squash that grew with radius
+  // bent the presented arc (ball visibly kinked as it travelled).
+  return new THREE.Vector3(x * scale, y, -z * scale);
 }
 
 function std(color: string, roughness = 0.75, metalness = 0): THREE.MeshStandardMaterial {
@@ -1004,6 +1010,14 @@ class GlbCharacter {
     this.limbLen.set("armR", limb("UpperArm_R", "LowerArm_R", "Hand_R"));
     this.limbLen.set("legL", limb("UpperLeg_L", "LowerLeg_L", "Foot_L"));
     this.limbLen.set("legR", limb("UpperLeg_R", "LowerLeg_R", "Foot_R"));
+    // Shorten the model's long neck: chest->neck 0.247 + neck->head
+    // 0.099 put the skull ~8 cm too high above the shoulder line
+    // ("why is his neck so long?"). Pull both joints down; head
+    // accessories ride the Head bone so they follow.
+    const neckBone = this.bones.get("Neck");
+    const headBone = this.bones.get("Head");
+    if (neckBone) neckBone.position.y *= 0.76;
+    if (headBone) headBone.position.y *= 0.72;
     this.buildAccessories();
     this.ready = true;
     if (this.pendingLook) this.setLook(this.pendingLook.look, this.pendingLook.front);
@@ -2463,6 +2477,22 @@ function swingPose(s: number, aimX: number, aimY: number, state: SceneState): Jo
   body.batDir = bat.batDir;
   body.handL = bat.handL;
   body.handR = bat.handR;
+  // Torso clearance: hands/grip never pass through the chest during
+  // the arc (right arm clipped the body, worst in test swing).
+  if (body.grip && s > 0.04 && s < 0.4) {
+    const dx = body.grip.x - body.chest.x;
+    const dz = body.grip.z - body.chest.z;
+    const d = Math.hypot(dx, dz);
+    const minD = 0.37;
+    if (d < minD && d > 1e-4) {
+      const push = (minD - d) / d;
+      body.grip = body.grip.clone();
+      body.grip.x += dx * push;
+      body.grip.z += dz * push;
+      body.handL = body.handL.clone(); body.handL.x += dx * push; body.handL.z += dz * push;
+      body.handR = body.handR.clone(); body.handR.x += dx * push; body.handR.z += dz * push;
+    }
+  }
   // Balanced hold: tiny settle breathing on top of the spline.
   if (s >= 0.3 && s < 0.62) {
     const settle = Math.exp(-(s - 0.3) * 6) * Math.sin((s - 0.3) * 18);
@@ -2535,7 +2565,16 @@ function batterPoseRaw(state: SceneState): JointPose {
     return p;
   }
   if (state.camera === "customize") {
-    if (state.swingT >= 0) return swingPose(state.swingT, 0, 0.5, state);
+    if (state.swingT >= 0) {
+      // Test swing: turn from the present pose into a real stance,
+      // swing the full arc, then settle back — no sword-poke snap
+      // from front-facing straight into the contact pose.
+      const t = state.swingT;
+      const present = mixPose(B_PRESENT, B_PRESENT, 0);
+      if (t < 0.24) return mixPose(present, stanceWithAim(state, 1), easeInOutCubic(t / 0.24));
+      if (t < 1.12) return swingPose(((t - 0.24) / 0.88) * 0.88, 0, 0.55, state);
+      return mixPose(stanceWithAim(state, 0), present, easeInOutCubic(clamp((t - 1.12) / 0.28, 0, 1)));
+    }
     const p = mixPose(B_PRESENT, B_PRESENT, 0);
     const breathe = Math.sin(t * 1.9);
     p.pelvis.y += breathe * 0.008;
@@ -2770,6 +2809,16 @@ function pitcherPose(state: SceneState): JointPose {
       p.handR.y -= 0.08 * k;
     }
   }
+  // Keep the ball hand out of the glove mesh at set / glove-tap:
+  // enforce a minimum hand separation, pushing toward the plate.
+  if (t < 0.2) {
+    const d = p.handR.distanceTo(p.handL);
+    if (d < 0.18) {
+      p.handR = p.handR.clone();
+      p.handR.z += (0.18 - d) * 0.9;
+      p.handR.y += (0.18 - d) * 0.35;
+    }
+  }
   return state.pitcherHand === "L" ? mirrorPose(p) : p;
 }
 
@@ -2787,6 +2836,8 @@ interface Stadium {
   jumbotronTexture: THREE.CanvasTexture;
   poleMats: THREE.MeshStandardMaterial[];
   crowdMeshes: { mesh: THREE.InstancedMesh; total: number }[];
+  /** Side bonus-board screen materials (left, right) for flash. */
+  sideBoardMats: THREE.MeshBasicMaterial[];
 }
 
 function flatShape(points: [number, number][], y: number, mat: THREE.Material): THREE.Mesh {
@@ -2879,7 +2930,7 @@ const arcPt = (deg: number, r: number, y: number): THREE.Vector3 => {
  *  Every brand is made up (see brands.ts); panels rotate per park so
  *  each stadium has its own sponsor mix. */
 function wallTexture(cfg: StadiumConfig): THREE.CanvasTexture {
-  const offset = cfg.id === "stadium-harbor" ? 4 : cfg.id === "stadium-neon" ? 8 : 0;
+  const offset = [...cfg.id].reduce((a, ch) => a + ch.charCodeAt(0), 0) % 9;
   const ads = Array.from({ length: 8 }, (_, i) => BRANDS[(i + offset) % BRANDS.length] as Brand);
   return canvasTexture(4096, 256, (c) => {
     c.fillStyle = cfg.palette.wall;
@@ -2905,7 +2956,7 @@ function wallTexture(cfg: StadiumConfig): THREE.CanvasTexture {
 /** Grandstand fascia: alternating fictional-brand panels with the
  *  park's own name in the middle, wrapped around the curve. */
 function fasciaTexture(cfg: StadiumConfig): THREE.CanvasTexture {
-  const offset = cfg.id === "stadium-harbor" ? 2 : cfg.id === "stadium-neon" ? 6 : 0;
+  const offset = [...cfg.id].reduce((a, ch) => a + ch.charCodeAt(0), 0) % 7;
   return canvasTexture(4096, 256, (c) => {
     c.fillStyle = cfg.palette.fascia;
     c.fillRect(0, 0, 4096, 256);
@@ -3153,6 +3204,19 @@ function buildStadium(cfg: StadiumConfig): Stadium {
       (deg) => arcPt(deg, r, yBase + 3.6),
       (deg) => arcPt(deg, r + 8.5, yBase + 4.8),
       tierMat));
+    // Seat benches: one strip per crowd row, on the deck slope, so
+    // every spectator visibly sits IN the stands.
+    const benchMat = new THREE.MeshStandardMaterial({
+      color: pal.fascia, roughness: 0.9, side: THREE.DoubleSide,
+    });
+    for (let row = 0; row < 5; row++) {
+      const off = 1.1 + row * 1.55;
+      const deckY = yBase + 3.6 + (off / 8.5) * 1.2;
+      group.add(curvedBand(-58, 58,
+        (deg) => arcPt(deg, r + off - 0.45, deckY + 0.04),
+        (deg) => arcPt(deg, r + off + 0.45, deckY + 0.16),
+        benchMat));
+    }
   }
   const fasciaMat = new THREE.MeshStandardMaterial({
     map: fasciaTexture(cfg), roughness: 0.8, side: THREE.DoubleSide,
@@ -3193,20 +3257,25 @@ function buildStadium(cfg: StadiumConfig): Stadium {
   const color = new THREE.Color();
   seed = 1234;
   for (let i = 0; i < crowdCount; i++) {
+    // Seated in rows on the deck slope — never floating: row offset
+    // and deck height come from the same tier geometry as the benches.
     const deg = -57 + rnd() * 114;
     const rad = (deg * Math.PI) / 180;
     const tier = Math.floor(rnd() * 4);
-    const r = baseR + 1 + tier * 8.5 + rnd() * 6;
+    const row = Math.floor(rnd() * 5);
+    const off = 1.1 + row * 1.55 + (rnd() - 0.5) * 0.3;
+    const r = baseR + tier * 8.5 + off;
+    const deckY = 4.4 + tier * 5.2 + 3.6 + (off / 8.5) * 1.2;
     const pos = vis(Math.sin(rad) * r, 0, Math.cos(rad) * r);
-    const y = 7.6 + tier * 5.2 + rnd() * 2.8;
-    dummy.position.set(pos.x, y, pos.z);
-    dummy.rotation.y = -rad + (rnd() - 0.5) * 0.4;
-    const s = 1.0 + rnd() * 0.4;
-    dummy.scale.set(s, s, s);
+    const sc = 0.92 + rnd() * 0.22;
+    dummy.position.set(pos.x, deckY + 0.44 * sc, pos.z);
+    dummy.rotation.y = -rad + (rnd() - 0.5) * 0.25;
+    dummy.scale.set(sc, sc * 0.86, sc);
     dummy.updateMatrix();
     crowd.setMatrixAt(i, dummy.matrix);
     crowd.setColorAt(i, color.set(crowdColors[Math.floor(rnd() * crowdColors.length)] ?? "#d8dee9"));
-    dummy.position.y = y + 0.5 * s;
+    dummy.position.y = deckY + 0.94 * sc;
+    dummy.scale.set(sc, sc, sc);
     dummy.updateMatrix();
     heads.setMatrixAt(i, dummy.matrix);
     heads.setColorAt(i, color.set(skinTones[Math.floor(rnd() * skinTones.length)] ?? "#b97a4e"));
@@ -3295,6 +3364,51 @@ function buildStadium(cfg: StadiumConfig): Stadium {
     boardGroup.add(bulb);
   }
 
+  // Side bonus boards over both alleys — same construction as the
+  // centre board, brand screen + bonus value, hittable in physics.
+  const sideBoardMats: THREE.MeshBasicMaterial[] = [];
+  bonusBoards(cfg).slice(1).forEach((b, bi) => {
+    const brand = BRANDS[(bi === 0 ? 3 : 8) % BRANDS.length] as Brand;
+    const tex = canvasTexture(768, 384, (c) => {
+      c.fillStyle = "#0a1830";
+      c.fillRect(0, 0, 768, 384);
+      c.strokeStyle = "#f5b301";
+      c.lineWidth = 10;
+      c.strokeRect(14, 14, 740, 356);
+      drawBrandPanel(c, brand, 40, 36, 688, 150);
+      c.fillStyle = "#ffd23e";
+      c.textAlign = "center";
+      c.textBaseline = "middle";
+      c.font = "900 92px system-ui, sans-serif";
+      c.fillText("BONUS +350", 384, 268);
+      c.font = "900 44px system-ui, sans-serif";
+      c.fillStyle = "#ffffff";
+      c.fillText(b.label, 384, 338);
+    });
+    const mat = new THREE.MeshBasicMaterial({ map: tex });
+    sideBoardMats.push(mat);
+    const g = new THREE.Group();
+    const fr = new THREE.Mesh(new THREE.BoxGeometry(b.w + 2.4, b.h + 1.4, 2), std("#101c38", 0.55, 0.25));
+    fr.castShadow = true;
+    const scr = new THREE.Mesh(new THREE.PlaneGeometry(b.w + 0.8, b.h + 0.3), mat);
+    scr.position.z = 1.06;
+    g.add(fr, scr);
+    const colLen = Math.max(2, b.y - b.h / 2);
+    for (const side of [-1, 1]) {
+      const column = new THREE.Mesh(new THREE.BoxGeometry(1.2, colLen, 1.2), std("#334155", 0.7, 0.3));
+      column.position.set(side * (b.w / 2 - 2), -(b.h / 2 + colLen / 2) + 0.8, 0);
+      g.add(column);
+    }
+    for (let i = 0; i < 10; i++) {
+      const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.28, 8, 6), bulbMat);
+      bulb.position.set(-(b.w / 2 + 0.8) + ((b.w + 1.6) * i) / 9, b.h / 2 + 0.95, 0.6);
+      g.add(bulb);
+    }
+    g.position.copy(vis(b.x, b.y, b.z));
+    g.rotation.y = faceHome(b.x, b.z);
+    group.add(g);
+  });
+
   // Tree line beyond the wall at the corners (open-air parks)
   if (pal.trees) {
     const treeMat = std("#1d4d2a", 1);
@@ -3362,7 +3476,7 @@ function buildStadium(cfg: StadiumConfig): Stadium {
     const backWallTex = canvasTexture(4096, 256, (c) => {
       c.fillStyle = pal.wall;
       c.fillRect(0, 0, 4096, 256);
-      const offset = cfg.id === "stadium-harbor" ? 6 : cfg.id === "stadium-neon" ? 3 : 1;
+      const offset = [...cfg.id].reduce((a, ch) => a + ch.charCodeAt(0), 0) % 8;
       for (let i = 0; i < 6; i++) {
         const brand = BRANDS[(i + offset) % BRANDS.length] as Brand;
         drawBrandPanel(c, brand, i * (4096 / 6) + 14, 42, 4096 / 6 - 28, 172, 0.62);
@@ -3456,17 +3570,20 @@ function buildStadium(cfg: StadiumConfig): Stadium {
       const deg = 128 + rnd() * 104;
       const rad = (deg * Math.PI) / 180;
       const tier = Math.floor(rnd() * 3);
-      const r = 18 + tier * 7.5 + rnd() * 5.5;
+      const row = Math.floor(rnd() * 4);
+      const off = 1.0 + row * 1.55 + (rnd() - 0.5) * 0.3;
+      const r = 17 + tier * 7.5 + off;
+      const deckY = 2.4 + tier * 3.6 + 2.6 + (off / 7.5) * 1.0;
       const pos = vis(Math.sin(rad) * r, 0, Math.cos(rad) * r);
-      const y = 5.2 + tier * 3.6 + rnd() * 2;
-      dummy.position.set(pos.x, y, pos.z);
-      dummy.rotation.y = -rad + Math.PI + (rnd() - 0.5) * 0.4;
-      const sc = 1.0 + rnd() * 0.4;
-      dummy.scale.set(sc, sc, sc);
+      const sc = 0.92 + rnd() * 0.22;
+      dummy.position.set(pos.x, deckY + 0.44 * sc, pos.z);
+      dummy.rotation.y = -rad + Math.PI + (rnd() - 0.5) * 0.25;
+      dummy.scale.set(sc, sc * 0.86, sc);
       dummy.updateMatrix();
       backCrowd.setMatrixAt(i, dummy.matrix);
       backCrowd.setColorAt(i, color.set(crowdColors[Math.floor(rnd() * crowdColors.length)] ?? "#d8dee9"));
-      dummy.position.y = y + 0.5 * sc;
+      dummy.position.y = deckY + 0.94 * sc;
+      dummy.scale.set(sc, sc, sc);
       dummy.updateMatrix();
       backHeads.setMatrixAt(i, dummy.matrix);
       backHeads.setColorAt(i, color.set(skinTones[Math.floor(rnd() * skinTones.length)] ?? "#b97a4e"));
@@ -3536,7 +3653,121 @@ function buildStadium(cfg: StadiumConfig): Stadium {
     }
   }
 
-  return { group, jumbotronCanvas: jCanvas, jumbotronTexture: jTexture, poleMats, crowdMeshes: crowdSets };
+  // ---- Side bowl: stands down both foul lines connecting the
+  // outfield grandstand to the behind-plate tiers, so the stadium is
+  // one whole enclosure — no hollow/empty sides behind the batter.
+  // Radius/height ease from outfield scale to behind-plate scale.
+  {
+    const sideProfile = (deg: number) => {
+      const a = Math.min(deg, 360 - deg); // 52 outfield -> 128 behind plate
+      const t = clamp((a - 52) / 76, 0, 1);
+      return {
+        t,
+        r: 17 + (baseR - 17) * Math.pow(1 - t, 3.2),
+      };
+    };
+    for (const [a0, a1] of [[52, 128], [232, 308]] as [number, number][]) {
+      for (let tier = 0; tier < 4; tier++) {
+        const tierMat = new THREE.MeshStandardMaterial({
+          color: tier % 2 ? pal.stands : pal.standsAlt, roughness: 0.95, side: THREE.DoubleSide,
+        });
+        const yAt = (deg: number) => {
+          const { t } = sideProfile(deg);
+          return lerp(4.4 + tier * 5.2, 2.4 + Math.min(tier, 2) * 3.6 + (tier === 3 ? 3.2 : 0), t);
+        };
+        const rAt = (deg: number, off: number) => sideProfile(deg).r + tier * 8 + off;
+        group.add(curvedBand(a0, a1,
+          (deg) => arcPt(deg, rAt(deg, 0), yAt(deg) - 1.2),
+          (deg) => arcPt(deg, rAt(deg, 0), yAt(deg) + 3.4),
+          tierMat));
+        group.add(curvedBand(a0, a1,
+          (deg) => arcPt(deg, rAt(deg, 0), yAt(deg) + 3.4),
+          (deg) => arcPt(deg, rAt(deg, 8), yAt(deg) + 4.5),
+          tierMat));
+        const benchMat = new THREE.MeshStandardMaterial({
+          color: pal.fascia, roughness: 0.9, side: THREE.DoubleSide,
+        });
+        for (let row = 0; row < 4; row++) {
+          const off = 1.1 + row * 1.7;
+          group.add(curvedBand(a0, a1,
+            (deg) => arcPt(deg, rAt(deg, off - 0.45), yAt(deg) + 3.4 + (off / 8) * 1.1 + 0.04),
+            (deg) => arcPt(deg, rAt(deg, off + 0.45), yAt(deg) + 3.4 + (off / 8) * 1.1 + 0.16),
+            benchMat));
+        }
+      }
+      // Fascia + roof rim following the side curve.
+      group.add(curvedBand(a0, a1,
+        (deg) => arcPt(deg, sideProfile(deg).r - 0.18, lerp(5.1, 4.4, sideProfile(deg).t)),
+        (deg) => arcPt(deg, sideProfile(deg).r - 0.18, lerp(7.3, 6.1, sideProfile(deg).t)),
+        new THREE.MeshStandardMaterial({ map: fasciaTexture(cfg), roughness: 0.8, side: THREE.DoubleSide })));
+      group.add(curvedBand(a0, a1,
+        (deg) => arcPt(deg, sideProfile(deg).r + 30, lerp(27.6, 14.6, sideProfile(deg).t)),
+        (deg) => arcPt(deg, sideProfile(deg).r + 40, lerp(28.6, 15.6, sideProfile(deg).t)),
+        new THREE.MeshStandardMaterial({ color: pal.fascia, roughness: 0.9, side: THREE.DoubleSide })));
+    }
+    // Side crowd, seated in the same rows.
+    const sideCount = 1000;
+    const sideCrowd = new THREE.InstancedMesh(
+      new THREE.CapsuleGeometry(0.28, 0.48, 2, 6),
+      new THREE.MeshStandardMaterial({ roughness: 0.95 }),
+      sideCount,
+    );
+    const sideHeads = new THREE.InstancedMesh(
+      new THREE.SphereGeometry(0.17, 6, 5),
+      new THREE.MeshStandardMaterial({ roughness: 0.8 }),
+      sideCount,
+    );
+    seed = 4242;
+    for (let i = 0; i < sideCount; i++) {
+      const range = i % 2 === 0 ? [54, 126] : [234, 306];
+      const deg = (range[0] as number) + rnd() * ((range[1] as number) - (range[0] as number));
+      const rad = (deg * Math.PI) / 180;
+      const tier = Math.floor(rnd() * 4);
+      const row = Math.floor(rnd() * 4);
+      const off = 1.1 + row * 1.7 + (rnd() - 0.5) * 0.3;
+      const { t, r: baseSideR } = sideProfile(deg);
+      const r = baseSideR + tier * 8 + off;
+      const yBase = lerp(4.4 + tier * 5.2, 2.4 + Math.min(tier, 2) * 3.6 + (tier === 3 ? 3.2 : 0), t);
+      const deckY = yBase + 3.4 + (off / 8) * 1.1;
+      const pos = vis(Math.sin(rad) * r, 0, Math.cos(rad) * r);
+      const sc = 0.92 + rnd() * 0.22;
+      dummy.position.set(pos.x, deckY + 0.44 * sc, pos.z);
+      dummy.rotation.y = -rad + Math.PI + (rnd() - 0.5) * 0.25;
+      dummy.scale.set(sc, sc * 0.86, sc);
+      dummy.updateMatrix();
+      sideCrowd.setMatrixAt(i, dummy.matrix);
+      sideCrowd.setColorAt(i, color.set(crowdColors[Math.floor(rnd() * crowdColors.length)] ?? "#d8dee9"));
+      dummy.position.y = deckY + 0.94 * sc;
+      dummy.scale.set(sc, sc, sc);
+      dummy.updateMatrix();
+      sideHeads.setMatrixAt(i, dummy.matrix);
+      sideHeads.setColorAt(i, color.set(skinTones[Math.floor(rnd() * skinTones.length)] ?? "#b97a4e"));
+    }
+    group.add(sideCrowd, sideHeads);
+    crowdSets.push({ mesh: sideCrowd, total: sideCount }, { mesh: sideHeads, total: sideCount });
+    // Foul-territory padded walls from each dugout out to the pole.
+    for (const side of [-1, 1] as const) {
+      const pole = foulPolePos(cfg, side);
+      const from = vis(side * 21, 0, 1.5);
+      const to = vis(pole.x, 0, pole.z);
+      const len = Math.hypot(to.x - from.x, to.z - from.z);
+      const wall = new THREE.Mesh(
+        new THREE.BoxGeometry(0.35, 1.15, len),
+        new THREE.MeshStandardMaterial({ color: pal.wall, roughness: 0.85 }),
+      );
+      wall.position.set((from.x + to.x) / 2, 0.58, (from.z + to.z) / 2);
+      wall.rotation.y = Math.atan2(to.x - from.x, to.z - from.z);
+      const trim = new THREE.Mesh(
+        new THREE.BoxGeometry(0.45, 0.09, len),
+        new THREE.MeshStandardMaterial({ color: pal.wallTrim, roughness: 0.5 }),
+      );
+      trim.position.set(wall.position.x, 1.2, wall.position.z);
+      trim.rotation.y = wall.rotation.y;
+      group.add(wall, trim);
+    }
+  }
+
+  return { group, jumbotronCanvas: jCanvas, jumbotronTexture: jTexture, poleMats, crowdMeshes: crowdSets, sideBoardMats };
 }
 
 
@@ -3654,6 +3885,25 @@ export class Renderer {
   private camBlend: { fromPos: THREE.Vector3; fromLook: THREE.Vector3; t: number } | null = null;
   private lastCamera: CameraMode | null = null;
   private flightCut = false;
+  private prevPitcherPose: JointPose | null = null;
+  /** Adaptive resolution: EMA of frame interval; steps pixel ratio
+   *  down under sustained load, back up when there's headroom. */
+  private frameEmaMs = 16;
+  private pixelRatioCap = 1.35;
+  private perfFrames = 0;
+  perf() {
+    const info = this.renderer.info;
+    return {
+      drawCalls: info.render.calls,
+      triangles: info.render.triangles,
+      geometries: info.memory.geometries,
+      textures: info.memory.textures,
+      programs: info.programs?.length ?? 0,
+      pixelRatio: this.renderer.getPixelRatio(),
+      frameMsAvg: Math.round(this.frameEmaMs * 10) / 10,
+      fps: Math.round(1000 / Math.max(1, this.frameEmaMs)),
+    };
+  }
   private lookKey = "";
   private pitcherLookKey = "";
   private jumbotronKey = "";
@@ -3879,8 +4129,8 @@ export class Renderer {
       const curl = lead ? 1 : -1; // opposite curl per hand
       // Palm / back-of-hand pad on the wrist side of the tape.
       const palm = new THREE.Mesh(new THREE.SphereGeometry(1, 18, 14), this.gloveSolidMat);
-      palm.scale.set(0.044, 0.06, 0.024);
-      palm.position.set(0, cy, 0.03);
+      palm.scale.set(0.037, 0.05, 0.018);
+      palm.position.set(curl * 0.008, cy, 0.028);
       palm.castShadow = true;
       hand.add(palm);
       // Thenar (thumb mound) bulge.
@@ -3945,14 +4195,17 @@ export class Renderer {
       thumbTip.position.copy(thumbPts[thumbPts.length - 1] as THREE.Vector3);
       hand.add(thumbTip);
       // Cuff from palm back to the wrist (+Z), bridging to forearm.
+      // Slim cuff in the glove's own colour, aligned with the wrist
+      // direction (+Z, back toward the forearm). The old fat accent-
+      // coloured cylinder read as a bucket tilted 90° off the handle.
       const cuff = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.04, 0.045, 0.085, 16), this.gloveAccentMat);
-      cuff.rotation.x = Math.PI / 2 - 0.18;
-      cuff.position.set(0, cy - 0.008, 0.068);
+        new THREE.CylinderGeometry(0.03, 0.034, 0.07, 16), this.gloveSolidMat);
+      cuff.rotation.x = Math.PI / 2 - 0.12;
+      cuff.position.set(0, cy - 0.006, 0.06);
       hand.add(cuff);
       const strap = new THREE.Mesh(
-        new THREE.TorusGeometry(0.043, 0.007, 8, 20), this.gloveSolidMat);
-      strap.position.set(0, cy - 0.016, 0.1);
+        new THREE.TorusGeometry(0.033, 0.006, 8, 20), this.gloveAccentMat);
+      strap.position.set(0, cy - 0.013, 0.088);
       strap.rotation.x = 0.18;
       hand.add(strap);
       return hand;
@@ -3966,7 +4219,7 @@ export class Renderer {
     // so a glove can NEVER float detached from the arm, in any pose.
     for (let i = 0; i < 2; i++) {
       const bridge = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.037, 0.047, 1, 16), this.gloveAccentMat);
+        new THREE.CylinderGeometry(0.027, 0.033, 1, 14), this.gloveSolidMat);
       bridge.castShadow = true;
       bridge.visible = false;
       this.scene.add(bridge);
@@ -4059,12 +4312,15 @@ export class Renderer {
 
   resize() {
     const rect = this.renderer.domElement.getBoundingClientRect();
-    this.w = Math.max(320, rect.width);
-    this.h = Math.max(420, rect.height);
-    this.renderer.setPixelRatio(Math.min(1.15, window.devicePixelRatio || 1));
+    this.w = Math.max(300, rect.width);
+    this.h = Math.max(300, rect.height);
+    this.renderer.setPixelRatio(Math.min(this.pixelRatioCap, window.devicePixelRatio || 1));
     this.renderer.setSize(this.w, this.h, false);
     this.camera.aspect = this.w / this.h;
-    this.camera.fov = this.camera.aspect < 0.75 ? 60 : this.camera.aspect < 1.1 ? 52 : 45;
+    // Landscape/desktop: full-viewport framing, not a portrait cut-out.
+    this.camera.fov = this.camera.aspect < 0.75 ? 60
+      : this.camera.aspect < 1.1 ? 52
+      : this.camera.aspect < 1.8 ? 48 : 44;
     this.camera.updateProjectionMatrix();
   }
 
@@ -4082,15 +4338,36 @@ export class Renderer {
 
   draw(state: SceneState, dt: number) {
     if (this.w === 0) this.resize();
+    if (dt > 0 && dt < 0.25) {
+      this.frameEmaMs = this.frameEmaMs * 0.95 + dt * 1000 * 0.05;
+      if (++this.perfFrames >= 90) {
+        this.perfFrames = 0;
+        const dpr = window.devicePixelRatio || 1;
+        if (this.frameEmaMs > 24 && this.pixelRatioCap > 0.8) {
+          this.pixelRatioCap = Math.max(0.8, this.pixelRatioCap - 0.18);
+          this.renderer.setPixelRatio(Math.min(this.pixelRatioCap, dpr));
+          this.renderer.setSize(this.w, this.h, false);
+        } else if (this.frameEmaMs < 13.5 && this.pixelRatioCap < 1.35) {
+          this.pixelRatioCap = Math.min(1.35, this.pixelRatioCap + 0.12);
+          this.renderer.setPixelRatio(Math.min(this.pixelRatioCap, dpr));
+          this.renderer.setSize(this.w, this.h, false);
+        }
+      }
+    }
     if (state.stadium.id !== this.stadiumId) {
       this.stadiumId = state.stadium.id;
       this.scene.remove(this.stadium.group);
       this.stadium.group.traverse((o) => {
+        if (o instanceof THREE.InstancedMesh) o.dispose();
         if (o instanceof THREE.Mesh) {
           o.geometry.dispose();
           const mat = o.material as THREE.Material | THREE.Material[];
-          if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
-          else mat.dispose();
+          const mats = Array.isArray(mat) ? mat : [mat];
+          for (const m of mats) {
+            const map = (m as THREE.MeshStandardMaterial).map;
+            if (map) map.dispose();
+            m.dispose();
+          }
         }
       });
       this.stadium = buildStadium(state.stadium);
@@ -4104,7 +4381,7 @@ export class Renderer {
     }
 
     const front = state.camera === "customize";
-    const key = JSON.stringify(state.look) + (front ? "F" : "B");
+    const key = Object.values(state.look).join("|") + (front ? "F" : "B");
     if (key !== this.lookKey) {
       this.lookKey = key;
       this.batter.setLook(state.look, front);
@@ -4169,14 +4446,25 @@ export class Renderer {
     const bPose = batterPose(state);
     applyJointPose(this.batter, bPose);
     // Bullpen identity: uniform + build follow whoever is on the mound.
-    const pKey = JSON.stringify(state.pitcherLook);
+    const pKey = Object.values(state.pitcherLook).join("|");
     if (pKey !== this.pitcherLookKey) {
       this.pitcherLookKey = pKey;
       this.pitcher.setLook(state.pitcherLook, true);
       this.pitcher.group.scale.set(
         1.3 * state.pitcherLook.bodyW, 1.3 * state.pitcherLook.bodyH, 1.3 * state.pitcherLook.bodyW);
     }
-    applyJointPose(this.pitcher, pitcherPose(state));
+    // Temporal smoothing: piecewise keyframe joins had velocity
+    // discontinuities (janky delivery). Critically-damped follow —
+    // fast through release so the whip stays, soft at set/idle.
+    const targetPose = pitcherPose(state);
+    if (!this.prevPitcherPose) {
+      this.prevPitcherPose = targetPose;
+    } else {
+      const rate = state.pitcherT >= 0.47 && state.pitcherT < 0.95 ? 34 : 15;
+      const k = 1 - Math.exp(-Math.max(dt, 1 / 240) * rate);
+      this.prevPitcherPose = mixPose(this.prevPitcherPose, targetPose, k);
+    }
+    applyJointPose(this.pitcher, this.prevPitcherPose);
     // Anchor the bat to the grip: knob at the grip point, barrel along
     // batDir, hands stacked on the tape above it.
     if (bPose.grip && bPose.batDir) {
@@ -4220,7 +4508,7 @@ export class Renderer {
         const len = Math.max(0.03, axis.length());
         bridge.visible = true;
         bridge.position.copy(mid);
-        bridge.scale.set(1, len + 0.05, 1);
+        bridge.scale.set(1, len + 0.02, 1);
         bridge.quaternion.setFromUnitVectors(UP, axis.normalize());
       });
     } else {
@@ -4256,11 +4544,17 @@ export class Renderer {
       (ghost.material as THREE.MeshBasicMaterial).opacity = 0.34 - i * 0.075;
     });
 
-    if (state.jumbotronText !== this.jumbotronKey || state.boardFlash > 0.02 || this.prevBoardFlash > 0.02) {
-      this.jumbotronKey = state.jumbotronText;
-      this.drawJumbotron(state.jumbotronText, state.boardFlash);
+    // Redraw the 1024px board canvas ONLY when its content actually
+    // changes (score text or flash on/off toggle). Redrawing every
+    // frame while boardFlash decayed was the board-hit stutter.
+    const flashOn = state.boardFlash > 0.25 && Math.floor(state.boardFlash * 10) % 2 === 0;
+    const jKey = `${state.jumbotronText}|${flashOn ? 1 : 0}|${state.boardFlashIndex}`;
+    if (jKey !== this.jumbotronKey) {
+      this.jumbotronKey = jKey;
+      this.drawJumbotron(state.jumbotronText, flashOn ? 1 : 0);
     }
     this.prevBoardFlash = state.boardFlash;
+    this.updateSideBoards(state);
     for (const m of this.stadium.poleMats) m.emissiveIntensity = state.poleFlash * 1.6;
 
     // Pitch ball: leaves the pitcher's hand high, settles to the zone,
@@ -4451,34 +4745,62 @@ export class Renderer {
       if (!state.pitchBall) for (const d of this.decoyBalls) d.visible = false;
     }
     const trail = state.trail.slice(-64);
-    if (trail.length > 1) {
-      const pts = trail.map((pt) => vis(pt.x, pt.y, pt.z));
+    if (trail.length > 2) {
+      // Stable ribbon: points are smoothed (3-tap) and the ribbon's
+      // side vector is parallel-transported along the path instead of
+      // recomputed from dir x toCam each point — that cross product
+      // flipped sign when the ball flew near the camera axis, which
+      // was the flicker right at the ball, worst in replays. The
+      // ribbon also stops short of the ball and tapers at the head.
+      const raw = trail.map((pt) => vis(pt.x, pt.y, pt.z));
+      const pts = raw.map((v, i) => {
+        const a = raw[Math.max(0, i - 1)] ?? v;
+        const b = raw[Math.min(raw.length - 1, i + 1)] ?? v;
+        return v.clone().multiplyScalar(0.5).addScaledVector(a, 0.25).addScaledVector(b, 0.25);
+      });
       const camPos = this.camera.position;
+      let side = new THREE.Vector3(0, 1, 0);
+      const n = pts.length;
       pts.forEach((v, i) => {
-        const t01 = i / (pts.length - 1); // 0 tail -> 1 head
+        const t01 = i / (n - 1); // 0 tail -> 1 head
         const prev = pts[Math.max(0, i - 1)] ?? v;
-        const next = pts[Math.min(pts.length - 1, i + 1)] ?? v;
+        const next = pts[Math.min(n - 1, i + 1)] ?? v;
         const dir = next.clone().sub(prev);
-        const toCam = camPos.clone().sub(v);
-        const side = new THREE.Vector3().crossVectors(dir, toCam);
-        if (side.lengthSq() < 1e-8) side.set(0, 1, 0);
-        side.normalize();
-        // Taper: hair-thin at the tail, soft width at the ball, scaled
-        // with distance so it reads the same near and far.
-        const dist = clamp(v.distanceTo(camPos) / 55, 0.35, 2.4);
-        const w = (0.012 + 0.075 * Math.pow(t01, 1.6)) * dist;
-        const fade = Math.pow(t01, 1.8) * 0.9;
+        if (dir.lengthSq() > 1e-8) {
+          dir.normalize();
+          // Transport: remove the along-path component, keep direction.
+          side = side.clone().addScaledVector(dir, -side.dot(dir));
+          if (side.lengthSq() < 1e-6) {
+            side = new THREE.Vector3().crossVectors(dir, new THREE.Vector3(0, 1, 0));
+            if (side.lengthSq() < 1e-6) side.set(1, 0, 0);
+          }
+          side.normalize();
+          // Blend toward camera-facing only where it's well-defined,
+          // so the ribbon reads wide without ever flipping.
+          const toCam = camPos.clone().sub(v);
+          const facing = new THREE.Vector3().crossVectors(dir, toCam);
+          if (facing.lengthSq() > 0.04 * toCam.lengthSq()) {
+            facing.normalize();
+            if (facing.dot(side) < 0) facing.negate();
+            side.lerp(facing, 0.35).normalize();
+          }
+        }
+        const dist = clamp(v.distanceTo(camPos) / 55, 0.35, 2.2);
+        // Taper at BOTH ends: hair at tail, soft at head, pinching
+        // closed before the ball so no hard edge sits on it.
+        const headPinch = 1 - smoothstep(0.86, 1, t01) * 0.85;
+        const w = (0.01 + 0.07 * Math.pow(t01, 1.6)) * dist * headPinch;
+        const fade = Math.pow(t01, 1.7) * 0.85 * (1 - smoothstep(0.9, 1, t01) * 0.55);
         const a = v.clone().addScaledVector(side, w);
         const b = v.clone().addScaledVector(side, -w);
         this.trailPositions.set([a.x, a.y, a.z, b.x, b.y, b.z], i * 6);
-        // Elemental trail colour, darkening to invisible at the tail.
         const tc = ELEMENT_COLORS[state.element].trail;
         this.trailColors.set(
           [fade * tc[0], fade * tc[1], fade * tc[2], fade * tc[0], fade * tc[1], fade * tc[2]],
           i * 6,
         );
       });
-      this.trailRibbon.geometry.setDrawRange(0, (pts.length - 1) * 6);
+      this.trailRibbon.geometry.setDrawRange(0, (n - 1) * 6);
       (this.trailRibbon.geometry.getAttribute("position") as THREE.BufferAttribute).needsUpdate = true;
       (this.trailRibbon.geometry.getAttribute("color") as THREE.BufferAttribute).needsUpdate = true;
       this.trailRibbon.visible = true;
@@ -4583,6 +4905,16 @@ export class Renderer {
     this.batBarrelMat.needsUpdate = true;
   }
 
+  /** Flash the struck side board (material colour pulse — cheap,
+   *  no canvas redraw). Centre board flashes via drawJumbotron. */
+  private updateSideBoards(state: SceneState) {
+    this.stadium.sideBoardMats.forEach((mat, i) => {
+      const active = state.boardFlashIndex === i + 1 && state.boardFlash > 0.05;
+      const on = active && Math.floor(state.boardFlash * 10) % 2 === 0;
+      mat.color.set(on ? "#ffd23e" : "#ffffff");
+    });
+  }
+
   private drawJumbotron(text: string, flash: number) {
     const canvas = this.stadium.jumbotronCanvas;
     const c = canvas.getContext("2d");
@@ -4670,8 +5002,10 @@ export class Renderer {
         // Hero batter upper-left, fully clear of the menu panel below:
         // camera right + pitched down lifts him into the top half.
         const drift = Math.sin(t * 0.12) * 0.2;
-        targetPos = V(-bs * 0.95 + drift, 1.88, portrait ? 7.5 : 6.4);
-        targetLook = V(bs * 0.6, -0.62, -12);
+        // Landscape: hero left, menu panel right — camera shifts so
+        // the slugger clears the panel instead of hiding behind it.
+        targetPos = V(-bs * (portrait ? 0.95 : 0.9) + drift, 1.95, portrait ? 7.5 : 9.2);
+        targetLook = V(bs * (portrait ? 0.6 : 0.35), -0.62, -12);
         break;
       }
       case "customize": {
@@ -4687,7 +5021,7 @@ export class Renderer {
         const ang = state.customizeOrbit;
         const polar = clamp(state.customizePolar, -0.5, 0.9);
         const cx = bs * 0.92;
-        const dist = (portrait ? 7.2 : 6.0) / zoom;
+        const dist = (portrait ? 7.2 : 5.4) / zoom;
         const ox = (-bs * 0.24) * dist;
         const oz = Math.sqrt(Math.max(0.5, dist * dist - ox * ox));
         const panX = clamp(state.customizePanX, -1.2, 1.2);
@@ -4697,7 +5031,7 @@ export class Renderer {
         // preset) levels the camera at head height instead of
         // staring down at the crown.
         const zoomK = clamp((zoom - 1) / 1.6, 0, 1);
-        const lookY = -0.55 + zoomK * 1.7 + panY;
+        const lookY = (portrait ? -0.55 : 0.55) + zoomK * 1.15 + panY;
         const camY = 1.6 + zoomK * 0.35 + panY + Math.sin(polar) * dist * 0.72;
         const horiz = Math.cos(polar);
         targetPos = V(
@@ -4710,21 +5044,19 @@ export class Renderer {
         break;
       }
       case "flight": {
+        // Tracked balls only (edge-of-HR / big moments — App decides).
+        // ONE continuous dolly from behind the plate out to a side
+        // tracking angle, blended by ball distance: no mid-flight cut
+        // (the old z>30 broadcast cut + mismatched look/pos smoothing
+        // is what kinked the apparent arc).
         const b = state.flightBall ?? { x: 0, y: 4, z: 40 };
         const ballV = vis(b.x, Math.max(1.1, b.y), b.z);
-        if (!this.flightCut && b.z > 30) {
-          this.flightCut = true;
-          cut = true; // broadcast cut to a side tracking angle
-        }
-        if (this.flightCut) {
-          // Side tracking dolly: camera travels with the ball, fast pan.
-          const side = b.x < 0 ? -1 : 1;
-          targetPos = V(side * 27, 8.5, ballV.z + 14);
-          targetLook = ballV.clone();
-        } else {
-          targetPos = V(0.6 + b.x * 0.04, 2.35 + b.y * 0.05, 5.4);
-          targetLook = ballV.clone().add(V(b.x * 0.1, 1.0, 5));
-        }
+        const k = smoothstep(6, 62, b.z);
+        const side = b.x < 0 ? -1 : 1;
+        const homePos = V(0.6 + b.x * 0.03, 2.4 + b.y * 0.04, 5.4);
+        const sidePos = V(side * 26, 8.5 + b.y * 0.12, ballV.z + 15);
+        targetPos = homePos.lerp(sidePos, k);
+        targetLook = ballV.clone().add(V(0, 0.4 * (1 - k), 4 * (1 - k)));
         break;
       }
       case "replay": {
@@ -4837,7 +5169,7 @@ export class Renderer {
         targetPos = V(
           bs * 0.12 + state.aimX * 0.1,
           1.62 + (state.aimY - 0.5) * 0.1,
-          (portrait ? 5.7 : 5.4) - push,
+          (portrait ? 5.7 : 4.9) - push,
         );
         targetLook = V(bs * 0.52 + state.aimX * 0.2, 0.3, -15);
         cut = modeChanged && this.lastCamera !== "flight" && this.lastCamera !== "replay";
@@ -4875,11 +5207,14 @@ export class Renderer {
       if (this.camBlend.t >= 1) this.camBlend = null;
     } else {
       const k = cut || this.reducedMotion ? 1 : 1 - Math.pow(0.0001, Math.min(dt, 0.05));
+      // Look and position smooth at matched rates in flight/replay:
+      // a look that snaps while the position lags bends the ball's
+      // apparent path.
       const lookK = cut || this.reducedMotion ? 1
         : state.camera === "flight" || state.camera === "replay"
-          ? 1 - Math.pow(0.000000001, Math.min(dt, 0.05))
+          ? 1 - Math.pow(0.000001, Math.min(dt, 0.05))
           : 1 - Math.pow(0.000001, Math.min(dt, 0.05));
-      this.camPos.lerp(targetPos, state.camera === "flight" && !cut ? Math.min(1, k * 0.55) : k);
+      this.camPos.lerp(targetPos, k);
       this.camLook.lerp(targetLook, lookK);
     }
 

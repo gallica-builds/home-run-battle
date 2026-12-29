@@ -13,7 +13,7 @@ import { CATALOG, CATEGORIES, DEFAULT_SLUGGER, findItem, type Category } from ".
 import { FIELD, FEEL, PITCH_LABEL, SCORING, SWING, type ModeId } from "./game/tuning";
 import { nextPitch, pitchPosition, type Pitch } from "./game/pitches";
 import {
-  isHomer, launchFlight, resolveSwing, stepFlight,
+  isHomer, launchFlight, pitchSpeedMph, resolveSwing, stepFlight,
   type FlightState, type SwingResult,
 } from "./game/physics";
 import { MODE_INFO, applySwing, cpuAtBat, newModeState, type ModeState } from "./game/modes";
@@ -94,6 +94,10 @@ export function App() {
     recorded: false,
     cpuTimer: 0,
     time: 0,
+    pitcherT: -1,
+    boardFlash: 0,
+    poleFlash: 0,
+    tiltBase: null as { gamma: number; beta: number } | null,
   });
 
   const invalidate = useCallback(
@@ -170,6 +174,7 @@ export function App() {
     e.phase = "windup";
     e.phaseT = 0;
     e.windupT = 0;
+    e.pitcherT = 0;
     e.swingT = -1;
     e.flight = null;
     e.trail = [];
@@ -197,7 +202,7 @@ export function App() {
     e.lastResult = result;
     if (e.mode === "duel") e.state = cpuAtBat(e.state);
 
-    if (result && result.kind !== "whiff" && result.kind !== "foul") {
+    if (result && result.kind !== "whiff") {
       e.flight = launchFlight(result);
       e.trail = [];
       e.phase = "flight";
@@ -205,15 +210,15 @@ export function App() {
       const homer = isHomer(result.kind);
       setBanner({
         title: result.label,
-        sub: `${result.distanceFt} ft · ${result.exitMph} mph${e.state.lastPoints ? ` · +${e.state.lastPoints}` : ""}${e.state.lastNote ? `\n${e.state.lastNote}` : ""}`,
-        tone: homer ? "gold" : "white",
+        sub: `${result.distanceFt} ft · ${Math.round(result.exitMph)} mph exit · ${result.timingLabel}${e.state.lastPoints ? ` · +${e.state.lastPoints}` : ""}${e.state.lastNote ? `\n${e.state.lastNote}` : ""}`,
+        tone: homer ? "gold" : result.kind === "foul" ? "red" : "white",
       });
       if (homer) {
         sfx.crowdSwell(true);
-        burst(0, 16, 105, ["#ffc61a", "#e63946", "#60a5fa", "#f8fafc"], 70, 14);
+        burst(0, 20, 112, ["#ffc61a", "#e63946", "#60a5fa", "#f8fafc"], 70, 14);
         sfx.fireworksPop();
         if (e.state.streak >= 3) {
-          burst(-30, 24, 115, ["#ffc61a", "#ec4899", "#a3e635"], 60, 12);
+          burst(-32, 28, 118, ["#ffc61a", "#ec4899", "#a3e635"], 60, 12);
           setTimeout(() => sfx.fireworksPop(), 350);
         }
       } else {
@@ -260,7 +265,7 @@ export function App() {
       pitch: e.pitch,
     });
     if (result.kind !== "whiff") {
-      sfx.batCrack(result.quality);
+      sfx.batCrack(Math.max(0.12, result.quality));
       e.shake = result.quality > 0.72 ? FEEL.shakeOnBarrel : FEEL.shakeOnHit;
       if (result.quality > 0.72) {
         e.hitStopUntil = performance.now() + SWING.hitStopMs;
@@ -335,9 +340,15 @@ export function App() {
         }
         e.particles = e.particles.filter((p) => p.life > 0);
         if (e.swingT >= 0) {
-          e.swingT += rawDt / 0.42;
-          if (e.swingT > 1.6) e.swingT = -1;
+          e.swingT += rawDt;
+          if (e.swingT > 1.3) e.swingT = -1;
         }
+        if (e.pitcherT >= 0) {
+          e.pitcherT += rawDt;
+          if (e.pitcherT > 2.2) e.pitcherT = -1;
+        }
+        e.boardFlash = Math.max(0, e.boardFlash - rawDt * 0.9);
+        e.poleFlash = Math.max(0, e.poleFlash - rawDt * 1.4);
 
         if (screenRef.current === "game" && e.state && dt > 0) {
           e.phaseT += dt;
@@ -360,7 +371,7 @@ export function App() {
                 e.phase = "pitch";
                 e.phaseT = 0;
                 e.windupT = -1;
-                if (e.pitch) setPitchLabel(PITCH_LABEL[e.pitch.type]);
+                if (e.pitch) setPitchLabel(`${PITCH_LABEL[e.pitch.type]} · ${pitchSpeedMph(e.pitch)} mph`);
               }
               break;
             case "pitch":
@@ -375,8 +386,28 @@ export function App() {
                 e.flight = stepFlight(e.flight, dt);
                 e.trail.push({ x: e.flight.x, y: e.flight.y, z: e.flight.z });
                 if (e.trail.length > 90) e.trail.shift();
+                const ev = e.flight.event;
+                if (ev === "board") {
+                  e.boardFlash = 1;
+                  e.shake = Math.max(e.shake, 5);
+                  sfx.boardThud();
+                  sfx.vibrate([40, 30, 60]);
+                  burst(e.flight.x, e.flight.y, e.flight.z, ["#ffc61a", "#f8fafc", "#60a5fa"], 46, 9);
+                  setBanner({ title: "BOARD HIT!", sub: `Jumbotron bonus +${SCORING.jumbotronBonus}`, tone: "gold" });
+                } else if (ev === "pole") {
+                  e.poleFlash = 1;
+                  sfx.poleClang();
+                  sfx.vibrate([30, 20, 50]);
+                  burst(e.flight.x, e.flight.y, e.flight.z, ["#facc15", "#f8fafc"], 30, 7);
+                  setBanner({ title: "OFF THE POLE!", sub: `Fair ball — pole bonus +${SCORING.foulPoleBonus}`, tone: "gold" });
+                } else if (ev === "wall") {
+                  sfx.wallThud();
+                  burst(e.flight.x, e.flight.y, e.flight.z, ["#a7f3d0", "#f8fafc"], 16, 5);
+                } else if (ev === "stands") {
+                  sfx.crowdSwell(true);
+                }
               }
-              const done = !e.flight || e.flight.landed || e.phaseT > 3.6;
+              const done = !e.flight || e.flight.landed || e.phaseT > 5.2;
               if (done && e.phase === "flight") {
                 const r = e.lastResult;
                 const s = e.state;
@@ -433,12 +464,16 @@ export function App() {
           aimY: e.aimY,
           showReticle: inGame && (e.phase === "windup" || e.phase === "pitch"),
           pitchBall,
+          pitchType: e.pitch?.type ?? null,
+          pitchT: e.phase === "pitch" && e.pitch ? clamp(e.phaseT / e.pitch.flightTime, 0, 1) : 0,
           flightBall: e.flight && (e.phase === "flight" || e.phase === "replay")
             ? { x: e.flight.x, y: e.flight.y, z: e.flight.z }
             : null,
           trail: e.trail,
-          swingT: e.swingT >= 0 && e.swingT <= 1 ? e.swingT : -1,
-          windupT: e.windupT,
+          swingT: e.swingT,
+          pitcherT: e.pitcherT,
+          boardFlash: e.boardFlash,
+          poleFlash: e.poleFlash,
           jumbotronText: s && inGame
             ? `${MODE_INFO[s.mode].name.toUpperCase()}\n${s.mode === "duel" ? `${s.score} — ${s.cpuScore}` : s.score}`
             : "HOME RUN\nBATTLE",
@@ -455,11 +490,12 @@ export function App() {
     return () => {
       cancelAnimationFrame(raf);
       window.removeEventListener("resize", onResize);
+      renderer.dispose();
     };
   }, [afterPlay, finishGame, resolvePlay, startPitch, syncHud]);
 
   // ---- input ----------------------------------------------------------
-  const pointer = useRef<{ downAt: number; x: number; y: number; moved: boolean } | null>(null);
+  const pointer = useRef<{ downAt: number; x: number; y: number; sx: number; sy: number; moved: boolean } | null>(null);
 
   const aimFromPointer = useCallback((clientX: number, clientY: number) => {
     const canvas = canvasRef.current;
@@ -491,8 +527,13 @@ export function App() {
     if (!tiltOn) return;
     const onTilt = (ev: DeviceOrientationEvent) => {
       if (ev.gamma === null || ev.beta === null) return;
-      engine.current.aimX = clamp(ev.gamma / 28, -1.2, 1.2);
-      engine.current.aimY = clamp(0.5 + (42 - ev.beta) / 45, -0.15, 1.15);
+      const e = engine.current;
+      if (!e.tiltBase) e.tiltBase = { gamma: ev.gamma, beta: ev.beta };
+      // Smooth toward the tilt target so the oval glides, not jitters.
+      const tx = clamp((ev.gamma - e.tiltBase.gamma) / 24, -1.2, 1.2);
+      const ty = clamp(0.5 + (e.tiltBase.beta - ev.beta) / 34, -0.15, 1.15);
+      e.aimX += (tx - e.aimX) * 0.35;
+      e.aimY += (ty - e.aimY) * 0.35;
     };
     window.addEventListener("deviceorientation", onTilt);
     return () => window.removeEventListener("deviceorientation", onTilt);
@@ -510,6 +551,7 @@ export function App() {
         return;
       }
     }
+    engine.current.tiltBase = null; // recalibrate from how you're holding it now
     setTiltOn((v) => !v);
   }, []);
 
@@ -519,6 +561,27 @@ export function App() {
       return !m;
     });
   }, []);
+
+  useEffect(() => {
+    const w = window as unknown as { __hrb?: unknown };
+    w.__hrb = {
+      start: (mode: ModeId) => startMode(mode),
+      swing: () => swing(),
+      aimAtPitch: () => {
+        const e = engine.current;
+        if (e.pitch) { e.aimX = e.pitch.targetX; e.aimY = e.pitch.targetY - 0.12; }
+      },
+      state: () => ({
+        screen: screenRef.current,
+        phase: engine.current.phase,
+        phaseT: engine.current.phaseT,
+        pitch: engine.current.pitch,
+        result: engine.current.lastResult,
+        flight: engine.current.flight,
+        mode: engine.current.state,
+      }),
+    };
+  }, [startMode, swing]);
 
   const categoryItems = useMemo(() => CATALOG.filter((i) => i.category === category), [category]);
   const stats = profile?.stats;
@@ -531,36 +594,49 @@ export function App() {
           aria-label="Home Run Battle stadium. Drag or move to aim the oval, tap or press Space to swing."
           className="absolute inset-0 h-full w-full touch-none"
           onPointerMove={(ev) => {
-            if (screen === "game") aimFromPointer(ev.clientX, ev.clientY);
-            if (pointer.current && Math.hypot(ev.clientX - pointer.current.x, ev.clientY - pointer.current.y) > 14) {
+            if (screen === "game" && ev.pointerType === "mouse") {
+              aimFromPointer(ev.clientX, ev.clientY);
+            } else if (screen === "game" && pointer.current) {
+              const rect = ev.currentTarget.getBoundingClientRect();
+              engine.current.aimX = clamp(
+                engine.current.aimX + ((ev.clientX - pointer.current.x) / rect.width) * 3.2, -1.2, 1.2);
+              engine.current.aimY = clamp(
+                engine.current.aimY - ((ev.clientY - pointer.current.y) / rect.height) * 2.2, -0.15, 1.15);
+              pointer.current.x = ev.clientX;
+              pointer.current.y = ev.clientY;
+            }
+            if (pointer.current && ev.pointerType === "mouse" &&
+                Math.hypot(ev.clientX - pointer.current.x, ev.clientY - pointer.current.y) > 14) {
               pointer.current.moved = true;
             }
           }}
           onPointerDown={(ev) => {
             sfx.ensureAudio();
-            pointer.current = { downAt: performance.now(), x: ev.clientX, y: ev.clientY, moved: false };
+            pointer.current = { downAt: performance.now(), x: ev.clientX, y: ev.clientY, sx: ev.clientX, sy: ev.clientY, moved: false };
             if (screen === "game" && ev.pointerType === "mouse") aimFromPointer(ev.clientX, ev.clientY);
           }}
           onPointerUp={(ev) => {
             const p = pointer.current;
             pointer.current = null;
             if (screen !== "game" || !p) return;
-            const quickTap = performance.now() - p.downAt < 300 && !p.moved;
+            const quickTap = performance.now() - p.downAt < 300 &&
+              Math.hypot(ev.clientX - p.sx, ev.clientY - p.sy) < 16;
             if (ev.pointerType === "mouse" || quickTap) swing();
           }}
         />
 
         {/* Top bar: identity chips, never over the plate */}
         <header className="pointer-events-none relative z-10 flex items-start justify-between gap-2 px-3 pt-safe">
-          <div className="pointer-events-auto flex max-w-[74%] flex-wrap items-center gap-2 pt-2">
-            <span className="rounded-full bg-black/55 px-3 py-1 text-sm font-black text-[#ffc61a] backdrop-blur">
+          <div className="pointer-events-auto flex min-w-0 flex-1 flex-wrap items-center gap-1.5 pt-2">
+            <span className="rounded-full bg-black/55 px-2.5 py-1 text-xs font-black text-[#ffc61a] backdrop-blur sm:text-sm">
               ● {profile ? profile.goldBalls.toLocaleString() : "…"} Gold Balls
             </span>
-            <span className="rounded-full bg-black/55 px-3 py-1 text-sm font-bold backdrop-blur">
-              {profile ? `${profile.rank} · ${profile.rankPoints} pts` : "Loading slugger…"}
+            <span className="rounded-full bg-black/55 px-2.5 py-1 text-xs font-bold backdrop-blur sm:text-sm">
+              {profile ? profile.rank : "Loading…"}
+              {profile && <span className="hidden sm:inline"> · {profile.rankPoints} pts</span>}
             </span>
             {profile && (
-              <span className="rounded-full bg-black/55 px-3 py-1 text-sm font-bold backdrop-blur">
+              <span className="rounded-full bg-black/55 px-2.5 py-1 text-xs font-bold backdrop-blur sm:text-sm">
                 PWR {profile.power} · CON {profile.contact}
               </span>
             )}
@@ -789,7 +865,7 @@ export function App() {
                     </button>
                   ))}
                 </div>
-                <div className="mt-2 grid max-h-[34vh] grid-cols-2 gap-2 overflow-y-auto pr-1 sm:grid-cols-3">
+                <div className="mt-2 grid max-h-[26vh] grid-cols-2 gap-2 overflow-y-auto pr-1 sm:grid-cols-3">
                   {categoryItems.map((item) => {
                     const owned = item.price === 0 || (profile?.unlocks.includes(item.id) ?? false);
                     const equipped = profile?.slugger[item.category] === item.id;

@@ -128,3 +128,24 @@ export function vibrate(pattern: number | number[]) {
     // unsupported — silent
   }
 }
+
+/** Ball thudding into the Jumbotron screen + electronic buzz. */
+export function boardThud() {
+  burst(190, 1.2, 0.55, 0.28, "lowpass");
+  tone(98, 0.4, 0.35, "sine", 55);
+  tone(1240, 0.07, 0.18, "square", 880);
+}
+
+/** Metallic clang off a foul pole. */
+export function poleClang() {
+  tone(2093, 0.22, 0.7, "triangle");
+  tone(2960, 0.14, 0.5, "sine");
+  tone(1568, 0.16, 0.85, "triangle");
+  burst(3600, 2, 0.1, 0.12);
+}
+
+/** Padded-wall thump. */
+export function wallThud() {
+  burst(240, 1, 0.4, 0.22, "lowpass");
+  tone(120, 0.28, 0.25, "sine", 70);
+}

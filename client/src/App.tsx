@@ -784,6 +784,17 @@ export function App() {
           </div>
         )}
 
+        {screen === "menu" && (
+          <div className="pointer-events-none absolute inset-x-0 top-16 z-10 px-4">
+            <h1 className="text-center text-4xl font-black italic tracking-tight drop-shadow-[0_4px_0_rgba(0,0,0,0.6)] sm:text-5xl">
+              HOME RUN <span className="text-[#ffc61a]">BATTLE</span>
+            </h1>
+            <p className="mx-auto mt-1 max-w-md text-center text-sm font-bold text-white drop-shadow-[0_2px_0_rgba(0,0,0,0.7)]">
+              Oval on the ball, tap as it crosses the plate — centred and on time is a home run.
+            </p>
+          </div>
+        )}
+
         <div className="relative z-10 mt-auto">
           {notice && (
             <p role="status" className="mx-3 mb-2 rounded-xl bg-[#7f1d1d]/90 px-4 py-2 text-center text-sm font-semibold">
@@ -794,20 +805,14 @@ export function App() {
           {screen === "menu" && (
             <section aria-label="Main menu" className="px-3 pb-safe">
               <div className="mx-auto max-w-xl pb-3">
-                <div className="rounded-3xl bg-black/40 px-3 py-2 backdrop-blur-sm"><h1 className="text-center text-3xl font-black italic tracking-tight drop-shadow-[0_3px_0_rgba(0,0,0,0.55)] sm:text-4xl">
-                  HOME RUN <span className="text-[#ffc61a]">BATTLE</span>
-                </h1>
-                <p className="mt-1 text-center text-sm font-semibold text-white/85">
-                  Put the glowing oval on the ball and tap as it crosses the plate — centred and on time is a home run.
-                </p></div>
-                <div className="mt-3 grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-2 gap-2">
                   {(Object.keys(MODE_INFO) as ModeId[]).map((mode) => (
                     <button
                       key={mode}
                       type="button"
                       aria-label={`Play ${MODE_INFO[mode].name}`}
                       onClick={() => startMode(mode)}
-                      className={`rounded-2xl px-3.5 py-2.5 text-left shadow-lg active:scale-[0.98] ${
+                      className={`rounded-2xl px-3.5 py-2 text-left shadow-lg active:scale-[0.98] ${
                         mode === "arcade"
                           ? "bg-[#ffc61a] text-[#451a03]"
                           : mode === "duel"
@@ -848,7 +853,7 @@ export function App() {
                     📱 Tilt {tiltOn ? "on" : "aim"}
                   </button>
                 </div>
-                <p className="mt-2 text-center text-xs font-semibold text-white/70">
+                <p className="mt-2 hidden text-center text-xs font-semibold text-white/70 min-[480px]:block">
                   Drag / tilt / move to aim · tap, click or Space to swing · early pulls left, late pushes right · call your shot for +{SCORING.calledShotBonus}
                 </p>
               </div>

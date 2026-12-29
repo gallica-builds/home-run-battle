@@ -2,12 +2,13 @@
   "dependencies": {
     "@hatch/space-sdk": "file:/opt/hatch/skills/spaces/ts-runtime/dist/space-sdk.tgz",
     "@tanstack/react-query": "5.100.10",
+    "@types/three": "file:/home/hatch/workspace/space-deps/home-run-battle/ca416d802a8d9d8d083ef0eba3b87ef5978b63eaa38145affaa12f52df3882b85e9ceeb41ea77885270713b55307d9ce43fdd033c9646cd13ee2f2a31295312a.tgz",
     "drizzle-orm": "0.45.2",
     "react": "19.2.5",
     "react-dom": "19.2.5",
     "recharts": "2.15.3",
-    "zod": "4.4.3",
-    "three": "0.180.0"
+    "three": "file:/home/hatch/workspace/space-deps/home-run-battle/a3eab2700319ae1f93b04d351aa594c5420a47500bd12f29abbcc3918390c3c1aa7d7f1bf15a022985281db8625f98feee1afc5ecb870d553afa09102502a0f7.tgz",
+    "zod": "4.4.3"
   },
   "devDependencies": {
     "@types/bun": "1.4.2",
@@ -15,10 +16,9 @@
     "@types/react-dom": "19.2.3",
     "tailwindcss": "4.1.13",
     "tailwindcss-safe-area": "1.3.0",
-    "typescript": "5.6.3",
-    "@types/three": "0.180.0"
+    "typescript": "5.6.3"
   },
-  "name": "home-run-battle",
+  "name": "hatch-ts-space-home-run-battle",
   "overrides": {
     "@dimforge/rapier3d-compat": "file:/home/hatch/workspace/space-deps/home-run-battle/b9e90819eb72c08828a5f0fdee80cbe4f7de7b3905a4d87097395a11834e03437a82176c3af87f1d88d231e9394363b53d8bd148315ca85549978af8641c0ea3.tgz",
     "@tweenjs/tween.js": "file:/home/hatch/workspace/space-deps/home-run-battle/bc99afbf017162e1a71766b146d3d8a1c6a0e8295b6f9612ee42cbf923bf4de545cc7a83216acd298b5cb0f3226e30f1f4ef9bbbea6c032f4d29f5a495ab2c50.tgz",

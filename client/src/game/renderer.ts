@@ -67,6 +67,10 @@ const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 const easeOut = (t: number) => 1 - Math.pow(1 - t, 3);
 const easeIn = (t: number) => t * t * t;
 const easeInOut = (t: number) => (t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2);
+const easeInQuart = (t: number) => t * t * t * t;
+const easeOutQuint = (t: number) => 1 - Math.pow(1 - t, 5);
+const easeOutBack = (t: number, s = 1.4) => 1 + (s + 1) * Math.pow(t - 1, 3) + s * Math.pow(t - 1, 2);
+const easeInOutCubic = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
 const smoothstep = (a: number, b: number, x: number) => {
   const t = clamp((x - a) / (b - a), 0, 1);
   return t * t * (3 - 2 * t);
@@ -175,7 +179,7 @@ function jerseyTexture(base: string, accent: string): THREE.CanvasTexture {
   return canvasTexture(256, 256, (c) => {
     c.fillStyle = base;
     c.fillRect(0, 0, 256, 256);
-    c.globalAlpha = 0.16;
+    c.globalAlpha = 0.30;
     c.fillStyle = accent;
     for (let x = 8; x < 256; x += 24) c.fillRect(x, 0, 3, 256);
     c.globalAlpha = 0.9;
@@ -185,6 +189,24 @@ function jerseyTexture(base: string, accent: string): THREE.CanvasTexture {
     const g = c.createLinearGradient(0, 0, 0, 256);
     g.addColorStop(0, "rgba(255,255,255,0.10)");
     g.addColorStop(1, "rgba(0,0,0,0.12)");
+    c.fillStyle = g;
+    c.fillRect(0, 0, 256, 256);
+  });
+}
+
+function pantsTexture(base: string, accent: string): THREE.CanvasTexture {
+  return canvasTexture(256, 256, (c) => {
+    c.fillStyle = base;
+    c.fillRect(0, 0, 256, 256);
+    c.globalAlpha = 0.22;
+    c.fillStyle = accent;
+    for (let x = 8; x < 256; x += 24) c.fillRect(x, 0, 3, 256);
+    c.globalAlpha = 0.9;
+    c.fillRect(0, 226, 256, 12); // stirrup band at the ankle
+    c.globalAlpha = 1;
+    const g = c.createLinearGradient(0, 0, 0, 256);
+    g.addColorStop(0, "rgba(255,255,255,0.08)");
+    g.addColorStop(1, "rgba(0,0,0,0.14)");
     c.fillStyle = g;
     c.fillRect(0, 0, 256, 256);
   });
@@ -227,7 +249,12 @@ function adTexture(copy: [string, string, string]): THREE.CanvasTexture {
     c.lineWidth = 4;
     c.strokeRect(8, 8, 496, 112);
     c.fillStyle = copy[2];
-    c.font = "900 54px system-ui, sans-serif";
+    let size = 58;
+    c.font = `900 ${size}px system-ui, sans-serif`;
+    while (c.measureText(copy[0]).width > 452 && size > 20) {
+      size -= 4;
+      c.font = `900 ${size}px system-ui, sans-serif`;
+    }
     c.textAlign = "center";
     c.textBaseline = "middle";
     c.fillText(copy[0], 256, 68, 470);
@@ -327,7 +354,7 @@ function buildRig(): Rig {
     pantsAccent: std("#1d4ed8", 0.8),
     cleats: std("#334155", 0.45),
     hair: std("#1c1c22", 0.9),
-    helmet: std("#1d4ed8", 0.28, 0.1),
+    helmet: std("#1d4ed8", 0.16, 0.22),
     helmetAccent: std("#f8fafc", 0.4),
     bat: std("#c98a4b", 0.5),
     batAccent: std("#8a5a2b", 0.55),
@@ -360,6 +387,22 @@ function buildRig(): Rig {
   number.position.set(0, 0.34, -0.152);
   number.rotation.y = Math.PI;
   torso.add(number);
+  for (const side of [-1, 1]) {
+    const pad = new THREE.Mesh(new THREE.SphereGeometry(0.105, 16, 12), mats.jersey);
+    pad.scale.set(1.15, 0.9, 1.05);
+    pad.position.set(side * 0.225, 0.52, 0);
+    pad.castShadow = true;
+    torso.add(pad);
+    const sleeveBand = new THREE.Mesh(new THREE.TorusGeometry(0.082, 0.02, 8, 18), mats.jerseyAccent);
+    sleeveBand.position.set(side * 0.27, 0.44, 0);
+    sleeveBand.rotation.z = side * 0.5;
+    torso.add(sleeveBand);
+  }
+  const waist = new THREE.Mesh(new THREE.CylinderGeometry(0.165, 0.19, 0.22, 20), mats.jersey);
+  waist.scale.z = 0.8;
+  waist.position.y = 0.08;
+  waist.castShadow = true;
+  torso.add(waist);
   const belt = new THREE.Mesh(new THREE.CylinderGeometry(0.185, 0.195, 0.06, 20), mats.jerseyAccent);
   belt.scale.z = 0.8;
   belt.position.y = 0.02;
@@ -390,7 +433,11 @@ function buildRig(): Rig {
     const ear = new THREE.Mesh(new THREE.SphereGeometry(0.028, 10, 8), mats.skin);
     ear.position.set(side * 0.114, 0.01, 0);
     head.add(ear);
-    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.0145, 10, 8), mats.dark);
+    const eyeWhite = new THREE.Mesh(new THREE.SphereGeometry(0.021, 10, 8), std("#ffffff", 0.35));
+    eyeWhite.scale.set(1, 1.15, 0.55);
+    eyeWhite.position.set(side * 0.046, 0.035, 0.106);
+    head.add(eyeWhite);
+    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.0135, 10, 8), mats.dark);
     eye.position.set(side * 0.046, 0.035, 0.11);
     eye.name = side < 0 ? "eyeL" : "eyeR";
     head.add(eye);
@@ -478,6 +525,10 @@ function buildRig(): Rig {
   const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.102, 0.102, 0.014, 16, 1, false, -0.9, 1.8), mats.helmet);
   brim.position.set(0, 0.065, 0.102);
   helmet.add(brim);
+  const helmetLogo = new THREE.Mesh(new THREE.CircleGeometry(0.038, 18), mats.helmetAccent);
+  helmetLogo.position.set(0, 0.115, 0.138);
+  helmetLogo.rotation.x = -0.35;
+  helmet.add(helmetLogo);
   head.add(helmet);
 
   const cap = new THREE.Group();
@@ -524,7 +575,7 @@ function buildRig(): Rig {
   const seg: Record<string, THREE.Mesh> = {
     upperArmL: segmentMesh(0.062, 0.052, mats.jersey),
     upperArmR: segmentMesh(0.062, 0.052, mats.jersey),
-    foreArmL: segmentMesh(0.05, 0.042, mats.skin),
+    foreArmL: segmentMesh(0.052, 0.044, mats.jerseyAccent),
     foreArmR: segmentMesh(0.05, 0.042, mats.skin),
     thighL: segmentMesh(0.088, 0.07, mats.pants),
     thighR: segmentMesh(0.088, 0.07, mats.pants),
@@ -532,6 +583,11 @@ function buildRig(): Rig {
     shinR: segmentMesh(0.066, 0.052, mats.pants),
     sockL: segmentMesh(0.054, 0.05, mats.pantsAccent),
     sockR: segmentMesh(0.054, 0.05, mats.pantsAccent),
+    cuffL: segmentMesh(0.07, 0.068, mats.jerseyAccent),
+    cuffR: segmentMesh(0.07, 0.068, mats.jerseyAccent),
+    wristL: segmentMesh(0.052, 0.05, mats.jerseyAccent),
+    wristR: segmentMesh(0.052, 0.05, mats.jerseyAccent),
+    guardL: segmentMesh(0.078, 0.07, mats.jerseyAccent),
     neck: segmentMesh(0.055, 0.05, mats.skin),
   };
   for (const m of Object.values(seg)) group.add(m);
@@ -571,6 +627,9 @@ function buildRig(): Rig {
     toe.scale.set(0.95, 0.62, 1.1);
     toe.position.set(0, 0.04, 0.19);
     g.add(toe);
+    const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.104, 0.02, 0.2), mats.pantsAccent);
+    stripe.position.set(0, 0.062, 0.04);
+    g.add(stripe);
     const sole = new THREE.Mesh(new THREE.BoxGeometry(0.105, 0.028, 0.29), mats.dark);
     sole.position.set(0, 0.014, 0.05);
     g.add(sole);
@@ -626,6 +685,10 @@ function applyLook(rig: Rig, look: Look, opts: { pitcher: boolean; front: boolea
   m.jersey.map?.dispose();
   m.jersey.map = jerseyTexture(look.jersey, look.jerseyAccent);
   m.jersey.needsUpdate = true;
+  m.pants.color.set("#ffffff");
+  m.pants.map?.dispose();
+  m.pants.map = pantsTexture(look.pants, look.pantsAccent === look.pants ? look.jerseyAccent : look.pantsAccent);
+  m.pants.needsUpdate = true;
   m.bat.color.set("#ffffff");
   m.bat.map?.dispose();
   m.bat.map = batTexture(look.bat, look.batAccent);
@@ -702,36 +765,77 @@ function mixPose(a: JointPose, b: JointPose, t: number): JointPose {
   };
 }
 
+/** Body and bat on separate clocks: hips fire first, hands/bat lag then
+ *  whip through — the kinetic chain that makes a swing read as a swing
+ *  instead of a rotating mannequin. */
+function mixPoseLag(a: JointPose, b: JointPose, tBody: number, tBat: number): JointPose {
+  const p = mixPose(a, b, tBody);
+  const mv = (x: THREE.Vector3, y: THREE.Vector3) => x.clone().lerp(y, tBat);
+  if (a.grip && b.grip) p.grip = mv(a.grip, b.grip);
+  if (a.batDir && b.batDir) p.batDir = mv(a.batDir, b.batDir).normalize();
+  p.handL = mv(a.handL, b.handL);
+  p.handR = mv(a.handR, b.handR);
+  p.headLook = mv(a.headLook, b.headLook);
+  return p;
+}
+
+// Athletic stance: knees bent, weight centred, hands back at shoulder
+// height, barrel angled back over the rear shoulder.
 const B_STANCE = pose({
-  pelvis: V(-0.98, 0.96, 0.10), chest: V(-0.94, 1.42, 0.06), facing: 0.44,
-  footL: V(-1.06, 0, -0.54), footR: V(-0.86, 0, 0.68),
-  footYawL: Math.PI - 0.25, footYawR: Math.PI + 0.5,
-  grip: V(-0.88, 1.60, 0.36), batDir: V(-0.30, 0.88, 0.36),
+  pelvis: V(-0.98, 0.88, 0.10), chest: V(-0.93, 1.34, 0.05), facing: 0.52,
+  footL: V(-1.08, 0, -0.52), footR: V(-0.84, 0, 0.66),
+  footYawL: Math.PI - 0.2, footYawR: Math.PI + 0.45,
+  grip: V(-0.86, 1.52, 0.40), batDir: V(-0.34, 0.82, 0.42),
+  headLook: V(0.15, 0, -1),
 });
+// Load/coil: hips and shoulders turn in, hands drift back, front heel
+// lifts, weight sinks into the back leg.
 const B_LOAD = pose({
-  pelvis: V(-0.99, 0.93, 0.18), chest: V(-0.95, 1.40, 0.13), facing: 0.66,
-  footL: V(-1.06, 0.03, -0.54), footR: V(-0.85, 0, 0.70),
-  footYawL: Math.PI - 0.25, footYawR: Math.PI + 0.5,
-  grip: V(-0.94, 1.66, 0.44), batDir: V(-0.38, 0.85, 0.35),
+  pelvis: V(-1.0, 0.85, 0.20), chest: V(-0.96, 1.31, 0.14), facing: 0.78,
+  footL: V(-1.08, 0.07, -0.52), footR: V(-0.83, 0, 0.70),
+  footYawL: Math.PI - 0.2, footYawR: Math.PI + 0.45,
+  grip: V(-0.92, 1.58, 0.50), batDir: V(-0.44, 0.78, 0.40),
+  headLook: V(0.15, 0, -1),
 });
-const B_MID = pose({
-  pelvis: V(-0.97, 0.95, 0.08), chest: V(-0.90, 1.40, 0.04), facing: 0.05,
-  footL: V(-1.07, 0, -0.58), footR: V(-0.86, 0.04, 0.68),
-  footYawL: Math.PI - 0.2, footYawR: Math.PI + 0.7,
-  grip: V(-0.90, 1.30, 0.34), batDir: V(0.10, 0.30, -0.95),
+// Stride + hip fire: front foot plants toward the pitcher, hips start
+// opening while hands and barrel still lag behind (bat drag).
+const B_STRIDE = pose({
+  pelvis: V(-0.97, 0.87, 0.02), chest: V(-0.90, 1.32, 0.0), facing: 0.18,
+  footL: V(-1.10, 0, -0.64), footR: V(-0.84, 0.03, 0.68),
+  footYawL: Math.PI - 0.15, footYawR: Math.PI + 0.6,
+  grip: V(-0.94, 1.50, 0.46), batDir: V(-0.52, 0.62, 0.55),
+  headLook: V(0.1, 0, -1),
 });
+// Lag: hips nearly open, torso unwinding, barrel still behind the hands.
+const B_LAG = pose({
+  pelvis: V(-0.96, 0.89, -0.02), chest: V(-0.84, 1.33, -0.03), facing: -0.28,
+  footL: V(-1.10, 0, -0.64), footR: V(-0.83, 0.07, 0.66),
+  footYawL: Math.PI - 0.15, footYawR: Math.PI + 0.8,
+  grip: V(-0.88, 1.34, 0.38), batDir: V(-0.30, 0.42, 0.86),
+  headLook: V(0, 0, -1),
+});
+// Extension: arms long through the zone just after contact.
+const B_EXTEND = pose({
+  pelvis: V(-0.94, 0.93, -0.05), chest: V(-0.78, 1.36, -0.08), facing: -0.95,
+  footL: V(-1.10, 0, -0.64), footR: V(-0.82, 0.12, 0.62),
+  footYawL: Math.PI - 0.1, footYawR: Math.PI + 1.0,
+  grip: V(-0.52, 1.28, -0.28), batDir: V(0.42, 0.52, -0.74),
+  headLook: V(-0.2, 0.15, -1),
+});
+// Balanced follow-through: barrel wrapped behind the back, chest to the
+// outfield, back foot up on its toe, weight fully transferred.
 const B_FOLLOW = pose({
-  pelvis: V(-0.94, 1.0, -0.04), chest: V(-0.86, 1.46, -0.06), facing: -1.25,
-  footL: V(-1.08, 0, -0.60), footR: V(-0.80, 0.13, 0.58),
-  footYawL: Math.PI - 0.15, footYawR: Math.PI + 1.1,
-  grip: V(-1.04, 1.54, -0.30), batDir: V(-0.55, 0.38, -0.74),
-  headLook: V(-0.4, 0.25, -1),
+  pelvis: V(-0.93, 0.95, -0.06), chest: V(-0.84, 1.40, -0.08), facing: -1.38,
+  footL: V(-1.10, 0, -0.64), footR: V(-0.78, 0.16, 0.54),
+  footYawL: Math.PI - 0.1, footYawR: Math.PI + 1.25,
+  grip: V(-1.10, 1.50, -0.34), batDir: V(-0.62, 0.30, -0.72),
+  headLook: V(-0.45, 0.3, -1),
 });
 const B_PRESENT = pose({
-  pelvis: V(-0.95, 0.98, 0.05), chest: V(-0.95, 1.45, 0.05), facing: 1.15,
-  footL: V(-1.14, 0, -0.16), footR: V(-0.76, 0, 0.30),
+  pelvis: V(-0.95, 0.94, 0.05), chest: V(-0.95, 1.40, 0.05), facing: 1.15,
+  footL: V(-1.16, 0, -0.16), footR: V(-0.74, 0, 0.30),
   footYawL: 0.45, footYawR: 0.85,
-  grip: V(-0.60, 1.26, 0.44), batDir: V(0.22, 0.94, 0.18),
+  grip: V(-0.58, 1.22, 0.46), batDir: V(0.20, 0.95, 0.16),
   headLook: V(0.35, 0, 1),
 });
 
@@ -739,11 +843,12 @@ const B_PRESENT = pose({
  *  passes through the oval the player is aiming with. */
 function contactPose(aimX: number, aimY: number): JointPose {
   return pose({
-    pelvis: V(-0.95, 0.97, 0), chest: V(-0.74, 1.35, -0.04), facing: -0.62,
-    footL: V(-1.08, 0, -0.60), footR: V(-0.84, 0.10, 0.66),
-    footYawL: Math.PI - 0.15, footYawR: Math.PI + 0.9,
+    pelvis: V(-0.95, 0.91, -0.02), chest: V(-0.72, 1.30, -0.05), facing: -0.72,
+    footL: V(-1.10, 0, -0.64), footR: V(-0.83, 0.11, 0.64),
+    footYawL: Math.PI - 0.12, footYawR: Math.PI + 0.95,
     grip: V(-0.62 + aimX * 0.5, 0.60 + aimY * 0.70, 0.20),
     batDir: V(0.90, (aimY - 0.5) * 0.35, -0.32),
+    headLook: V(0, -0.1, -1),
   });
 }
 
@@ -756,104 +861,211 @@ function pointPose(dir: -1 | 0 | 1): JointPose {
   return p;
 }
 
+/** Swing phases on separate body/bat clocks. Contact at 0.075 s (the
+ *  physics resolve point): stride+hip fire -> lag -> whip to contact ->
+ *  extension -> wrap -> balanced hold -> eased return with settle. */
+function swingPose(s: number, aimX: number, aimY: number, state: SceneState): JointPose {
+  const contact = contactPose(aimX, aimY);
+  if (s < 0.032) {
+    const t = s / 0.032;
+    return mixPoseLag(B_LOAD, B_STRIDE, easeInOutCubic(t), easeIn(t) * 0.55);
+  }
+  if (s < 0.055) {
+    const t = (s - 0.032) / 0.023;
+    return mixPoseLag(B_STRIDE, B_LAG, easeOut(t), easeInQuart(t) * 0.8);
+  }
+  if (s < 0.075) {
+    const t = (s - 0.055) / 0.02;
+    return mixPoseLag(B_LAG, contact, easeOutQuint(t), easeInQuart(t));
+  }
+  if (s < 0.17) {
+    const t = (s - 0.075) / 0.095;
+    return mixPoseLag(contact, B_EXTEND, easeOutQuint(t), easeOut(t));
+  }
+  if (s < 0.40) {
+    const t = (s - 0.17) / 0.23;
+    return mixPoseLag(B_EXTEND, B_FOLLOW, easeOutBack(t, 0.7), easeOutBack(t, 1.1));
+  }
+  if (s < 0.78) {
+    // Balanced hold: breathing, barrel settles with a decaying wobble,
+    // head tracks the flight.
+    const p = mixPose(B_FOLLOW, B_FOLLOW, 0);
+    const settle = Math.exp(-(s - 0.4) * 5) * Math.sin((s - 0.4) * 16);
+    p.pelvis.y += Math.sin(s * 4.2) * 0.007;
+    p.chest.y += Math.sin(s * 4.2) * 0.009;
+    if (p.batDir) { p.batDir = p.batDir.clone(); p.batDir.y += settle * 0.05; p.batDir.normalize(); }
+    if (p.grip) { p.grip = p.grip.clone(); p.grip.y += settle * 0.012; }
+    return p;
+  }
+  if (s < 1.3) {
+    const t = (s - 0.78) / 0.52;
+    const p = mixPoseLag(B_FOLLOW, stanceWithAim(state, 0), easeInOutCubic(t), easeInOut(t));
+    // Small overshoot settle as the stance re-forms — never a snap.
+    const over = Math.sin(t * Math.PI) * (1 - t) * 0.02;
+    p.pelvis.y -= over;
+    return p;
+  }
+  return stanceWithAim(state, 0);
+}
+
 function batterPose(state: SceneState): JointPose {
   const t = state.time;
   if (state.camera === "customize") {
     const p = mixPose(B_PRESENT, B_PRESENT, 0);
-    p.pelvis.y += Math.sin(t * 1.8) * 0.008;
-    p.chest.y += Math.sin(t * 1.8) * 0.008;
-    if (p.batDir) p.batDir = p.batDir.clone();
-    if (p.batDir) p.batDir.x += Math.sin(t * 1.8) * 0.03;
+    const breathe = Math.sin(t * 1.9);
+    p.pelvis.y += breathe * 0.008;
+    p.chest.y += breathe * 0.011;
+    p.facing += Math.sin(t * 0.45) * 0.10; // slow turntable sway
+    if (p.batDir) { p.batDir = p.batDir.clone(); p.batDir.x += Math.sin(t * 1.9) * 0.035; p.batDir.normalize(); }
+    if (p.grip) { p.grip = p.grip.clone(); p.grip.y += breathe * 0.012; }
     return p;
   }
-  if (state.swingT >= 0) {
-    const s = state.swingT;
-    const contact = contactPose(state.aimX, state.aimY);
-    if (s < 0.035) return mixPose(B_LOAD, B_MID, easeIn(s / 0.035));
-    if (s < 0.075) return mixPose(B_MID, contact, easeOut((s - 0.035) / 0.04));
-    if (s < 0.30) return mixPose(contact, B_FOLLOW, easeOut((s - 0.075) / 0.225));
-    if (s < 0.62) {
-      const p = mixPose(B_FOLLOW, B_FOLLOW, 0);
-      p.pelvis.y += Math.sin((s - 0.3) * 6) * 0.006;
-      p.chest.y += Math.sin((s - 0.3) * 6) * 0.006;
-      return p;
-    }
-    if (s < 1.2) return mixPose(B_FOLLOW, stanceWithAim(state, 0), easeInOut((s - 0.62) / 0.58));
-    return stanceWithAim(state, 0);
-  }
+  if (state.swingT >= 0) return swingPose(state.swingT, state.aimX, state.aimY, state);
   if (state.pointing && state.calledShot !== null && state.pitchT === 0) {
     const p = pointPose(state.calledShot);
     p.grip = p.grip ? p.grip.clone() : null;
     if (p.grip) p.grip.y += Math.sin(t * 7) * 0.015; // emphatic jab
+    p.pelvis.y += Math.sin(t * 2.4) * 0.008;
+    p.chest.y += Math.sin(t * 2.4) * 0.008;
     return p;
   }
-  // Idle stance: coil builds through the windup and as the pitch arrives;
-  // the bat visibly tracks the aim oval (the original's read).
+  // Idle life between pitches: a loose practice swing every few seconds
+  // (slowed so the phases read), never while a pitch is live.
+  const idle = state.pitcherT < 0 && state.pitchT === 0;
+  if (idle && (state.camera === "batting" || state.camera === "menu")) {
+    const cycle = t % 6.4;
+    if (cycle > 4.1 && cycle < 5.9) {
+      const s = (cycle - 4.1) / 1.8 * 1.3; // slow-motion practice cut
+      return swingPose(s, 0, 0.55, state);
+    }
+  }
+  // Coil builds through the windup and as the pitch arrives; the bat
+  // visibly tracks the aim oval (the original's read).
   let coil = 0;
-  if (state.pitcherT >= 0 && state.pitcherT < 0.85) coil = (state.pitcherT / 0.85) * 0.45;
-  if (state.pitchT > 0) coil = 0.45 + clamp((state.pitchT - 0.3) / 0.7, 0, 1) * 0.55;
+  if (state.pitcherT >= 0 && state.pitcherT < 0.85) coil = easeInOut(state.pitcherT / 0.85) * 0.5;
+  if (state.pitchT > 0) coil = 0.5 + clamp((state.pitchT - 0.25) / 0.75, 0, 1) * 0.5;
   return stanceWithAim(state, coil);
 }
 
 function stanceWithAim(state: SceneState, coil: number): JointPose {
+  const t = state.time;
   const p = mixPose(B_STANCE, B_LOAD, coil);
-  const waggle = Math.sin(state.time * 3.4) * 0.035 * (1 - coil);
-  p.pelvis.y += Math.sin(state.time * 2.6) * 0.01;
-  p.chest.y += Math.sin(state.time * 2.6) * 0.01 + (state.aimY - 0.5) * 0.05;
+  const calm = 1 - coil;
+  // Breathing + weight shift + circular bat waggle, all fading as the
+  // coil locks in. Front foot taps while waiting.
+  const breathe = Math.sin(t * 2.7);
+  p.pelvis.y += breathe * 0.009 * calm + Math.sin(t * 1.35) * 0.006;
+  p.pelvis.z += Math.sin(t * 1.35) * 0.018 * calm;
+  p.chest.y += breathe * 0.012 * calm + (state.aimY - 0.5) * 0.05;
+  p.facing += Math.sin(t * 1.35) * 0.03 * calm;
+  const tap = Math.max(0, Math.sin(t * 3.1)) ** 3;
+  p.footL = p.footL.clone();
+  p.footL.y += tap * 0.045 * calm;
   if (p.grip && p.batDir) {
     p.grip = p.grip.clone();
     p.batDir = p.batDir.clone();
-    p.grip.x += state.aimX * 0.09;
-    p.grip.y += (state.aimY - 0.5) * 0.24;
-    p.batDir.x += state.aimX * 0.22 + waggle;
-    p.batDir.y += (state.aimY - 0.5) * 0.30;
-    p.batDir.z += waggle * 0.6;
+    const wag = t * 3.6;
+    p.grip.x += state.aimX * 0.09 + Math.sin(wag) * 0.012 * calm;
+    p.grip.y += (state.aimY - 0.5) * 0.24 + Math.cos(wag * 0.9) * 0.014 * calm;
+    p.batDir.x += state.aimX * 0.22 + Math.sin(wag) * 0.055 * calm;
+    p.batDir.y += (state.aimY - 0.5) * 0.30 + Math.cos(wag) * 0.04 * calm;
+    p.batDir.z += Math.cos(wag * 0.9) * 0.05 * calm;
     p.batDir.normalize();
   }
   return p;
 }
 
 const P_SET = pose({
-  pelvis: V(0, 0.97, 0), chest: V(0, 1.43, 0.02), facing: 1.45,
+  pelvis: V(0, 0.93, 0), chest: V(0, 1.39, 0.02), facing: 1.45,
   footL: V(-0.16, 0, 0.18), footR: V(0.14, 0, -0.05),
   footYawL: 0.15, footYawR: 1.35,
-  handL: V(-0.18, 1.25, 0.38), handR: V(0.05, 1.22, 0.40),
+  handL: V(-0.16, 1.24, 0.36), handR: V(0.02, 1.20, 0.38),
   headLook: V(0, 0, 1),
 });
-const P_LIFT = pose({
-  pelvis: V(0.02, 1.0, -0.02), chest: V(0.02, 1.46, 0), facing: 1.05,
-  footL: V(-0.22, 0.78, 0.38), footR: V(0.14, 0, -0.05),
-  footYawL: 0.4, footYawR: 1.35,
-  handL: V(-0.30, 1.35, 0.42), handR: V(0.38, 1.05, -0.28),
+// Rocker step: small step back, hands drop together, weight gathers.
+const P_ROCK = pose({
+  pelvis: V(0.03, 0.95, -0.14), chest: V(0.03, 1.41, -0.12), facing: 1.30,
+  footL: V(-0.20, 0.10, -0.28), footR: V(0.14, 0, -0.05),
+  footYawL: 0.3, footYawR: 1.35,
+  handL: V(-0.12, 1.02, 0.30), handR: V(0.08, 0.98, 0.30),
   headLook: V(0, 0, 1),
+});
+// Leg lift balance: knee high, glove out front, ball hand hidden behind.
+const P_LIFT = pose({
+  pelvis: V(0.02, 0.97, -0.04), chest: V(0.02, 1.43, -0.02), facing: 1.02,
+  footL: V(-0.24, 0.84, 0.34), footR: V(0.14, 0, -0.05),
+  footYawL: 0.45, footYawR: 1.35,
+  handL: V(-0.34, 1.38, 0.44), handR: V(0.34, 1.12, -0.34),
+  headLook: V(0, 0, 1),
+});
+// Stride + arm cocked: front leg drives down the mound, throwing arm
+// laid back in the L, glove tucked.
+const P_STRIDE = pose({
+  pelvis: V(0, 0.90, 0.34), chest: V(0, 1.34, 0.46), facing: 1.38,
+  footL: V(-0.18, 0.06, 1.12), footR: V(0.15, 0.10, -0.22),
+  footYawL: 0.1, footYawR: 1.25,
+  handL: V(-0.44, 1.22, 0.62), handR: V(0.42, 1.72, 0.18),
+  headLook: V(0, -0.05, 1),
 });
 const P_RELEASE = pose({
-  pelvis: V(0, 0.92, 0.52), chest: V(0, 1.36, 0.74), facing: 1.57,
-  footL: V(-0.18, 0, 1.18), footR: V(0.16, 0.25, -0.35),
+  pelvis: V(0, 0.89, 0.52), chest: V(0, 1.31, 0.76), facing: 1.60,
+  footL: V(-0.18, 0, 1.18), footR: V(0.16, 0.28, -0.38),
   footYawL: 0.1, footYawR: 1.2,
-  handL: V(-0.42, 1.15, 0.55), handR: V(0.30, 1.98, 0.95),
+  handL: V(-0.42, 1.12, 0.58), handR: V(0.24, 1.96, 1.02),
   headLook: V(0, -0.1, 1),
 });
+// Follow-through: arm whips across the body, back leg kicks up behind.
 const P_FOLLOW = pose({
-  pelvis: V(0, 0.90, 0.62), chest: V(-0.05, 1.30, 0.86), facing: 1.75,
-  footL: V(-0.18, 0, 1.18), footR: V(0.28, 0.85, -0.55),
+  pelvis: V(0, 0.88, 0.62), chest: V(-0.06, 1.26, 0.88), facing: 1.82,
+  footL: V(-0.18, 0, 1.18), footR: V(0.30, 0.92, -0.58),
   footYawL: 0.1, footYawR: 1.0,
-  handL: V(-0.45, 1.05, 0.60), handR: V(-0.28, 0.72, 1.10),
+  handL: V(-0.46, 1.02, 0.62), handR: V(-0.34, 0.68, 1.08),
   headLook: V(0, 0.1, 1),
 });
 
 function pitcherPose(state: SceneState): JointPose {
   const t = state.pitcherT;
   if (t < 0) {
+    // Idle life: breathing, weight shift, glove tap, rosin-bag shake.
     const p = mixPose(P_SET, P_SET, 0);
-    p.pelvis.y += Math.sin(state.time * 2.1) * 0.01;
-    p.chest.y += Math.sin(state.time * 2.1) * 0.01;
+    const time = state.time;
+    p.pelvis.y += Math.sin(time * 2.1) * 0.009;
+    p.chest.y += Math.sin(time * 2.1) * 0.011;
+    p.pelvis.x += Math.sin(time * 0.9) * 0.02;
+    p.chest.x += Math.sin(time * 0.9) * 0.02;
+    const cycle = time % 7;
+    if (cycle < 1.1) {
+      // Glove tap: ball hand pats the glove twice.
+      const tap = Math.abs(Math.sin(cycle * Math.PI * 2)) ;
+      p.handR = p.handR.clone().lerp(V(-0.14, 1.26, 0.40), tap * 0.85);
+    } else if (cycle > 3.4 && cycle < 4.6) {
+      // Rosin: hand drops behind and shakes.
+      const k = Math.sin(((cycle - 3.4) / 1.2) * Math.PI);
+      p.handR = p.handR.clone().lerp(V(0.34, 0.78, -0.18), k);
+      p.handR.x += Math.sin(time * 22) * 0.02 * k;
+    }
     return p;
   }
-  if (t < 0.42) return mixPose(P_SET, P_LIFT, easeInOut(t / 0.42));
-  if (t < 0.85) return mixPose(P_LIFT, P_RELEASE, easeIn((t - 0.42) / 0.43));
-  if (t < 1.15) return mixPose(P_RELEASE, P_FOLLOW, easeOut((t - 0.85) / 0.3));
-  if (t < 1.9) return mixPose(P_FOLLOW, P_SET, easeInOut((t - 1.15) / 0.75));
+  if (t < 0.24) return mixPose(P_SET, P_ROCK, easeInOutCubic(t / 0.24));
+  if (t < 0.55) return mixPoseLag(P_ROCK, P_LIFT, easeOut((t - 0.24) / 0.31), easeInOut((t - 0.24) / 0.31));
+  if (t < 0.68) {
+    // Balance hold at the top with a slight sway.
+    const p = mixPose(P_LIFT, P_LIFT, 0);
+    p.pelvis.x += Math.sin(t * 9) * 0.008;
+    p.chest.x += Math.sin(t * 9) * 0.01;
+    p.footL = p.footL.clone(); p.footL.y += Math.sin(t * 9) * 0.015;
+    return p;
+  }
+  if (t < 0.79) return mixPoseLag(P_LIFT, P_STRIDE, easeIn((t - 0.68) / 0.11), easeInOut((t - 0.68) / 0.11));
+  if (t < 0.85) return mixPoseLag(P_STRIDE, P_RELEASE, easeInQuart((t - 0.79) / 0.06), easeInQuart((t - 0.79) / 0.06));
+  if (t < 1.18) return mixPose(P_RELEASE, P_FOLLOW, easeOutQuint((t - 0.85) / 0.33));
+  if (t < 1.55) {
+    const p = mixPose(P_FOLLOW, P_FOLLOW, 0);
+    p.pelvis.y += Math.sin(t * 4) * 0.007;
+    p.chest.y += Math.sin(t * 4) * 0.008;
+    return p;
+  }
+  if (t < 2.15) return mixPose(P_FOLLOW, P_SET, easeInOutCubic((t - 1.55) / 0.6));
   return P_SET;
 }
 
@@ -938,6 +1150,12 @@ function applyJointPose(rig: Rig, p: JointPose, isPitcher: boolean) {
   put(seg.shinR, kneeR, shinEndR);
   put(seg.sockL, shinEndL, ankleL);
   put(seg.sockR, shinEndR, ankleR);
+  put(seg.cuffL, shoulderL.clone().lerp(elbowL, 0.62), shoulderL.clone().lerp(elbowL, 0.8));
+  put(seg.cuffR, shoulderR.clone().lerp(elbowR, 0.62), shoulderR.clone().lerp(elbowR, 0.8));
+  put(seg.wristL, elbowL.clone().lerp(handL, 0.78), elbowL.clone().lerp(handL, 0.94));
+  put(seg.wristR, elbowR.clone().lerp(handR, 0.78), elbowR.clone().lerp(handR, 0.94));
+  if (seg.guardL) seg.guardL.visible = !isPitcher;
+  put(seg.guardL, kneeL.clone().lerp(ankleL, 0.08), kneeL.clone().lerp(ankleL, 0.55));
   ball(jb.shoulderL, shoulderL);
   ball(jb.shoulderR, shoulderR);
   ball(jb.elbowL, elbowL);
@@ -1060,6 +1278,10 @@ function buildStadium(): Stadium {
   const mowLight = new THREE.MeshStandardMaterial({ color: "#3c9a4e", roughness: 1, transparent: true, opacity: 0.55 });
   for (const [r0, r1] of [[34, 46], [58, 70], [82, 94]] as [number, number][]) {
     group.add(arcBand(r0, r1, -48, 48, 0.012, mowLight));
+  }
+  const mowDark = new THREE.MeshStandardMaterial({ color: "#256b31", roughness: 1, transparent: true, opacity: 0.5 });
+  for (let deg = -48; deg < 48; deg += 12) {
+    if (Math.round((deg + 48) / 12) % 2 === 0) group.add(arcBand(16, 112, deg, deg + 12, 0.008, mowDark));
   }
   const dirtMat = new THREE.MeshStandardMaterial({ map: dirtTexture(), roughness: 1 });
   group.add(arcBand(0, 4.2, -47, 47, 0.018, dirtMat, (deg) => wallRadiusAt(deg) + 0.1));
@@ -1202,14 +1424,14 @@ function buildStadium(): Stadium {
       }
     }
   }
-  const crowdCount = 2600;
+  const crowdCount = 3400;
   const crowd = new THREE.InstancedMesh(
-    new THREE.CapsuleGeometry(0.34, 0.6, 3, 8),
+    new THREE.CapsuleGeometry(0.38, 0.66, 3, 8),
     new THREE.MeshStandardMaterial({ roughness: 0.95 }),
     crowdCount,
   );
   const heads = new THREE.InstancedMesh(
-    new THREE.SphereGeometry(0.19, 8, 6),
+    new THREE.SphereGeometry(0.21, 8, 6),
     new THREE.MeshStandardMaterial({ roughness: 0.8 }),
     crowdCount,
   );
@@ -1250,7 +1472,21 @@ function buildStadium(): Stadium {
   }
 
   // Skyline silhouettes behind the stands
-  const skylineMat = std("#33507a", 1);
+  const skylineMat = new THREE.MeshStandardMaterial({
+    roughness: 1,
+    map: canvasTexture(128, 256, (c) => {
+      c.fillStyle = "#33507a";
+      c.fillRect(0, 0, 128, 256);
+      let sd = 55;
+      const r2 = () => { sd = (sd * 1103515245 + 12345) % 2147483648; return sd / 2147483648; };
+      for (let y = 10; y < 246; y += 16) {
+        for (let x = 8; x < 118; x += 14) {
+          c.fillStyle = r2() > 0.45 ? "rgba(255,224,150,0.9)" : "rgba(20,36,64,0.9)";
+          c.fillRect(x, y, 8, 10);
+        }
+      }
+    }),
+  });
   for (let i = 0; i < 22; i++) {
     const deg = -75 + rnd() * 150;
     const rad = (deg * Math.PI) / 180;
@@ -1286,6 +1522,32 @@ function buildStadium(): Stadium {
   boardGroup.position.copy(jPos);
   boardGroup.rotation.y = faceHome(j.x, j.z);
   group.add(boardGroup);
+
+  // Tree line beyond the wall at the corners (concept density)
+  const treeMat = std("#1d4d2a", 1);
+  const trunkMat = std("#4a3421", 1);
+  for (let i = 0; i < 46; i++) {
+    const side = i % 2 === 0 ? -1 : 1;
+    const deg = side * (47 + rnd() * 26);
+    const rad = (deg * Math.PI) / 180;
+    const r = 118 + rnd() * 26;
+    const pos = vis(Math.sin(rad) * r, 0, Math.cos(rad) * r);
+    const hgt = 7 + rnd() * 6;
+    const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.5, hgt * 0.45, 7), trunkMat);
+    trunk.position.set(pos.x, hgt * 0.22, pos.z);
+    group.add(trunk);
+    const canopy = new THREE.Mesh(new THREE.SphereGeometry(2.6 + rnd() * 1.8, 12, 9), treeMat);
+    canopy.position.set(pos.x, hgt * 0.45 + 2.2, pos.z);
+    canopy.scale.y = 1.25;
+    group.add(canopy);
+  }
+  // Bulb row around the jumbotron frame
+  const bulbMat = new THREE.MeshBasicMaterial({ color: "#ffe9a8" });
+  for (let i = 0; i < 26; i++) {
+    const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.32, 8, 6), bulbMat);
+    bulb.position.set(-16 + (32 * i) / 25, 7.35, 0.6);
+    boardGroup.add(bulb);
+  }
 
   // Side scoreboards, facing home
   for (const side of [-1, 1]) {
@@ -1424,7 +1686,8 @@ export class Renderer {
     this.batter = buildRig();
     this.scene.add(this.batter.group);
     this.pitcher = buildRig();
-    this.pitcher.group.position.copy(vis(0, 0.33, FIELD.moundZ));
+    this.pitcher.group.position.copy(vis(0, 0.33, FIELD.moundZ - 1.6));
+    this.pitcher.group.scale.setScalar(1.3);
     applyLook(this.pitcher, PITCHER_LOOK, { pitcher: true, front: true });
     this.setNumber(this.pitcher, "34", "#f8fafc");
     this.scene.add(this.pitcher.group);
@@ -1483,11 +1746,11 @@ export class Renderer {
       color: "#ffd23e", transparent: true, opacity: 0.13, depthWrite: false, side: THREE.DoubleSide,
     });
     this.reticleMats = [ringMat, innerMat, fillMat];
-    const outer = new THREE.Mesh(new THREE.TorusGeometry(0.46, 0.033, 12, 56), ringMat);
+    const outer = new THREE.Mesh(new THREE.TorusGeometry(0.40, 0.030, 12, 56), ringMat);
     outer.scale.y = 0.68;
-    const inner = new THREE.Mesh(new THREE.TorusGeometry(0.28, 0.017, 10, 48), innerMat);
+    const inner = new THREE.Mesh(new THREE.TorusGeometry(0.24, 0.015, 10, 48), innerMat);
     inner.scale.y = 0.68;
-    const discFill = new THREE.Mesh(new THREE.CircleGeometry(0.46, 40), fillMat);
+    const discFill = new THREE.Mesh(new THREE.CircleGeometry(0.40, 40), fillMat);
     discFill.scale.y = 0.68;
     discFill.position.z = -0.02;
     const dot = new THREE.Mesh(new THREE.SphereGeometry(0.04, 12, 8), ringMat);
@@ -1548,10 +1811,13 @@ export class Renderer {
     rig.numberMat.map?.dispose();
     rig.numberMat.map = canvasTexture(128, 128, (c) => {
       c.clearRect(0, 0, 128, 128);
-      c.fillStyle = color;
       c.font = "900 92px system-ui, sans-serif";
       c.textAlign = "center";
       c.textBaseline = "middle";
+      c.lineWidth = 10;
+      c.strokeStyle = "rgba(10,16,32,0.85)";
+      c.strokeText(text, 64, 68);
+      c.fillStyle = color;
       c.fillText(text, 64, 68);
     });
     rig.numberMat.needsUpdate = true;
@@ -1561,10 +1827,10 @@ export class Renderer {
     const rect = this.renderer.domElement.getBoundingClientRect();
     this.w = Math.max(320, rect.width);
     this.h = Math.max(420, rect.height);
-    this.renderer.setPixelRatio(Math.min(1.5, window.devicePixelRatio || 1));
+    this.renderer.setPixelRatio(Math.min(1.25, window.devicePixelRatio || 1));
     this.renderer.setSize(this.w, this.h, false);
     this.camera.aspect = this.w / this.h;
-    this.camera.fov = this.camera.aspect < 0.75 ? 62 : this.camera.aspect < 1.1 ? 56 : 48;
+    this.camera.fov = this.camera.aspect < 0.75 ? 66 : this.camera.aspect < 1.1 ? 56 : 47;
     this.camera.updateProjectionMatrix();
   }
 
@@ -1737,15 +2003,16 @@ export class Renderer {
 
     switch (state.camera) {
       case "menu": {
-        // Hero batter foreground-left, stadium behind, slow drift.
-        const drift = Math.sin(t * 0.12) * 0.35;
-        targetPos = V(1.0 + drift, 2.0, portrait ? 6.0 : 5.6);
-        targetLook = V(-0.7, 1.02, -14);
+        // Hero batter upper-left, fully clear of the menu panel below:
+        // camera right + pitched down lifts him into the top half.
+        const drift = Math.sin(t * 0.12) * 0.25;
+        targetPos = V(0.5 + drift, 1.75, portrait ? 5.6 : 5.8);
+        targetLook = V(-2.6, -1.35, -10);
         break;
       }
       case "customize": {
-        targetPos = V(0.25, 1.38, portrait ? 5.0 : 4.6);
-        targetLook = V(-0.92, 0.48, 0);
+        targetPos = V(0.35, 1.42, portrait ? 4.5 : 4.4);
+        targetLook = V(-0.92, 0.92, 0);
         cut = modeChanged;
         break;
       }
@@ -1776,13 +2043,13 @@ export class Renderer {
       default: {
         // Batting: hero batter left foreground, pitcher + oval readable,
         // subtle push-in as the pitch arrives, aim parallax.
-        const push = state.pitchT > 0 ? state.pitchT * 0.5 : 0;
+        const push = state.pitchT > 0 ? state.pitchT * 0.45 : 0;
         targetPos = V(
-          0.55 + state.aimX * 0.16,
-          2.05 + (state.aimY - 0.5) * 0.14,
-          (portrait ? 6.0 : 5.4) - push,
+          0.45 + state.aimX * 0.14,
+          1.82 + (state.aimY - 0.5) * 0.12,
+          (portrait ? 4.35 : 4.9) - push,
         );
-        targetLook = V(-0.65 + state.aimX * 0.26, 1.1, -16);
+        targetLook = V(-2.2 + state.aimX * 0.24, 0.15, -16);
         cut = modeChanged && this.lastCamera !== "flight" && this.lastCamera !== "replay";
         if (modeChanged) this.flightCut = false;
       }

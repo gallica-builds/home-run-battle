@@ -9,14 +9,17 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { OneScreen } from "@hatch/space-sdk/client";
 import { api, type ApiResponse } from "./api";
-import { CATALOG, CATEGORIES, DEFAULT_SLUGGER, findItem, type Category } from "../../server/src/catalog";
+import {
+  CATALOG, CATEGORIES, DEFAULT_SLUGGER, activeSets, elementFor, findItem, setOfItem,
+  type Category,
+} from "../../server/src/catalog";
 import { FIELD, FEEL, SCORING, SWING, type ModeId } from "./game/tuning";
 import { nextPitch, pitchPosition, type Pitch } from "./game/pitches";
 import {
   isHomer, launchFlight, pitchSpeedMph, resolveSwing, stepFlight,
   type FlightState, type SwingResult,
 } from "./game/physics";
-import { MODE_INFO, applySwing, cpuAtBat, newModeState, setCalledShot, type ModeState } from "./game/modes";
+import { MODE_INFO, applySwing, cpuAtBat, newModeState, setCalledShot, type Bonus, type ModeState } from "./game/modes";
 import { Renderer, type Look, type Particle, type SceneState } from "./game/renderer";
 import { STADIUMS, stadiumById } from "./game/stadiums";
 import { BRANDS, brandById } from "./game/brands";
@@ -63,12 +66,40 @@ function lookFromSlugger(slugger: Record<string, string>): Look {
     wristbands: color("wristbands", "transparent"),
     wristbandsAccent: get("wristbands")?.accent ?? "#f8fafc",
     wristbandsPattern: pattern("wristbands"),
+    sleeves: color("sleeves", "#1d4ed8"),
+    sleevesAccent: get("sleeves")?.accent ?? "#f8fafc",
+    sleevesPattern: pattern("sleeves"),
+    tape: color("tape", "#18181b"),
+    tapeAccent: get("tape")?.accent ?? "#f8fafc",
+    tapePattern: pattern("tape"),
+    jerseyNumber: get("jerseyNumber")?.text ?? "7",
+    nameplate: get("nameplate")?.text ?? "SLUGGER",
+    facialHair: slugger.facialHair ?? DEFAULT_SLUGGER.facialHair,
+    bodyW: BODY_SCALE[slugger.body ?? ""]?.[0] ?? 1,
+    bodyH: BODY_SCALE[slugger.body ?? ""]?.[1] ?? 1,
     sponsor: get("sponsor")?.brand ?? "",
   };
 }
 
+const BODY_SCALE: Record<string, [number, number]> = {
+  "body-athletic": [1, 1],
+  "body-lean": [0.88, 1.02],
+  "body-bulky": [1.22, 1.0],
+  "body-tall": [0.96, 1.13],
+  "body-compact": [0.94, 0.9],
+  "body-heavy": [1.32, 1.03],
+};
+
+const ELEMENT_BURST: Record<string, string[]> = {
+  fire: ["#ff6a1a", "#ffb03a", "#e63946", "#fff3c4"],
+  lightning: ["#38bdf8", "#bae6fd", "#fde047", "#ffffff"],
+  ice: ["#a5f3fc", "#e0f2fe", "#7dd3fc", "#ffffff"],
+  gold: ["#ffd23e", "#f5c542", "#fff3c4", "#ffffff"],
+  none: ["#f8fafc", "#ffc61a", "#ffe9a8"],
+};
+
 /** CSS swatch that previews an item's design pattern in the shop. */
-function swatchStyle(item: { color: string; accent?: string; pattern?: string; brand?: string }): React.CSSProperties {
+function swatchStyle(item: { color: string; accent?: string; pattern?: string; brand?: string; text?: string }): React.CSSProperties {
   const brand = brandById(item.brand);
   if (brand) {
     return { background: `linear-gradient(120deg, ${brand.bg} 62%, ${brand.accent} 62%)` };
@@ -130,6 +161,16 @@ export function App() {
   const [tiltOn, setTiltOn] = useState(false);
   const [replaying, setReplaying] = useState(false);
   const [calledShot, setCalledShotUi] = useState<-1 | 0 | 1 | null>(null);
+  const [popups, setPopups] = useState<Bonus[]>([]);
+  const [fx, setFx] = useState<{ id: number; kind: "flash" | "perfect" | "hr" } | null>(null);
+  const [replayDist, setReplayDist] = useState(0);
+  const popupTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const showPopups = useCallback((bonuses: Bonus[]) => {
+    if (bonuses.length === 0) return;
+    setPopups(bonuses);
+    if (popupTimer.current) clearTimeout(popupTimer.current);
+    popupTimer.current = setTimeout(() => setPopups([]), 2600);
+  }, []);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const rendererRef = useRef<Renderer | null>(null);
@@ -174,6 +215,8 @@ export function App() {
     pointUntil: 0,
     customizeOrbit: 0,
     customizeZoom: 1,
+    pendingBonuses: [] as Bonus[],
+    replayFinalePlayed: false,
     tiltBase: null as { gamma: number; beta: number } | null,
   });
 
@@ -304,7 +347,11 @@ export function App() {
           : e.state.mode === "arcade" && result.kind === "foul"
             ? `Foul ball — out ${e.state.outs} of ${SCORING.arcadeOuts}`
             : "";
-      const combo = homer && e.state.streak >= 2 ? `COMBO ×${e.state.streak} · next HR +${SCORING.hrBonusBase * (e.state.streak + 1)} bonus` : "";
+      const combo = homer && e.state.streak >= 2 ? `COMBO ×${e.state.streak} · bat ignited — next HR bonus grows` : "";
+      e.pendingBonuses = e.state.lastBonuses;
+      setFx({ id: Date.now(), kind: perfect && homer ? "perfect" : homer ? "hr" : "flash" });
+      if (result.distanceFt > 330 && !homer) sfx.crowdGasp();
+      if (homer && e.state.streak >= 2) sfx.crowdRhythm(e.state.streak);
       setBanner({
         title: perfect && homer ? "PERFECT!" : result.label,
         sub: `${result.distanceFt} ft · ${Math.round(result.exitMph)} mph · ${grade} (${result.timingMs > 0 ? "+" : ""}${result.timingMs} ms)${e.state.lastPoints ? ` · +${e.state.lastPoints}` : ""}${combo ? `\n${combo}` : ""}${e.state.lastNote ? `\n${e.state.lastNote}` : ""}${outReason ? `\n${outReason}` : ""}`,
@@ -316,7 +363,7 @@ export function App() {
       sfx.crowdHush(false);
       if (homer) {
         sfx.crowdCheer(clamp(0.75 + e.state.streak * 0.12, 0, 1));
-        burst(0, 24, 118, ["#ffc61a", "#e63946", "#60a5fa", "#f8fafc"], 70, 14);
+        burst(0, 24, 118, ELEMENT_BURST[elementFor(profileRef.current?.slugger ?? DEFAULT_SLUGGER)] ?? ["#ffc61a"], 70, 14);
         sfx.fireworksPop();
         if (result.hitsJumbotron || result.hitsFoulPole || e.state.streak >= 2) sfx.organSting();
         if (e.state.streak >= 3) {
@@ -347,8 +394,9 @@ export function App() {
       e.phase = "between";
       e.phaseT = -0.16; // brief banner beat, then the next pitch
     }
+    if (result?.kind === "foul") showPopups(e.state.lastBonuses);
     syncHud();
-  }, [burst, syncHud]);
+  }, [burst, showPopups, syncHud]);
 
   const swing = useCallback((atMs: number = performance.now()) => {
     const e = engine.current;
@@ -406,7 +454,10 @@ export function App() {
     sfx.uiBlip();
     const e = engine.current;
     e.mode = mode;
-    e.state = newModeState(mode);
+    const slugger = profileRef.current?.slugger ?? DEFAULT_SLUGGER;
+    const effects = activeSets(slugger).filter((x) => x.active).map((x) => x.set.id);
+    e.state = newModeState(mode, effects);
+    setPopups([]);
     e.recorded = false;
     e.particles = [];
     e.flight = null;
@@ -511,8 +562,9 @@ export function App() {
                   } else {
                     sfx.vibrate(FEEL.vibrateHitMs);
                   }
-                  burst(0, 1.05, 0.3, ["#f8fafc", "#ffc61a", "#ffe9a8"],
-                    Math.round(8 + pending.quality * 26), 2.5 + pending.quality * 3.5, 3.2);
+                  burst(0, 1.05, 0.3,
+                    ELEMENT_BURST[elementFor(profileRef.current?.slugger ?? DEFAULT_SLUGGER)] ?? ["#ffc61a"],
+                    Math.round(8 + pending.quality * 30), 2.5 + pending.quality * 3.5, 3.2);
                 } else {
                   sfx.mittPop();
                 }
@@ -540,18 +592,33 @@ export function App() {
                   e.flight = launchFlight(e.lastResult);
                   e.trail = [];
                   sfx.batCrack(1);
+                  sfx.crowdGasp();
                   e.shake = Math.max(e.shake, 4);
+                  setFx({ id: Date.now(), kind: "perfect" });
                 }
                 const z = e.flight?.z ?? 0;
                 const nextShot =
-                  e.replayT < 1.05 ? 0 : z < 58 ? 1 : z < 90 ? 2 : 3;
+                  e.replayT < 1.05 ? 0 : z < 58 ? 1 : z < 92 ? 2 : 3;
                 if (nextShot !== e.replayShot) {
                   e.replayShot = nextShot;
                   e.replayShotAt = e.replayT;
+                  if (nextShot === 1) sfx.swingWhoosh();
+                  if (nextShot === 3 && !e.replayFinalePlayed) {
+                    e.replayFinalePlayed = true;
+                    sfx.crowdCheer(1);
+                    sfx.organSting();
+                  }
                 }
-                // Slow at contact, faster than live through the pan,
-                // easing off for the landing celebration.
-                stepScale = [FEEL.slowMoFactor, 1.7, 1.55, 0.95][e.replayShot] ?? 1;
+                // Speed ramps: slow-mo orbit at contact, whip-fast
+                // through the pan, slow again as it clears the wall.
+                stepScale = e.replayShot === 0 ? FEEL.slowMoFactor
+                  : e.replayShot === 1 ? 1.95
+                  : e.replayShot === 2 ? 1.5
+                  : z > 104 ? 0.42 : 1.05;
+                if (e.flight) {
+                  const d = Math.round(Math.hypot(e.flight.x, e.flight.z) * 3.281);
+                  setReplayDist((prev) => (Math.abs(prev - d) >= 2 ? d : prev));
+                }
               }
               if (e.flight) {
                 e.flight = stepFlight(e.flight, dt * stepScale, stadiumRef.current);
@@ -571,6 +638,8 @@ export function App() {
                   burst(e.flight.x, e.flight.y, e.flight.z, ["#ffc61a", "#f8fafc", "#60a5fa"], 46, 9);
                   if (e.phase === "flight") {
                     setBanner({ title: "BOARD HIT!", sub: `Jumbotron bonus +${SCORING.jumbotronBonus}`, tone: "gold" });
+                    showPopups(e.pendingBonuses);
+                    e.pendingBonuses = [];
                   }
                 } else if (ev === "pole") {
                   e.poleFlash = 1;
@@ -580,12 +649,16 @@ export function App() {
                   burst(e.flight.x, e.flight.y, e.flight.z, ["#facc15", "#f8fafc"], 30, 7);
                   if (e.phase === "flight") {
                     setBanner({ title: "OFF THE POLE!", sub: `Fair ball — pole bonus +${SCORING.foulPoleBonus}`, tone: "gold" });
+                    showPopups(e.pendingBonuses);
+                    e.pendingBonuses = [];
                   }
                 } else if (ev === "wall") {
+                  if (e.phase === "flight") { showPopups(e.pendingBonuses); e.pendingBonuses = []; }
                   sfx.wallThud();
                   sfx.crowdCheer(0.55);
                   burst(e.flight.x, e.flight.y, e.flight.z, ["#a7f3d0", "#f8fafc"], 16, 5);
                 } else if (ev === "stands") {
+                  if (e.phase === "flight") { showPopups(e.pendingBonuses); e.pendingBonuses = []; }
                   // Ball dies in the seats: roar + slow confetti rain.
                   sfx.crowdCheer(0.85);
                   burst(e.flight.x, e.flight.y + 3, e.flight.z,
@@ -597,8 +670,10 @@ export function App() {
                 if (done) {
                   const r = e.lastResult;
                   const s = e.state;
+                  if (e.pendingBonuses.length > 0) { showPopups(e.pendingBonuses); e.pendingBonuses = []; }
                   const wantsReplay = r !== null && isHomer(r.kind) && !e.replayDone &&
-                    (e.perfectTiming || r.distanceFt >= SWING.replayMinFt || (s?.streak ?? 0) >= SWING.replayStreak);
+                    (e.perfectTiming || r.hitsJumbotron || r.hitsFoulPole || r.kind === "monster" ||
+                      r.distanceFt >= SWING.replayMinFt || (s?.streak ?? 0) >= SWING.replayStreak);
                   if (wantsReplay && r) {
                     e.replayDone = true;
                     e.flight = null;
@@ -607,6 +682,10 @@ export function App() {
                     e.replayShot = 0;
                     e.replayShotAt = 0;
                     e.replayLaunched = false;
+                    e.replayFinalePlayed = false;
+                    setReplayDist(0);
+                    sfx.swingWhoosh();
+                    sfx.crowdSwell(true);
                     e.swingT = 0;
                     e.phase = "replay";
                     e.phaseT = 0;
@@ -693,6 +772,9 @@ export function App() {
           replayT: e.replayT,
           customizeOrbit: e.customizeOrbit,
           customizeZoom: e.customizeZoom,
+          batterHand: (p?.slugger.handedness === "hand-left" ? "L" : "R") as "R" | "L",
+          combo: s?.streak ?? 0,
+          element: elementFor(p?.slugger ?? DEFAULT_SLUGGER),
         };
         renderer.draw(scene, rawDt);
       } catch (err) {
@@ -706,7 +788,7 @@ export function App() {
       window.removeEventListener("resize", onResize);
       renderer.dispose();
     };
-  }, [afterPlay, finishGame, resolvePlay, startPitch, syncHud]);
+  }, [afterPlay, finishGame, resolvePlay, showPopups, startPitch, syncHud]);
 
   // ---- input ----------------------------------------------------------
   const pointer = useRef<{ downAt: number; x: number; y: number; sx: number; sy: number; moved: boolean; customize?: boolean } | null>(null);
@@ -971,6 +1053,59 @@ export function App() {
           </div>
         )}
 
+        {/* Screenspace juice: impact flash / perfect chromatic edge /
+            HR vignette + speed lines. Never blocks the ball. */}
+        {fx && screen === "game" && (
+          <div
+            key={fx.id}
+            aria-hidden
+            className={`pointer-events-none absolute inset-0 z-20 ${
+              fx.kind === "perfect" ? "fx-perfect" : fx.kind === "hr" ? "fx-hr" : "fx-flash bg-white"
+            }`}
+            onAnimationEnd={() => setFx(null)}
+          />
+        )}
+        {fx?.kind === "hr" && screen === "game" && (
+          <div key={`sl-${fx.id}`} aria-hidden className="speed-lines pointer-events-none absolute inset-0 z-20" />
+        )}
+
+        {/* Bonus popup stack: every bonus, big and obvious, stacked
+            down the right edge clear of the ball's flight. */}
+        {popups.length > 0 && screen === "game" && (
+          <div aria-live="polite" className="pointer-events-none absolute right-2 top-[19%] z-20 flex w-[46%] max-w-[230px] flex-col items-end gap-1.5">
+            {popups.map((b, i) => (
+              <div
+                key={`${b.label}-${i}`}
+                className="bonus-pop rounded-xl bg-black/68 px-2.5 py-1.5 text-right shadow-lg backdrop-blur"
+                style={{ animationDelay: `${i * 0.13}s` }}
+              >
+                <span className="block text-[15px] font-black italic leading-none text-[#ffc61a] drop-shadow">
+                  {b.label}
+                </span>
+                <span className="mt-0.5 block text-[13px] font-black leading-none text-white">
+                  {b.detail}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* Replay letterbox + REPLAY bug + live distance counter */}
+        {replaying && screen === "game" && (
+          <>
+            <div aria-hidden className="pointer-events-none absolute inset-x-0 top-0 z-20 h-[7%] bg-black/92" />
+            <div aria-hidden className="pointer-events-none absolute inset-x-0 bottom-0 z-20 h-[7%] bg-black/92" />
+            <div className="pointer-events-none absolute left-3 top-[8.5%] z-20 flex items-center gap-2">
+              <span className="rounded bg-[#e63946] px-2 py-0.5 text-[11px] font-black italic tracking-widest text-white">
+                ▶ REPLAY
+              </span>
+              <span className="rounded bg-black/60 px-2 py-0.5 text-sm font-black tabular-nums text-[#ffc61a] backdrop-blur">
+                {replayDist} ft
+              </span>
+            </div>
+          </>
+        )}
+
         {screen === "menu" && (
           <div className="pointer-events-none absolute inset-x-0 top-12 z-10 px-4">
             <h1 className="text-center text-[34px] font-black italic leading-none tracking-tight drop-shadow-[0_4px_0_rgba(0,0,0,0.6)] sm:text-5xl">
@@ -1090,7 +1225,7 @@ export function App() {
                   </button>
                 </div>
                 <p className="mt-2 hidden text-center text-xs font-semibold text-white/70 min-[480px]:block">
-                  Drag / tilt / move to aim · tap, click or Space to swing · early pulls left, late pushes right · call your shot for +{SCORING.calledShotBonus}
+                  Drag / tilt / move to aim · tap, click or Space to swing · early drives right, perfect centre, late pushes left · call your shot for +{SCORING.calledShotBonus}
                 </p>
                 <p className="mt-1 text-center text-[10px] font-medium text-white/45">
                   Player model: “Baseball Player” by vinish.dev, CC BY 4.0 (recoloured)
@@ -1107,7 +1242,7 @@ export function App() {
                     <p className="text-xs font-bold text-white/90 drop-shadow">
                       {replaying
                         ? "Replay — tap anywhere to skip"
-                        : "Oval on the ball, tap as it crosses. Early pulls left, late pushes right."}
+                        : "Oval on the ball, tap as it crosses. Early drives right, perfect goes centre, late pushes left."}
                     </p>
                   )}
                   {hud?.mode !== "classic" && (
@@ -1155,9 +1290,9 @@ export function App() {
 
           {screen === "customize" && (
             <section aria-label="Customize your slugger" className="px-3 pb-safe">
-              <div className="mx-auto max-w-xl rounded-3xl bg-[#0b1e3a]/92 p-3 shadow-2xl backdrop-blur">
+              <div className="mx-auto max-w-xl rounded-3xl bg-[#0b1e3a]/92 p-2.5 shadow-2xl backdrop-blur">
                 <div className="flex items-center justify-between">
-                  <h2 className="text-xl font-black italic">YOUR SLUGGER</h2>
+                  <h2 className="text-lg font-black italic">YOUR SLUGGER</h2>
                   <span className="text-sm font-black text-[#ffc61a]">
                     ● {profile?.goldBalls.toLocaleString() ?? "…"}
                   </span>
@@ -1201,7 +1336,33 @@ export function App() {
                     </div>
                   </div>
                 )}
-                <div className="mt-3 flex gap-1.5 overflow-x-auto pb-1" role="tablist" aria-label="Customization categories">
+                {profile && activeSets(profile.slugger).length > 0 && (
+                  <div className="mt-2 flex gap-1.5 overflow-x-auto pb-0.5" aria-label="Gear set progress">
+                    {activeSets(profile.slugger).map(({ set, pieces, active, full }) => (
+                      <div
+                        key={set.id}
+                        className={`min-w-[132px] shrink-0 rounded-xl px-2 py-1.5 ${
+                          active ? "bg-[#ffc61a] text-[#451a03]" : "bg-white/10 text-white"
+                        }`}
+                      >
+                        <span className="block text-[11px] font-black leading-tight">
+                          {set.icon} {set.name} {pieces}/{set.items.length}
+                          {full ? " · FULL +2/+2" : active ? " · ACTIVE" : ` · ${set.need - pieces} to activate`}
+                        </span>
+                        <span className="mt-0.5 block text-[10px] font-bold leading-tight opacity-85">
+                          +{set.power} PWR +{set.contact} CON · {set.effect}
+                        </span>
+                        <span className="mt-1 block h-1.5 rounded bg-black/25">
+                          <span
+                            className={`block h-1.5 rounded ${active ? "bg-[#451a03]" : "bg-[#ffc61a]"}`}
+                            style={{ width: `${Math.round((pieces / set.items.length) * 100)}%` }}
+                          />
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <div className="mt-2 flex gap-1.5 overflow-x-auto pb-1" role="tablist" aria-label="Customization categories">
                   {CATEGORIES.map((c) => (
                     <button
                       key={c.id}
@@ -1218,7 +1379,7 @@ export function App() {
                     </button>
                   ))}
                 </div>
-                <div className="mt-2 grid max-h-[22vh] grid-cols-2 gap-2 overflow-y-auto pr-1 sm:grid-cols-3">
+                <div className="mt-2 grid max-h-[17vh] grid-cols-2 gap-2 overflow-y-auto pr-1 sm:grid-cols-3">
                   {categoryItems.map((item) => {
                     const owned = item.price === 0 || (profile?.unlocks.includes(item.id) ?? false);
                     const equipped = profile?.slugger[item.category] === item.id;
@@ -1254,6 +1415,11 @@ export function App() {
                           style={swatchStyle(item)}
                         />
                         <span className="mt-1.5 block text-sm font-black leading-tight">{item.name}</span>
+                        {setOfItem(item.id) && (
+                          <span className="mt-0.5 inline-block rounded-full bg-[#ffc61a]/20 px-1.5 py-px text-[10px] font-black text-[#ffc61a]">
+                            {setOfItem(item.id)?.icon} {setOfItem(item.id)?.name}
+                          </span>
+                        )}
                         <span className="block text-xs font-bold text-white/75">
                           {equipped
                             ? "Equipped ✓"
@@ -1269,8 +1435,8 @@ export function App() {
                     );
                   })}
                 </div>
-                <p className="mt-2 text-center text-xs font-semibold text-white/65">
-                  Gear changes Power &amp; Contact. Gold Balls come only from playing.
+                <p className="mt-1.5 text-center text-[11px] font-semibold text-white/65">
+                  Gear changes Power &amp; Contact — match 3 set pieces for special bonuses. Gold Balls only, earned by playing.
                 </p>
                 <button
                   type="button"

@@ -35,6 +35,9 @@ export const SCORING = {
   monsterBonus: 500,
   calledShotBonus: 300,
   cycleBonus: 1000,
+  /** Carry that counts as out of the park (bonus on top of the homer). */
+  outOfParkFt: 450,
+  outOfParkBonus: 250,
   duelTarget: 3000,
 } as const;
 

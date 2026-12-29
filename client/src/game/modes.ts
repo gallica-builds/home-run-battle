@@ -26,13 +26,25 @@ export interface ModeState {
   calledShot: -1 | 0 | 1 | null;
   /** HR direction bits for the cycle (1 left, 2 centre, 4 right). */
   cycleMask: number;
+  /** Active gear-set ids whose gameplay effects fire (see catalog SETS). */
+  effects: string[];
+  /** Every bonus the last swing earned, for the big popup stack. */
+  lastBonuses: Bonus[];
 }
 
-export function newModeState(mode: ModeId): ModeState {
+export interface Bonus {
+  label: string;
+  /** Display detail, e.g. "+500" or "HR +1". */
+  detail: string;
+  points: number;
+}
+
+export function newModeState(mode: ModeId, effects: string[] = []): ModeState {
   return {
     mode, score: 0, outs: 0, streak: 0, homeRuns: 0, swings: 0, hits: 0,
     longestFt: 0, cpuScore: 0, cpuStreak: 0, finished: false, won: false,
     lastPoints: 0, lastNote: "", calledShot: null, cycleMask: 0,
+    effects, lastBonuses: [],
   };
 }
 
@@ -46,7 +58,7 @@ export function setCalledShot(state: ModeState, dir: -1 | 0 | 1 | null): ModeSta
 
 /** Apply one resolved swing (or a taken pitch: result = null). */
 export function applySwing(state: ModeState, result: SwingResult | null): ModeState {
-  const s = { ...state, lastPoints: 0, lastNote: "" };
+  const s = { ...state, lastPoints: 0, lastNote: "", lastBonuses: [] as Bonus[] };
   if (s.finished) return s;
   if (result) {
     s.swings += 1;
@@ -70,6 +82,15 @@ export function applySwing(state: ModeState, result: SwingResult | null): ModeSt
     s.lastNote = homer && call !== null && call === zone
       ? "Called it!"
       : result?.label ?? "Taken pitch";
+    if (result && homer) {
+      s.lastBonuses.push({ label: "HOME RUN", detail: `${result.distanceFt} ft`, points: 0 });
+      if (result.hitsJumbotron) s.lastBonuses.push({ label: "BOARD HIT!", detail: "off the Jumbotron", points: 0 });
+      if (result.hitsFoulPole) s.lastBonuses.push({ label: "OFF THE POLE!", detail: "fair ball", points: 0 });
+      if (result.distanceFt >= SCORING.outOfParkFt) s.lastBonuses.push({ label: "OUT OF THE PARK!", detail: `${result.distanceFt} ft`, points: 0 });
+      if (call !== null && call === zone) s.lastBonuses.push({ label: "CALLED SHOT!", detail: "you called it", points: 0 });
+    } else if (result?.hitsWall) {
+      s.lastBonuses.push({ label: "OFF THE WALL!", detail: `${result.distanceFt} ft`, points: 0 });
+    }
     return s;
   }
 
@@ -83,6 +104,13 @@ export function applySwing(state: ModeState, result: SwingResult | null): ModeSt
       s.streak += 1;
       s.lastPoints = 1;
       s.lastNote = "Homer — that counts";
+      if (result) {
+        s.lastBonuses.push({ label: result.kind === "monster" ? "MONSTER SHOT!" : "HOME RUN", detail: "HR +1", points: 0 });
+        if (result.hitsJumbotron) s.lastBonuses.push({ label: "BOARD HIT!", detail: "counts as a homer", points: 0 });
+        if (result.hitsFoulPole) s.lastBonuses.push({ label: "OFF THE POLE!", detail: "counts as a homer", points: 0 });
+        if (result.distanceFt >= SCORING.outOfParkFt) s.lastBonuses.push({ label: "OUT OF THE PARK!", detail: `${result.distanceFt} ft`, points: 0 });
+        if (s.streak >= 2) s.lastBonuses.push({ label: `COMBO ×${s.streak}`, detail: "keep it rolling", points: 0 });
+      }
     } else {
       s.outs += 1;
       s.streak = 0;
@@ -97,36 +125,53 @@ export function applySwing(state: ModeState, result: SwingResult | null): ModeSt
     return s;
   }
 
-  // Arcade & Duel share the points model.
+  // Arcade & Duel share the points model. Every bonus is itemised in
+  // lastBonuses so the popup stack can show exactly what paid out —
+  // board, pole, out of the park, cycle, called shot, combo, wall and
+  // gear-set effects are never silent.
   let points = 0;
+  const fx = (id: string) => s.effects.includes(id);
+  const add = (label: string, pts: number) => {
+    points += pts;
+    s.lastBonuses.push({ label, detail: `+${pts}`, points: pts });
+  };
   if (result && hit) {
     s.hits += 1;
     points = Math.round(result.distanceFt / 2);
+    s.lastBonuses.push({
+      label: homer ? "HOME RUN" : "DISTANCE",
+      detail: `${result.distanceFt} ft · +${points}`,
+      points,
+    });
     if (homer) {
       s.homeRuns += 1;
       s.streak += 1;
-      const bonus = SCORING.hrBonusBase * s.streak;
-      points += bonus;
-      s.lastNote = `HR bonus +${bonus}`;
-      if (result.kind === "monster") {
-        points += SCORING.monsterBonus;
-        s.lastNote += ` · Monster +${SCORING.monsterBonus}`;
+      let bonus = SCORING.hrBonusBase * s.streak;
+      if (fx("flame") && s.streak >= 2) bonus += 50 * s.streak;
+      add(s.streak >= 2 ? `🔥 COMBO ×${s.streak}` : "HR BONUS", bonus);
+      if (fx("flame") && s.streak >= 2) {
+        s.lastBonuses.push({ label: "🔥 Inferno set", detail: `combo +${50 * s.streak} extra`, points: 0 });
+      }
+      if (result.kind === "monster") add("MONSTER SHOT!", SCORING.monsterBonus);
+      if (result.distanceFt >= SCORING.outOfParkFt) {
+        add("OUT OF THE PARK!", SCORING.outOfParkBonus + (fx("carbon") ? 250 : 0));
+        if (fx("carbon")) s.lastBonuses.push({ label: "🖤 Carbon set", detail: "+250 extra", points: 0 });
       }
       if (result.hitsJumbotron) {
-        points += SCORING.jumbotronBonus;
-        s.lastNote += ` · Jumbotron +${SCORING.jumbotronBonus}!`;
+        add("BOARD HIT!", SCORING.jumbotronBonus + (fx("camo") ? 150 : 0));
+        if (fx("camo")) s.lastBonuses.push({ label: "🌿 Camo set", detail: "+150 extra", points: 0 });
       }
       if (result.hitsFoulPole) {
-        points += SCORING.foulPoleBonus;
-        s.lastNote += ` · Foul pole +${SCORING.foulPoleBonus}!`;
+        add("OFF THE POLE!", SCORING.foulPoleBonus + (fx("camo") ? 150 : 0));
+        if (fx("camo")) s.lastBonuses.push({ label: "🌿 Camo set", detail: "+150 extra", points: 0 });
       }
       if (call !== null && call === zone) {
-        points += SCORING.calledShotBonus;
-        s.lastNote += ` · Called shot +${SCORING.calledShotBonus}!`;
+        add("CALLED SHOT!", SCORING.calledShotBonus * (fx("checker") ? 2 : 1));
+        if (fx("checker")) s.lastBonuses.push({ label: "🏁 Checker set", detail: "called shot doubled", points: 0 });
       }
       if (s.cycleMask === 7) {
-        points += SCORING.cycleBonus;
-        s.lastNote += ` · CYCLE +${SCORING.cycleBonus}!`;
+        add("CYCLE! ◀ ● ▶", SCORING.cycleBonus + (fx("neon") ? 500 : 0));
+        if (fx("neon")) s.lastBonuses.push({ label: "⚡ Neon set", detail: "+500 extra", points: 0 });
         s.cycleMask = 0;
       }
     } else {
@@ -137,12 +182,19 @@ export function applySwing(state: ModeState, result: SwingResult | null): ModeSt
       // the ball hit — the wall pays a bonus on top.
       s.streak = 0;
       if (result.hitsWall) {
-        points += SCORING.wallBonus;
-        s.lastNote = `Off the wall +${SCORING.wallBonus} · no out`;
+        add("OFF THE WALL!", SCORING.wallBonus * (fx("stars") ? 2 : 1));
+        if (fx("stars")) s.lastBonuses.push({ label: "⭐ All-Star set", detail: "wall bonus doubled", points: 0 });
+        s.lastNote = "Off the wall · no out";
       } else {
         s.lastNote = "Fair hit — points banked, no out";
       }
     }
+    if (fx("gold") && points > 0) {
+      const extra = Math.round(points * 0.1);
+      points += extra;
+      s.lastBonuses.push({ label: "👑 Midas set", detail: `+${extra} (10%)`, points: extra });
+    }
+    s.lastNote = s.lastBonuses.map((b) => `${b.label} ${b.detail}`).join(" · ");
   } else {
     s.streak = 0;
     if (s.mode === "arcade") s.outs += 1;

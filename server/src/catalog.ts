@@ -11,9 +11,9 @@
 // Balls earned by playing — there are no real-money purchases.
 
 export type Category =
-  | "skin" | "hairStyle" | "hairColor" | "face"
-  | "jersey" | "pants" | "cleats" | "glasses" | "eyePatch"
-  | "helmet" | "bat" | "gloves" | "wristbands" | "sponsor" | "stadium";
+  | "handedness" | "skin" | "body" | "hairStyle" | "hairColor" | "face" | "facialHair"
+  | "jersey" | "jerseyNumber" | "nameplate" | "pants" | "cleats" | "glasses" | "eyePatch"
+  | "helmet" | "bat" | "tape" | "gloves" | "wristbands" | "sleeves" | "sponsor" | "stadium";
 
 export interface Item {
   id: string;
@@ -26,6 +26,8 @@ export interface Item {
   pattern?: string;
   /** Fictional sponsor brand id (sponsor category only). */
   brand?: string;
+  /** Printed text (jersey number / nameplate categories). */
+  text?: string;
   power: number; // stat modifiers (equipment only, else 0)
   contact: number;
 }
@@ -40,20 +42,27 @@ const item = (
 // wristbands / sponsor carry the stat boosts; appearance categories
 // follow. Stadiums are selected from the main menu, not this tab list.
 export const CATEGORIES: { id: Category; label: string }[] = [
+  { id: "handedness", label: "Batting side" },
   { id: "bat", label: "Bat" },
+  { id: "tape", label: "Bat tape" },
   { id: "helmet", label: "Hat" },
   { id: "jersey", label: "Jersey" },
+  { id: "jerseyNumber", label: "Number" },
+  { id: "nameplate", label: "Nameplate" },
   { id: "pants", label: "Pants" },
   { id: "cleats", label: "Shoes" },
   { id: "gloves", label: "Gloves" },
   { id: "wristbands", label: "Wristbands" },
+  { id: "sleeves", label: "Sleeves" },
   { id: "sponsor", label: "Sponsor" },
   { id: "glasses", label: "Glasses" },
   { id: "eyePatch", label: "Eye patch" },
+  { id: "body", label: "Body" },
   { id: "skin", label: "Skin" },
   { id: "hairStyle", label: "Hair" },
   { id: "hairColor", label: "Hair colour" },
   { id: "face", label: "Face" },
+  { id: "facialHair", label: "Facial hair" },
 ];
 
 export const CATALOG: Item[] = [
@@ -181,6 +190,141 @@ export const CATALOG: Item[] = [
   item("bat-lightning", "bat", "Lightning bat", 3400, "#1e3a8a", "#fde047", 8, 5, "lightning"),
   item("bat-gold", "bat", "Golden slugger", 4000, "#fbbf24", "#92400e", 9, 5, "stripe"),
 
+
+  // ---- Expanded wardrobe: batting side, body, tape, sleeves, numbers,
+  // nameplates, facial hair and many more designs per slot. All Gold
+  // Balls only; stat nudges keep gear meaningful without pay-to-win.
+  item("hand-right", "handedness", "Right-handed batter", 0, "#1d4ed8", "#f8fafc"),
+  item("hand-left", "handedness", "Left-handed batter", 0, "#c81e3a", "#f8fafc"),
+  // Body types (render scale + stat trade-offs)
+  item("body-athletic", "body", "Athletic build", 0, "#334155", "#f8fafc", 0, 0),
+  item("body-lean", "body", "Lean & quick", 300, "#0f766e", "#fde68a", -1, 2),
+  item("body-bulky", "body", "Powerhouse frame", 600, "#7f1d1d", "#fbbf24", 3, -1),
+  item("body-tall", "body", "Tall tower", 500, "#1e3a8a", "#f8fafc", 2, 0),
+  item("body-compact", "body", "Compact sparkplug", 400, "#b45309", "#f8fafc", 0, 2),
+  item("body-heavy", "body", "Heavy hitter", 900, "#18181b", "#f59e0b", 4, -1),
+  // Extra skin tones
+  item("skin-6", "skin", "Porcelain", 0, "#f7dcc0"),
+  item("skin-7", "skin", "Warm sand", 0, "#eec39a"),
+  item("skin-8", "skin", "Olive", 0, "#c99a68"),
+  item("skin-9", "skin", "Chestnut", 0, "#96603a"),
+  item("skin-10", "skin", "Espresso", 0, "#40240f"),
+  // Extra hair styles (accessory meshes in the renderer)
+  item("hair-bun", "hairStyle", "Top bun", 350, "#222222"),
+  item("hair-ponytail", "hairStyle", "Ponytail", 350, "#222222"),
+  item("hair-flattop", "hairStyle", "Flat top", 300, "#222222"),
+  item("hair-curly", "hairStyle", "Curly mop", 400, "#222222"),
+  item("hair-mullet", "hairStyle", "Mullet", 450, "#222222"),
+  item("hair-sidepart", "hairStyle", "Side part", 250, "#222222"),
+  item("hair-braids", "hairStyle", "Braids", 550, "#222222"),
+  item("hair-fauxhawk", "hairStyle", "Faux hawk", 400, "#222222"),
+  // Extra hair colours
+  item("hc-auburn", "hairColor", "Auburn", 200, "#7c2d12"),
+  item("hc-teal", "hairColor", "Teal", 500, "#0f766e"),
+  item("hc-purple", "hairColor", "Violet", 500, "#7c3aed"),
+  item("hc-green", "hairColor", "Slime green", 500, "#65a30d"),
+  item("hc-orange", "hairColor", "Traffic orange", 450, "#ea580c"),
+  item("hc-white", "hairColor", "Platinum white", 600, "#f8fafc"),
+  item("hc-rainbow", "hairColor", "Rainbow streaks", 900, "#ec4899"),
+  // Faces
+  item("face-smirk", "face", "Smirk", 250, "#f2c79b"),
+  item("face-grit", "face", "Gritted teeth", 350, "#f2c79b"),
+  item("face-calm", "face", "Ice calm", 300, "#f2c79b"),
+  item("face-shout", "face", "Battle shout", 450, "#f2c79b"),
+  // Facial hair (accessory meshes; colour follows hair colour)
+  item("fh-none", "facialHair", "Clean shaven", 0, "transparent"),
+  item("fh-stubble", "facialHair", "Stubble", 200, "#3a2a1c"),
+  item("fh-moustache", "facialHair", "Moustache", 300, "#3a2a1c"),
+  item("fh-goatee", "facialHair", "Goatee", 350, "#3a2a1c"),
+  item("fh-fullbeard", "facialHair", "Full beard", 500, "#3a2a1c"),
+  item("fh-mutton", "facialHair", "Mutton chops", 550, "#3a2a1c"),
+  item("fh-handlebar", "facialHair", "Handlebar", 650, "#3a2a1c"),
+  // Jersey numbers + nameplates (printed on the back)
+  ...["7", "3", "9", "13", "21", "27", "34", "42", "55", "99", "00", "1"].map((n, i) => ({
+    ...item(`num-${n}`, "jerseyNumber", `Number ${n}`, i === 0 ? 0 : 150 + i * 40, "#1d4ed8", "#f8fafc"),
+    text: n,
+  })),
+  ...["SLUGGER", "ACE", "ROCKET", "CAPTAIN", "COMET", "TITAN", "VIPER", "LEGEND", "NO MERCY", "KING"].map((n, i) => ({
+    ...item(`name-${n.toLowerCase().replace(/ /g, "-")}`, "nameplate", `“${n}” nameplate`, i === 0 ? 0 : 250 + i * 60, "#c81e3a", "#ffd23e"),
+    text: n,
+  })),
+  // Bat tape / grip designs
+  item("tape-classic", "tape", "Classic black tape", 0, "#18181b", "#f8fafc", 0, 0, "solid"),
+  item("tape-red", "tape", "Rally red tape", 250, "#dc2626", "#ffffff", 0, 1, "hoops"),
+  item("tape-camo", "tape", "Camo grip tape", 450, "#3f6212", "#1a2e05", 1, 1, "camo"),
+  item("tape-neon", "tape", "Neon grip tape", 600, "#22d3ee", "#0f172a", 1, 2, "neon"),
+  item("tape-flames", "tape", "Flame tape", 750, "#7f1d1d", "#fb923c", 2, 1, "flames"),
+  item("tape-checker", "tape", "Checker tape", 650, "#18181b", "#f8fafc", 1, 2, "checker"),
+  item("tape-gold", "tape", "Gold foil tape", 1200, "#f59e0b", "#78350f", 2, 2, "stripe"),
+  item("tape-rainbow", "tape", "Rainbow tape", 900, "#ec4899", "#22d3ee", 1, 3, "gradient"),
+  // Compression sleeves
+  item("sleeves-team", "sleeves", "Team sleeves", 0, "#1d4ed8", "#f8fafc", 0, 0, "solid"),
+  item("sleeves-white", "sleeves", "White sleeves", 200, "#f8fafc", "#1d4ed8", 0, 1, "solid"),
+  item("sleeves-black", "sleeves", "Blackout sleeves", 400, "#18181b", "#3f3f46", 1, 1, "carbon"),
+  item("sleeves-red", "sleeves", "Crimson sleeves", 450, "#b91c1c", "#f8fafc", 1, 1, "hoops"),
+  item("sleeves-neon", "sleeves", "Neon sleeves", 700, "#a3e635", "#18181b", 2, 1, "neon"),
+  item("sleeves-flames", "sleeves", "Flame sleeves", 900, "#18181b", "#f97316", 2, 2, "flames"),
+  item("sleeves-camo", "sleeves", "Camo sleeves", 800, "#3f6212", "#1a2e05", 2, 1, "camo"),
+  item("sleeves-checker", "sleeves", "Checker sleeves", 750, "#f8fafc", "#18181b", 1, 2, "checker"),
+  item("sleeves-gradient", "sleeves", "Aurora sleeves", 1000, "#0ea5e9", "#a855f7", 2, 2, "gradient"),
+  item("sleeves-gold", "sleeves", "Gold sleeves", 1400, "#f59e0b", "#78350f", 3, 2, "stripe"),
+  // More jerseys
+  item("jersey-green", "jersey", "Emerald pinstripe", 350, "#065f46", "#f8fafc", 1, 1, "pinstripe"),
+  item("jersey-purple", "jersey", "Royal purple", 500, "#581c87", "#fbbf24", 2, 1, "sash"),
+  item("jersey-orange", "jersey", "Blaze orange", 550, "#ea580c", "#18181b", 2, 1, "hoops"),
+  item("jersey-sky", "jersey", "Sky blue", 450, "#38bdf8", "#0c4a6e", 1, 2, "gradient"),
+  item("jersey-pink", "jersey", "Bubblegum", 650, "#ec4899", "#fdf2f8", 2, 2, "hoops"),
+  item("jersey-neon", "jersey", "Neon circuit", 1300, "#0f172a", "#22d3ee", 3, 3, "neon"),
+  item("jersey-stars", "jersey", "Star spangled", 1100, "#1e3a8a", "#fbbf24", 3, 2, "stars"),
+  item("jersey-lightning", "jersey", "Lightning front", 1500, "#1e293b", "#fde047", 4, 2, "lightning"),
+  item("jersey-carbon", "jersey", "Carbon fibre", 1600, "#18181b", "#52525b", 4, 3, "carbon"),
+  item("jersey-flag", "jersey", "Flag jersey", 1700, "#f8fafc", "#c81e3a", 4, 3, "flag"),
+  // More pants
+  item("pants-navy", "pants", "Navy legs", 300, "#1e3a8a", "#f8fafc", 1, 0, "solid"),
+  item("pants-red", "pants", "Crimson legs", 450, "#991b1b", "#f8fafc", 1, 1, "stripe"),
+  item("pants-neon", "pants", "Neon legs", 1100, "#0f172a", "#a3e635", 3, 2, "neon"),
+  item("pants-stars", "pants", "Star legs", 1000, "#1e3a8a", "#fbbf24", 2, 2, "stars"),
+  item("pants-gold", "pants", "Gold legs", 1800, "#f59e0b", "#78350f", 3, 3, "pinstripe"),
+  item("pants-leopard", "pants", "Leopard legs", 1300, "#d97706", "#451a03", 3, 2, "leopard"),
+  // More shoes
+  item("cleats-blue", "cleats", "Royal blue", 300, "#1d4ed8", "#f8fafc", 1, 0, "stripe"),
+  item("cleats-white", "cleats", "Clean whites", 400, "#f8fafc", "#cbd5e1", 0, 2, "solid"),
+  item("cleats-camo", "cleats", "Camo cleats", 900, "#3f6212", "#1a2e05", 2, 2, "camo"),
+  item("cleats-stars", "cleats", "Star runners", 1000, "#1e3a8a", "#fbbf24", 2, 2, "stars"),
+  item("cleats-lightning", "cleats", "Lightning kicks", 1500, "#1e293b", "#fde047", 4, 2, "lightning"),
+  item("cleats-carbon", "cleats", "Carbon racers", 1600, "#18181b", "#52525b", 3, 3, "carbon"),
+  // More hats / helmets
+  item("cap-black", "helmet", "Black cap", 300, "#18181b", "#f8fafc", 1, 1, "stripe"),
+  item("cap-green", "helmet", "Green cap", 350, "#065f46", "#f8fafc", 1, 2, "stripe"),
+  item("helmet-navy", "helmet", "Navy shell", 450, "#1e3a8a", "#f8fafc", 1, 2, "stripe"),
+  item("helmet-neon", "helmet", "Neon dome", 1200, "#0f172a", "#22d3ee", 3, 2, "neon"),
+  item("helmet-camo", "helmet", "Camo dome", 1000, "#3f6212", "#1a2e05", 2, 2, "camo"),
+  item("helmet-lightning", "helmet", "Lightning dome", 1500, "#1e293b", "#fde047", 3, 3, "lightning"),
+  item("helmet-carbon", "helmet", "Carbon dome", 1600, "#18181b", "#52525b", 3, 3, "carbon"),
+  item("cap-backwards", "helmet", "Backwards cap", 600, "#c81e3a", "#ffd23e", 2, 1, "sash"),
+  // More bats
+  item("bat-blue", "bat", "Royal blue barrel", 900, "#1d4ed8", "#f8fafc", 3, 2, "stripe"),
+  item("bat-red", "bat", "Crimson barrel", 1000, "#b91c1c", "#f8fafc", 4, 1, "stripe"),
+  item("bat-camo", "bat", "Camo barrel", 2000, "#3f6212", "#1a2e05", 6, 3, "camo"),
+  item("bat-checker", "bat", "Checker barrel", 2100, "#f8fafc", "#18181b", 6, 4, "checker"),
+  item("bat-gradient", "bat", "Sunset barrel", 2600, "#7c2d12", "#fbbf24", 7, 4, "gradient"),
+  item("bat-stars", "bat", "Star barrel", 3000, "#1e3a8a", "#fbbf24", 8, 4, "stars"),
+  item("bat-leopard", "bat", "Leopard barrel", 3200, "#d97706", "#451a03", 8, 5, "leopard"),
+  // More gloves / bands / glasses / patches
+  item("gloves-blue", "gloves", "Royal grip", 350, "#1d4ed8", "#f8fafc", 0, 1, "stripe"),
+  item("gloves-camo", "gloves", "Camo grip", 850, "#3f6212", "#1a2e05", 1, 2, "camo"),
+  item("gloves-checker", "gloves", "Checker grip", 900, "#f8fafc", "#18181b", 2, 2, "checker"),
+  item("bands-blue", "wristbands", "Royal bands", 250, "#1d4ed8", "#f8fafc", 0, 1, "hoops"),
+  item("bands-flames", "wristbands", "Flame bands", 850, "#7f1d1d", "#fb923c", 2, 1, "flames"),
+  item("bands-camo", "wristbands", "Camo bands", 700, "#3f6212", "#1a2e05", 1, 2, "camo"),
+  item("glasses-aviator", "glasses", "Aviators", 550, "#b45309", undefined, 1, 1),
+  item("glasses-neon", "glasses", "Neon visor", 850, "#22d3ee", undefined, 1, 3),
+  item("glasses-heart", "glasses", "Heart shades", 950, "#ec4899", undefined, 2, 2),
+  item("glasses-mono", "glasses", "Monocle", 1200, "#f59e0b", undefined, 2, 3),
+  item("patch-star", "eyePatch", "Star patch", 700, "#1e3a8a", "#fbbf24", 2, 1),
+  item("patch-flame", "eyePatch", "Flame patch", 850, "#7f1d1d", "#fb923c", 2, 2),
+  item("patch-gold", "eyePatch", "Gold patch", 1400, "#f59e0b", "#78350f", 3, 2),
+
   // Stadiums — unlocked with Gold Balls, selected from the main menu.
   // Geometry/palette live in client/src/game/stadiums.ts (ids must match).
   item("stadium-slugger", "stadium", "Slugger Park", 0, "#14532d", "#e8c832"),
@@ -189,6 +333,13 @@ export const CATALOG: Item[] = [
 ];
 
 export const DEFAULT_SLUGGER: Record<Category, string> = {
+  handedness: "hand-right",
+  body: "body-athletic",
+  facialHair: "fh-none",
+  jerseyNumber: "num-7",
+  nameplate: "name-slugger",
+  tape: "tape-classic",
+  sleeves: "sleeves-team",
   skin: "skin-3",
   hairStyle: "hair-spiky",
   hairColor: "hc-black",
@@ -210,7 +361,81 @@ export function findItem(id: string): Item | undefined {
   return CATALOG.find((i) => i.id === id);
 }
 
-/** Power/Contact derived from equipped gear. Base 10/10 like a rookie. */
+/* Themed gear sets: equip enough matching pieces and the set wakes up —
+   bonus Power/Contact on top of the pieces, plus a gameplay effect that
+   fires in Arcade/Duel (see modes.ts). Full set = extra stats. */
+export interface GearSet {
+  id: string;
+  name: string;
+  icon: string;
+  items: string[];
+  /** Pieces needed to activate the effect. */
+  need: number;
+  power: number;
+  contact: number;
+  /** Gameplay effect, shown in the shop and when it fires. */
+  effect: string;
+}
+
+export const SETS: GearSet[] = [
+  {
+    id: "flame", name: "Inferno Set", icon: "🔥", need: 3, power: 3, contact: 0,
+    items: ["jersey-flames", "pants-flames", "cleats-flames", "gloves-flames", "helmet-flame", "bat-flame", "tape-flames", "sleeves-flames", "bands-flames"],
+    effect: "Combo HR bonus +50 per streak level",
+  },
+  {
+    id: "gold", name: "Midas Set", icon: "👑", need: 3, power: 2, contact: 2,
+    items: ["jersey-gold", "pants-gold", "cleats-gold", "gloves-gold", "helmet-gold", "bat-gold", "tape-gold", "sleeves-gold", "bands-gold"],
+    effect: "+10% points on every scoring hit",
+  },
+  {
+    id: "checker", name: "Checker Set", icon: "🏁", need: 3, power: 0, contact: 3,
+    items: ["jersey-checker", "pants-checker", "cleats-checker", "helmet-checker", "bands-checker", "tape-checker", "sleeves-checker", "gloves-checker", "bat-checker"],
+    effect: "Called-shot bonus doubled",
+  },
+  {
+    id: "neon", name: "Neon Set", icon: "⚡", need: 3, power: 2, contact: 1,
+    items: ["jersey-neon", "pants-neon", "cleats-neon", "gloves-neon", "helmet-neon", "bat-neon", "tape-neon", "sleeves-neon", "bands-neon"],
+    effect: "Cycle bonus +500 extra",
+  },
+  {
+    id: "camo", name: "Camo Set", icon: "🌿", need: 3, power: 1, contact: 2,
+    items: ["jersey-camo", "pants-camo", "cleats-camo", "helmet-camo", "bat-camo", "tape-camo", "sleeves-camo", "gloves-camo", "bands-camo"],
+    effect: "Board & pole bonuses +150 extra",
+  },
+  {
+    id: "carbon", name: "Carbon Set", icon: "🖤", need: 3, power: 3, contact: 1,
+    items: ["jersey-carbon", "cleats-carbon", "helmet-carbon", "bat-carbon", "sleeves-black", "gloves-black"],
+    effect: "Out-of-the-park bonus +250 extra",
+  },
+  {
+    id: "stars", name: "All-Star Set", icon: "⭐", need: 3, power: 1, contact: 3,
+    items: ["jersey-stars", "pants-stars", "cleats-stars", "helmet-stars", "bat-stars"],
+    effect: "Wall bonus doubled",
+  },
+];
+
+export interface SetProgress {
+  set: GearSet;
+  pieces: number;
+  active: boolean;
+  full: boolean;
+}
+
+export function activeSets(slugger: Record<string, string>): SetProgress[] {
+  const equipped = new Set(Object.values(slugger));
+  return SETS.map((set) => {
+    const pieces = set.items.filter((id) => equipped.has(id)).length;
+    return { set, pieces, active: pieces >= set.need, full: pieces >= set.items.length };
+  }).filter((p) => p.pieces > 0);
+}
+
+export function setOfItem(itemId: string): GearSet | undefined {
+  return SETS.find((s) => s.items.includes(itemId));
+}
+
+/** Power/Contact derived from equipped gear + active set bonuses.
+ *  Base 10/10 like a rookie. */
 export function sluggerStats(slugger: Record<string, string>): { power: number; contact: number } {
   let power = 10;
   let contact = 10;
@@ -219,6 +444,13 @@ export function sluggerStats(slugger: Record<string, string>): { power: number; 
     if (it) {
       power += it.power;
       contact += it.contact;
+    }
+  }
+  for (const p of activeSets(slugger)) {
+    if (p.active) {
+      power += p.set.power;
+      contact += p.set.contact;
+      if (p.full) { power += 2; contact += 2; }
     }
   }
   return { power, contact };
@@ -238,4 +470,20 @@ export function rankFor(points: number): { name: string; nextAt: number | null }
   for (const r of RANKS) if (points >= r.at) current = r;
   const next = RANKS.find((r) => r.at > points);
   return { name: current.name, nextAt: next ? next.at : null };
+}
+
+/** Elemental aura from equipped gear: an active themed set wins, else
+ *  the bat's design carries it. Drives trail/flame/burst colours. */
+export type Element = "fire" | "lightning" | "ice" | "gold" | "none";
+export function elementFor(slugger: Record<string, string>): Element {
+  const active = activeSets(slugger).filter((p) => p.active).map((p) => p.set.id);
+  if (active.includes("flame")) return "fire";
+  if (active.includes("neon") || active.includes("carbon")) return "lightning";
+  if (active.includes("gold")) return "gold";
+  const bat = findItem(slugger.bat ?? "");
+  if (bat?.pattern === "flames") return "fire";
+  if (bat?.pattern === "lightning" || bat?.pattern === "neon") return "lightning";
+  if (bat?.pattern === "gradient") return "ice";
+  if (bat?.id === "bat-gold") return "gold";
+  return "none";
 }

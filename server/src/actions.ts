@@ -170,6 +170,11 @@ export const Actions = {
         gold = args.won ? 220 + Math.round(args.score / 25) : 40 + Math.round(args.score / 40);
         rank = args.won ? 60 : 12;
       }
+      // Sponsor deal pays a per-game appearance bonus in Gold Balls.
+      const sponsor = findItem(profile.slugger.sponsor ?? "");
+      if (sponsor && sponsor.price > 0 && args.mode !== "training") {
+        gold += sponsor.power * 4 + sponsor.contact * 3;
+      }
       gold = Math.max(0, Math.min(gold, 1500));
       rank = Math.max(0, Math.min(rank, 300));
 

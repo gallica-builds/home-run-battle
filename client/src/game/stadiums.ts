@@ -30,11 +30,11 @@ export const STADIUMS: StadiumConfig[] = [
   {
     id: "stadium-slugger",
     name: "Slugger Park",
-    blurb: "Dusk downtown · balanced 367 ft centre",
-    wallCentreM: 112,
-    wallPoleM: 99,
+    blurb: "Dusk downtown · 330 down the lines, 376 alleys, 405 centre",
+    wallCentreM: 123.4,
+    wallPoleM: 100.6,
     wallHeightM: 4.2,
-    board: { x: 0, y: 17, z: 122, w: 30, h: 13, depth: 2 },
+    board: { x: 0, y: 17, z: 134, w: 30, h: 13, depth: 2 },
     palette: {
       skyTop: "#2456a0", skyMid: "#6fa3d4", skyLow: "#f2cd97",
       grass: "#2f8340", grassDark: "#276e35",
@@ -47,11 +47,11 @@ export const STADIUMS: StadiumConfig[] = [
   {
     id: "stadium-harbor",
     name: "Harbor Day Park",
-    blurb: "Sunny short porch · 341 ft centre, low wall, board in left",
-    wallCentreM: 104,
-    wallPoleM: 92,
+    blurb: "Sunny short porch · 315 lines, 357 alleys, 385 centre, low wall",
+    wallCentreM: 117.3,
+    wallPoleM: 96.0,
     wallHeightM: 3.2,
-    board: { x: -21, y: 14.5, z: 111, w: 26, h: 11, depth: 2 },
+    board: { x: -24, y: 14.5, z: 120, w: 26, h: 11, depth: 2 },
     palette: {
       skyTop: "#2f7fd0", skyMid: "#8ec9ee", skyLow: "#eaf6ff",
       grass: "#37984c", grassDark: "#2c7d3e",
@@ -64,11 +64,11 @@ export const STADIUMS: StadiumConfig[] = [
   {
     id: "stadium-neon",
     name: "Neon Dome",
-    blurb: "Night dome · deep 394 ft centre, high wall, board way up",
-    wallCentreM: 120,
-    wallPoleM: 104,
-    wallHeightM: 5.5,
-    board: { x: 0, y: 21, z: 132, w: 34, h: 14, depth: 2 },
+    blurb: "Night dome · 340 lines, 386 alleys, 415 centre, high wall",
+    wallCentreM: 126.5,
+    wallPoleM: 103.6,
+    wallHeightM: 4.6,
+    board: { x: 0, y: 21, z: 140, w: 34, h: 14, depth: 2 },
     palette: {
       skyTop: "#070d24", skyMid: "#16264d", skyLow: "#3b2a63",
       grass: "#256b38", grassDark: "#1d5730",
@@ -87,10 +87,16 @@ export function stadiumById(id: string | undefined): StadiumConfig {
 }
 
 /** Wall radius (m) at a spray angle: deep centre, short poles, one
- *  continuous curve between them. */
+ *  continuous curve between them. The painted distance markers sit at
+ *  -45/-22.5/0/+22.5/+45 degrees and read exactly this radius in feet,
+ *  so the numbers on the wall are the park's real dimensions (Slugger
+ *  Park: 330 lines, 376 alleys, 405 centre) — never decoration. */
+export const MARKER_ANGLES = [-45, -22.5, 0, 22.5, 45] as const;
+export const markerFeet = (deg: number, stadium: StadiumConfig): number =>
+  Math.round(wallRadiusAt(deg, stadium) * 3.281);
 export function wallRadiusAt(sprayDeg: number, stadium: StadiumConfig = DEFAULT_STADIUM): number {
   const t = Math.min(1, Math.abs(sprayDeg) / 45);
-  return stadium.wallCentreM - (stadium.wallCentreM - stadium.wallPoleM) * Math.pow(t, 1.8);
+  return stadium.wallCentreM - (stadium.wallCentreM - stadium.wallPoleM) * Math.pow(t, 1.35);
 }
 
 /** Foul-pole position in logic metres (on the 45° lines). */

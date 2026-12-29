@@ -4,8 +4,11 @@
 //  * The glowing oval is where the bat barrel passes. Its overlap with the
 //    ball at the plate sets contact quality; the vertical offset sets
 //    launch angle (under the ball = lift, on top = chopper).
-//  * Swing timing sets spray direction: early = pulled to left field,
-//    late = pushed to right / opposite field, extremes = foul or whiff.
+//  * Swing timing sets spray direction, exactly as the player reads it
+//    from behind the plate: EARLY swing = ball driven to the RIGHT of
+//    the park, perfect timing = straight down centre, LATE = LEFT.
+//    All inside the sweet zone; outside the hit zone (oval nowhere near
+//    the ball) it is a miss, and fringe contact fouls out of bounds.
 //  * Power stat = bat speed, Contact stat = size of the contact window.
 //    Together with pitch speed they set exit velocity.
 //  * The outcome is not table-looked-up: the batted ball is simulated
@@ -68,10 +71,10 @@ const FT_PER_M = 3.281;
 export function timingLabelFor(timingSec: number): string {
   const ms = timingSec * 1000;
   if (Math.abs(ms) <= 25) return "Perfect timing";
-  if (ms < -110) return "Very early — pulled toward the line";
-  if (ms < -25) return "Early — pulled to left";
-  if (ms > 110) return "Very late — pushed toward the line";
-  return "Late — opposite field";
+  if (ms < -110) return "Very early — driven toward the right-field line";
+  if (ms < -25) return "Early — driven to right field";
+  if (ms > 110) return "Very late — pushed toward the left-field line";
+  return "Late — pushed to left field";
 }
 
 interface SimOutcome {
@@ -165,8 +168,22 @@ export function resolveSwing(input: SwingInput): SwingResult {
   if (Math.abs(timingSec) > timingWindow) {
     return whiff(timingSec < 0 ? "Way early!" : "Way late!");
   }
-  if (aimError > contactRadius) {
+  if (aimError > contactRadius * 1.45) {
+    // Oval nowhere near the ball: clean miss.
     return whiff("Swing and a miss!");
+  }
+  if (aimError > contactRadius) {
+    // Fringe of the hit zone: the bat just clips it and the ball
+    // squirts out of bounds — a foul, sprayed to the side the timing
+    // was heading (early = right, late = left).
+    const side = timingSec <= 0 ? 1 : -1;
+    return {
+      kind: "foul", quality: 0.08, distanceFt: 95,
+      sprayDeg: side * (52 + Math.random() * 10), launchDeg: 18,
+      exitMph: 58, hitsJumbotron: false, hitsFoulPole: false,
+      hitsWall: false, timingMs, timingLabel,
+      label: "Foul — clipped it out of bounds",
+    };
   }
 
   // Contact quality: oval overlap dominates, timing sharpens it. Derby
@@ -178,11 +195,14 @@ export function resolveSwing(input: SwingInput): SwingResult {
   const timingScore = clamp(1 - 0.62 * (Math.abs(timingSec) / timingWindow), 0, 1);
   const quality = clamp(aimScore * 0.62 + timingScore * 0.38, 0, 1);
 
-  // Spray: timing is the steering wheel. ~340°/s of timing error, so
-  // 100 ms early pulls ~34° toward the left-field line; the oval's
+  // Spray: timing is the steering wheel, from the batter's/camera's
+  // point of view — EARLY drives it RIGHT (+spray), perfect timing is
+  // straight down centre, LATE pushes it LEFT. ~255°/s of timing
+  // error, so 100 ms early sends it ~26° toward right field and
+  // 175 ms early threatens the right-field pole; the oval's
   // horizontal offset and pitch location nudge it further.
   const sprayDeg = clamp(
-    timingSec * 255 + dx * 12 - pitch.targetX * 6 + (Math.random() - 0.5) * 2.5,
+    -timingSec * 255 + dx * 12 - pitch.targetX * 6 + (Math.random() - 0.5) * 2.5,
     -68, 68,
   );
   // Launch: oval under the ball (dy < 0) lifts it; on top (dy > 0) chops

@@ -1,16 +1,28 @@
-// Synthesized audio + haptics. No assets: bat crack, crowd swell, whoosh,
-// UI blips are all WebAudio. Context is created/resumed on first tap so
-// iOS doesn't stay silent.
+// Synthesized audio + haptics. No assets: everything is WebAudio.
+// Context is created/resumed on first tap so iOS doesn't stay silent.
+//
+// The crowd is NOT a noise loop with a volume knob. It is layered
+// discrete events over a quiet filtered bed:
+//   * individual voices — sawtooth glottis through vowel formant
+//     filters, each with its own pitch contour, vibrato and pan
+//   * individual claps — triple micro-bursts, randomized pitch/pan
+//   * whistles, gasps, groans, rhythmic combo clapping
+//   * ambient chatter murmur — sparse quiet voices + vendor calls,
+//     spectrally wandering so it never sits still like pink noise
 
 let ctx: AudioContext | null = null;
-let crowdGain: GainNode | null = null;
+let crowdGain: GainNode | null = null; // quiet bed only
+let crowdBus: GainNode | null = null; // all discrete crowd events
 let muted = false;
-/** Ambient murmur level the crowd settles back to (hushed mid-pitch). */
-let crowdBase = 0.035;
+/** Ambient bed level the crowd settles back to (hushed mid-pitch). */
+let crowdBase = 0.016;
 
 export function setMuted(m: boolean) {
   muted = m;
-  if (crowdGain && ctx) crowdGain.gain.setTargetAtTime(m ? 0 : crowdBase, ctx.currentTime, 0.2);
+  if (ctx) {
+    if (crowdGain) crowdGain.gain.setTargetAtTime(m ? 0 : crowdBase, ctx.currentTime, 0.2);
+    if (crowdBus) crowdBus.gain.setTargetAtTime(m ? 0 : 1, ctx.currentTime, 0.1);
+  }
 }
 export const isMuted = () => muted;
 
@@ -25,6 +37,8 @@ export function ensureAudio() {
   if (ctx.state === "suspended") void ctx.resume();
 }
 
+const rnd = (lo: number, hi: number) => lo + Math.random() * (hi - lo);
+
 function noiseBuffer(seconds: number): AudioBuffer {
   const buffer = ctx!.createBuffer(1, Math.max(1, Math.floor(ctx!.sampleRate * seconds)), ctx!.sampleRate);
   const data = buffer.getChannelData(0);
@@ -32,26 +46,187 @@ function noiseBuffer(seconds: number): AudioBuffer {
   return buffer;
 }
 
+/** Stereo placement for a crowd event; falls back gracefully. */
+function panOut(pan: number): AudioNode {
+  if (!ctx || !crowdBus) return ctx!.destination;
+  if (typeof ctx.createStereoPanner === "function") {
+    const p = ctx.createStereoPanner();
+    p.pan.value = Math.max(-1, Math.min(1, pan));
+    p.connect(crowdBus);
+    return p;
+  }
+  return crowdBus;
+}
+
 function startCrowd() {
   if (!ctx) return;
-  const src = ctx.createBufferSource();
-  src.buffer = noiseBuffer(3);
-  src.loop = true;
-  const filter = ctx.createBiquadFilter();
-  filter.type = "bandpass";
-  filter.frequency.value = 700;
-  filter.Q.value = 0.4;
+  crowdBus = ctx.createGain();
+  crowdBus.gain.value = muted ? 0 : 1;
+  // Gentle glue compression so 30 voices don't clip.
+  const comp = ctx.createDynamicsCompressor();
+  comp.threshold.value = -18;
+  comp.ratio.value = 6;
+  crowdBus.connect(comp).connect(ctx.destination);
+
+  // The bed: very quiet, spectrally wandering (two detuned bandpasses
+  // swept by slow LFOs) — texture under the events, never the sound.
   crowdGain = ctx.createGain();
-  crowdGain.gain.value = muted ? 0 : 0.035;
-  src.connect(filter).connect(crowdGain).connect(ctx.destination);
-  src.start();
-  // Slow LFO so the crowd breathes.
-  const lfo = ctx.createOscillator();
-  lfo.frequency.value = 0.13;
-  const lfoGain = ctx.createGain();
-  lfoGain.gain.value = 0.012;
-  lfo.connect(lfoGain).connect(crowdGain.gain);
-  lfo.start();
+  crowdGain.gain.value = muted ? 0 : crowdBase;
+  crowdGain.connect(crowdBus);
+  for (const [freq, rate] of [[520, 0.07], [940, 0.11]] as const) {
+    const src = ctx.createBufferSource();
+    src.buffer = noiseBuffer(3);
+    src.loop = true;
+    src.playbackRate.value = rnd(0.9, 1.1);
+    const filter = ctx.createBiquadFilter();
+    filter.type = "bandpass";
+    filter.frequency.value = freq;
+    filter.Q.value = 0.55;
+    const lfo = ctx.createOscillator();
+    lfo.frequency.value = rate;
+    const lfoGain = ctx.createGain();
+    lfoGain.gain.value = freq * 0.35;
+    lfo.connect(lfoGain).connect(filter.frequency);
+    src.connect(filter).connect(crowdGain);
+    src.start();
+    lfo.start();
+  }
+  // Ambient chatter: sparse individual voices + the odd vendor call.
+  setInterval(() => {
+    if (!ctx || muted || document.hidden) return;
+    if (Math.random() < 0.75) {
+      voice({
+        at: 0, dur: rnd(0.14, 0.4), gain: rnd(0.004, 0.011),
+        f0: rnd(95, 240), f1: rnd(95, 240), vowel: pickVowel(), pan: rnd(-0.9, 0.9),
+      });
+    }
+    if (Math.random() < 0.1) vendorCall();
+  }, 850);
+}
+
+const VOWELS = {
+  ah: [730, 1090], oh: [570, 840], oo: [300, 870], eh: [530, 1840], ee: [270, 2290],
+} as const;
+type Vowel = keyof typeof VOWELS;
+const pickVowel = (): Vowel => (Object.keys(VOWELS) as Vowel[])[Math.floor(Math.random() * 5)] as Vowel;
+
+interface VoiceOpts {
+  at: number; // delay seconds
+  dur: number;
+  gain: number;
+  f0: number; // start pitch Hz
+  f1: number; // end pitch Hz
+  vowel: Vowel;
+  pan: number;
+  /** Pitch arc: rise then fall, like a shout. */
+  arc?: number;
+}
+
+/** One human-ish voice: sawtooth glottis + breath noise through two
+ *  formant bandpasses, with vibrato and a shout-shaped envelope. */
+function voice(o: VoiceOpts) {
+  if (!ctx || muted) return;
+  const t = ctx.currentTime + o.at;
+  const out = panOut(o.pan);
+  const g = ctx.createGain();
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(Math.max(0.0002, o.gain), t + Math.min(0.09, o.dur * 0.25));
+  g.gain.setValueAtTime(Math.max(0.0002, o.gain), t + o.dur * 0.62);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + o.dur);
+  g.connect(out);
+
+  const osc = ctx.createOscillator();
+  osc.type = "sawtooth";
+  osc.frequency.setValueAtTime(o.f0, t);
+  if (o.arc) {
+    osc.frequency.exponentialRampToValueAtTime(Math.max(50, o.f0 * o.arc), t + o.dur * 0.35);
+  }
+  osc.frequency.exponentialRampToValueAtTime(Math.max(50, o.f1), t + o.dur);
+  // Vibrato, deeper as the shout sustains.
+  const vib = ctx.createOscillator();
+  vib.frequency.value = rnd(4.5, 6.5);
+  const vibGain = ctx.createGain();
+  vibGain.gain.setValueAtTime(0, t);
+  vibGain.gain.linearRampToValueAtTime(o.f0 * 0.012, t + o.dur * 0.6);
+  vib.connect(vibGain).connect(osc.frequency);
+
+  const [fA, fB] = VOWELS[o.vowel];
+  for (const [freq, q, level] of [[fA, 7, 1], [fB, 9, 0.55]] as const) {
+    const bp = ctx.createBiquadFilter();
+    bp.type = "bandpass";
+    bp.frequency.value = freq * rnd(0.92, 1.08);
+    bp.Q.value = q;
+    const fg = ctx.createGain();
+    fg.gain.value = level;
+    osc.connect(bp).connect(fg).connect(g);
+  }
+  // Breathiness
+  const breath = ctx.createBufferSource();
+  breath.buffer = noiseBuffer(o.dur + 0.05);
+  const bpF = ctx.createBiquadFilter();
+  bpF.type = "bandpass";
+  bpF.frequency.value = fB;
+  bpF.Q.value = 1.2;
+  const bg = ctx.createGain();
+  bg.gain.value = 0.12;
+  breath.connect(bpF).connect(bg).connect(g);
+
+  osc.start(t); osc.stop(t + o.dur + 0.05);
+  vib.start(t); vib.stop(t + o.dur + 0.05);
+  breath.start(t); breath.stop(t + o.dur + 0.05);
+}
+
+/** One clap: three staggered micro-bursts (palms never hit once). */
+function clap(at: number, gain: number, pan: number) {
+  if (!ctx || muted) return;
+  const out = panOut(pan);
+  for (let i = 0; i < 3; i++) {
+    const t = ctx.currentTime + at + i * rnd(0.008, 0.016);
+    const src = ctx.createBufferSource();
+    src.buffer = noiseBuffer(0.06);
+    const bp = ctx.createBiquadFilter();
+    bp.type = "bandpass";
+    bp.frequency.value = rnd(1300, 2400);
+    bp.Q.value = 1.1;
+    const g = ctx.createGain();
+    const level = gain * (i === 0 ? 1 : 0.55 - i * 0.15);
+    g.gain.setValueAtTime(level, t);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.05);
+    src.connect(bp).connect(g).connect(out);
+    src.start(t);
+    src.stop(t + 0.07);
+  }
+}
+
+function whistle(at: number, gain: number, pan: number) {
+  if (!ctx || muted) return;
+  const t = ctx.currentTime + at;
+  const osc = ctx.createOscillator();
+  osc.type = "sine";
+  const f = rnd(2100, 2800);
+  osc.frequency.setValueAtTime(f, t);
+  osc.frequency.exponentialRampToValueAtTime(f * rnd(1.12, 1.3), t + 0.16);
+  osc.frequency.exponentialRampToValueAtTime(f * 0.94, t + rnd(0.35, 0.55));
+  const trill = ctx.createOscillator();
+  trill.frequency.value = rnd(24, 34);
+  const trillGain = ctx.createGain();
+  trillGain.gain.value = 55;
+  trill.connect(trillGain).connect(osc.frequency);
+  const g = ctx.createGain();
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(gain, t + 0.05);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + 0.55);
+  osc.connect(g).connect(panOut(pan));
+  osc.start(t); osc.stop(t + 0.6);
+  trill.start(t); trill.stop(t + 0.6);
+}
+
+/** Distant vendor: two falling calls, quiet and off to one side. */
+function vendorCall() {
+  const pan = rnd(-0.85, 0.85);
+  const f0 = rnd(300, 420);
+  voice({ at: 0, dur: 0.34, gain: 0.012, f0, f1: f0 * 0.82, vowel: "eh", pan, arc: 1.08 });
+  voice({ at: 0.42, dur: 0.5, gain: 0.011, f0: f0 * 0.96, f1: f0 * 0.7, vowel: "oh", pan, arc: 1.05 });
 }
 
 export function crowdSwell(big: boolean) {
@@ -60,49 +235,97 @@ export function crowdSwell(big: boolean) {
 
 /** Anticipation hush while the pitch is on its way; restore after. */
 export function crowdHush(hushed: boolean) {
-  crowdBase = hushed ? 0.011 : 0.035;
+  crowdBase = hushed ? 0.006 : 0.016;
   if (!ctx || !crowdGain || muted) return;
-  crowdGain.gain.setTargetAtTime(crowdBase, ctx.currentTime, hushed ? 0.35 : 0.6);
+  crowdGain.gain.setTargetAtTime(crowdBase, ctx.currentTime, hushed ? 0.3 : 0.6);
 }
 
-function claps(count: number, spreadSec: number, gain: number) {
-  if (!ctx || muted) return;
-  for (let i = 0; i < count; i++) {
-    const at = Math.random() * spreadSec;
-    setTimeout(() => burst(1500 + Math.random() * 900, 1.6, gain * (0.5 + Math.random() * 0.7), 0.045), at * 1000);
-  }
-}
-
-/** Crowd reaction scaled 0..1: swell + clapping, longer for big moments. */
+/** Crowd eruption scaled 0..1: a wall of individual shouting voices
+ *  (formant swells, staggered entries), claps raining at random pans,
+ *  whistles on top. Bigger level = more people, longer roar. */
 export function crowdCheer(level: number) {
-  if (!ctx || !crowdGain || muted) return;
-  const t = ctx.currentTime;
-  const peak = 0.055 + level * 0.13;
-  crowdGain.gain.cancelScheduledValues(t);
-  crowdGain.gain.setValueAtTime(Math.max(crowdGain.gain.value, crowdBase), t);
-  crowdGain.gain.linearRampToValueAtTime(peak, t + 0.18 + level * 0.15);
-  crowdGain.gain.exponentialRampToValueAtTime(Math.max(0.012, crowdBase), t + 1.4 + level * 2.4);
-  claps(Math.round(4 + level * 26), 0.5 + level * 1.6, 0.05 + level * 0.06);
-  if (level > 0.8) {
-    // A couple of whistles riding the roar.
-    setTimeout(() => tone(2350, 0.035, 0.5, "sine", 2900), 300);
-    setTimeout(() => tone(2650, 0.03, 0.4, "sine", 2200), 700);
-  }
-}
-
-/** Collective "oooh" for a whiff, foul or taken pitch. */
-export function crowdGroan() {
   if (!ctx || muted) return;
-  burst(420, 0.7, 0.09, 0.85, "lowpass");
-  tone(196, 0.05, 0.8, "sawtooth", 130);
-  tone(147, 0.04, 0.9, "triangle", 98);
+  const voices = Math.round(6 + level * 24);
+  for (let i = 0; i < voices; i++) {
+    const female = Math.random() < 0.42;
+    const f0 = female ? rnd(230, 380) : rnd(110, 210);
+    voice({
+      at: Math.random() * (0.06 + level * 0.22),
+      dur: rnd(0.7, 1.3) + level * rnd(0.6, 1.6),
+      gain: (0.012 + level * 0.02) * rnd(0.6, 1.25),
+      f0, f1: f0 * rnd(0.78, 0.95),
+      vowel: Math.random() < 0.6 ? "ah" : pickVowel(),
+      pan: rnd(-0.95, 0.95),
+      arc: rnd(1.12, 1.35),
+    });
+  }
+  const clapCount = Math.round(8 + level * 46);
+  for (let i = 0; i < clapCount; i++) {
+    clap(Math.pow(Math.random(), 1.4) * (0.7 + level * 1.9), (0.02 + level * 0.045) * rnd(0.5, 1.2), rnd(-0.95, 0.95));
+  }
+  if (level > 0.55) {
+    const whistles = Math.round(level * 4);
+    for (let i = 0; i < whistles; i++) whistle(rnd(0.15, 1.1), 0.016, rnd(-0.9, 0.9));
+  }
+  // Bed lifts a touch under the eruption, then settles.
   if (crowdGain) {
     const t = ctx.currentTime;
     crowdGain.gain.cancelScheduledValues(t);
-    crowdGain.gain.setValueAtTime(crowdGain.gain.value, t);
-    crowdGain.gain.linearRampToValueAtTime(0.055, t + 0.22);
-    crowdGain.gain.exponentialRampToValueAtTime(Math.max(0.012, crowdBase), t + 1.5);
+    crowdGain.gain.setValueAtTime(Math.max(crowdGain.gain.value, crowdBase), t);
+    crowdGain.gain.linearRampToValueAtTime(crowdBase + level * 0.03, t + 0.25);
+    crowdGain.gain.exponentialRampToValueAtTime(Math.max(0.005, crowdBase), t + 1.6 + level * 2.2);
   }
+}
+
+/** Rhythmic clapping that builds with a combo — the whole park on
+ *  the beat, a few voices chanting over it. */
+export function crowdRhythm(combo: number) {
+  if (!ctx || muted) return;
+  const beats = Math.min(10, 4 + combo * 2);
+  const interval = 60 / (132 + Math.min(30, combo * 6)); // tempo rises with combo
+  for (let b = 0; b < beats; b++) {
+    const at = b * interval;
+    const hands = 7 + Math.min(10, combo * 2);
+    for (let i = 0; i < hands; i++) {
+      clap(at + rnd(-0.018, 0.018), 0.03 * rnd(0.6, 1.2), rnd(-0.9, 0.9));
+    }
+    if (b % 2 === 0) {
+      for (let i = 0; i < 4; i++) {
+        const f0 = rnd(130, 300);
+        voice({
+          at, dur: interval * 0.92, gain: 0.014, f0, f1: f0 * 0.9,
+          vowel: "oh", pan: rnd(-0.8, 0.8), arc: 1.1,
+        });
+      }
+    }
+  }
+}
+
+/** Rising gasp as a deep drive carries — breath + "oooh" climbing. */
+export function crowdGasp() {
+  if (!ctx || muted) return;
+  for (let i = 0; i < 12; i++) {
+    const f0 = rnd(140, 320);
+    voice({
+      at: Math.random() * 0.12, dur: rnd(0.55, 0.9), gain: 0.013 * rnd(0.6, 1.2),
+      f0, f1: f0 * rnd(1.18, 1.38), vowel: "oo", pan: rnd(-0.9, 0.9),
+    });
+  }
+}
+
+/** Collective groan for a whiff, foul or taken pitch: voices falling
+ *  in pitch, a few disappointed claps dying out. */
+export function crowdGroan() {
+  if (!ctx || muted) return;
+  for (let i = 0; i < 14; i++) {
+    const f0 = rnd(150, 330);
+    voice({
+      at: Math.random() * 0.14, dur: rnd(0.7, 1.15), gain: 0.015 * rnd(0.6, 1.2),
+      f0, f1: f0 * rnd(0.62, 0.78), vowel: Math.random() < 0.6 ? "oh" : "oo",
+      pan: rnd(-0.9, 0.9),
+    });
+  }
+  for (let i = 0; i < 5; i++) clap(rnd(0.25, 0.8), 0.016, rnd(-0.8, 0.8));
 }
 
 /** Ballpark organ chord for board hits, combos and called shots. */
@@ -114,7 +337,6 @@ export function organSting() {
   }
   setTimeout(() => { for (const f of [587.33, 739.99, 880]) tone(f, 0.04, 0.7, "triangle"); }, 260);
 }
-
 function burst(freq: number, q: number, gain: number, decay: number, type: BiquadFilterType = "bandpass") {
   if (!ctx || muted) return;
   const src = ctx.createBufferSource();

@@ -4,3 +4,4 @@ dist/
 app.db
 *.tsbuildinfo
 audits/
+pages-dist/

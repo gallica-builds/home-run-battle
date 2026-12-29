@@ -4,12 +4,15 @@
 //
 // World mapping: logic space is metres with home plate at the origin and
 // +z toward centre field, x negative = left field. Three.js space flips z
-// (outfield toward -z) so the batting camera sits at +z looking down -z
-// with screen-right = right field. `v3()` converts logic -> three.
+// (outfield toward -z). Beyond the infield the stadium shell is compressed
+// (see `vis`) — the arcade scale cheat the original used: hero batter in
+// the foreground, readable pitcher/boards/crowd, logic distances untouched.
 //
-// Art direction: the original Homerun Battle 3D — realistic-proportioned
-// stylized players (not chibi), natural night-stadium colours, clean
-// arcade HUD handled by the shell.
+// Characters are joint-driven: a pose is joint positions + a bat grip point
+// and direction. Hands are placed ON the bat handle by construction and
+// elbows/knees are solved with two-bone IK, so the batter is visibly
+// gripping the bat in stance, load, contact and follow-through, and the
+// barrel sweeps through the aim oval at contact.
 
 import * as THREE from "three";
 import { FIELD } from "./tuning";
@@ -40,12 +43,17 @@ export interface SceneState {
   pitchType: string | null;
   /** 0..1 progress of the pitch toward the plate (camera anticipation). */
   pitchT: number;
+  /** Where the pitch will cross the plate, zone units (oval lock colour). */
+  targetX: number; targetY: number;
   flightBall: { x: number; y: number; z: number } | null;
   trail: { x: number; y: number; z: number }[];
-  /** Seconds since swing start, -1 idle. Contact lands ~0.09 s in. */
+  /** Seconds since swing start, -1 idle. Contact lands ~0.075 s in. */
   swingT: number;
   /** Seconds since windup start (release at 0.85), -1 idle. */
   pitcherT: number;
+  /** Called shot direction for the marker + bat point, or null. */
+  calledShot: -1 | 0 | 1 | null;
+  pointing: boolean;
   jumbotronText: string;
   particles: Particle[];
   shake: number;
@@ -54,11 +62,24 @@ export interface SceneState {
   poleFlash: number;
 }
 
-const v3 = (x: number, y: number, z: number) => new THREE.Vector3(x, y, -z);
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 const easeOut = (t: number) => 1 - Math.pow(1 - t, 3);
+const easeIn = (t: number) => t * t * t;
 const easeInOut = (t: number) => (t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2);
+const smoothstep = (a: number, b: number, x: number) => {
+  const t = clamp((x - a) / (b - a), 0, 1);
+  return t * t * (3 - 2 * t);
+};
+
+/** Logic metres -> three.js, with the outfield compressed toward home so
+ *  the stadium reads at arcade scale. Identity inside the infield. */
+function vis(x: number, y: number, z: number): THREE.Vector3 {
+  const r = Math.hypot(x, z);
+  const scale = r <= 26 ? 1 : (26 + (r - 26) * 0.76) / r;
+  const yScale = 1 - 0.08 * smoothstep(26, 100, r);
+  return new THREE.Vector3(x * scale, y * yScale, -z * scale);
+}
 
 function std(color: string, roughness = 0.75, metalness = 0): THREE.MeshStandardMaterial {
   return new THREE.MeshStandardMaterial({ color, roughness, metalness });
@@ -76,586 +97,40 @@ function canvasTexture(w: number, h: number, draw: (c: CanvasRenderingContext2D)
 }
 
 /* ------------------------------------------------------------------ */
-/* Humanoid rig: realistic proportions (~1.82 m), jointed for keyframed
-   batting / pitching animation. Local space: +z = facing direction.   */
+/* Textures                                                            */
 /* ------------------------------------------------------------------ */
-
-interface Limb { joint: THREE.Group; elbow: THREE.Group }
-interface Rig {
-  group: THREE.Group;
-  pelvis: THREE.Group;
-  torso: THREE.Group;
-  head: THREE.Group;
-  armL: Limb; armR: Limb;
-  legL: Limb; legR: Limb;
-  bat: THREE.Group;
-  glove: THREE.Mesh;
-  mats: {
-    skin: THREE.MeshStandardMaterial; jersey: THREE.MeshStandardMaterial;
-    jerseyAccent: THREE.MeshStandardMaterial; pants: THREE.MeshStandardMaterial;
-    pantsAccent: THREE.MeshStandardMaterial; cleats: THREE.MeshStandardMaterial;
-    hair: THREE.MeshStandardMaterial; helmet: THREE.MeshStandardMaterial;
-    helmetAccent: THREE.MeshStandardMaterial; bat: THREE.MeshStandardMaterial;
-    batAccent: THREE.MeshStandardMaterial; glove: THREE.MeshStandardMaterial;
-    dark: THREE.MeshStandardMaterial;
-  };
-  hairVariants: Record<string, THREE.Group>;
-  helmet: THREE.Group;
-  cap: THREE.Group;
-  glasses: THREE.Group;
-  patch: THREE.Group;
-  beard: THREE.Mesh;
-  winkEye: THREE.Mesh;
-  numberMat: THREE.MeshBasicMaterial;
-}
-
-function capsule(r: number, len: number, mat: THREE.Material): THREE.Mesh {
-  const m = new THREE.Mesh(new THREE.CapsuleGeometry(r, len, 6, 14), mat);
-  m.castShadow = true;
-  return m;
-}
-
-function limbSegment(r: number, len: number, mat: THREE.Material): { joint: THREE.Group; mesh: THREE.Mesh } {
-  const joint = new THREE.Group();
-  const mesh = capsule(r, len, mat);
-  mesh.position.y = -len / 2;
-  joint.add(mesh);
-  return { joint, mesh };
-}
-
-function buildRig(): Rig {
-  const mats: Rig["mats"] = {
-    skin: std("#b97a4e", 0.62),
-    jersey: std("#f8fafc", 0.82),
-    jerseyAccent: std("#1d4ed8", 0.7),
-    pants: std("#f1f5f9", 0.85),
-    pantsAccent: std("#f1f5f9", 0.85),
-    cleats: std("#334155", 0.5),
-    hair: std("#1c1c22", 0.9),
-    helmet: std("#1d4ed8", 0.32, 0.08),
-    helmetAccent: std("#f8fafc", 0.4),
-    bat: std("#c98a4b", 0.55),
-    batAccent: std("#8a5a2b", 0.55),
-    glove: std("#7c4a21", 0.85),
-    dark: std("#17171c", 0.6),
-  };
-
-  const group = new THREE.Group();
-  const pelvis = new THREE.Group();
-  pelvis.position.y = 0.98;
-  group.add(pelvis);
-
-  // Pelvis / belt
-  const hips = new THREE.Mesh(new THREE.SphereGeometry(0.165, 20, 14), mats.pants);
-  hips.scale.set(1.12, 0.78, 0.82);
-  hips.castShadow = true;
-  pelvis.add(hips);
-  const belt = new THREE.Mesh(new THREE.CylinderGeometry(0.175, 0.185, 0.055, 20), mats.jerseyAccent);
-  belt.scale.z = 0.8;
-  belt.position.y = 0.075;
-  pelvis.add(belt);
-
-  // Torso (jersey) — tapered capsule, slightly flattened
-  const torso = new THREE.Group();
-  torso.position.y = 0.08;
-  pelvis.add(torso);
-  const chest = capsule(0.175, 0.3, mats.jersey);
-  chest.position.y = 0.26;
-  chest.scale.set(1.18, 1, 0.74);
-  torso.add(chest);
-  const collar = new THREE.Mesh(new THREE.TorusGeometry(0.085, 0.022, 8, 20), mats.jerseyAccent);
-  collar.rotation.x = Math.PI / 2;
-  collar.position.y = 0.5;
-  torso.add(collar);
-  // Button placket (front) + number (back)
-  const placket = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.4, 0.012), mats.jerseyAccent);
-  placket.position.set(0, 0.26, 0.132);
-  torso.add(placket);
-  const numberMat = new THREE.MeshBasicMaterial({ transparent: true });
-  const number = new THREE.Mesh(new THREE.PlaneGeometry(0.24, 0.24), numberMat);
-  number.position.set(0, 0.3, -0.136);
-  number.rotation.y = Math.PI;
-  torso.add(number);
-
-  // Head
-  const head = new THREE.Group();
-  head.position.y = 0.58;
-  torso.add(head);
-  const skull = new THREE.Mesh(new THREE.SphereGeometry(0.122, 24, 18), mats.skin);
-  skull.scale.set(0.92, 1.08, 0.98);
-  skull.position.y = 0.1;
-  skull.castShadow = true;
-  head.add(skull);
-  const jaw = new THREE.Mesh(new THREE.SphereGeometry(0.09, 18, 12), mats.skin);
-  jaw.scale.set(0.9, 0.8, 0.95);
-  jaw.position.set(0, 0.015, 0.018);
-  head.add(jaw);
-  const nose = new THREE.Mesh(new THREE.ConeGeometry(0.02, 0.045, 10), mats.skin);
-  nose.rotation.x = Math.PI / 2;
-  nose.position.set(0, 0.075, 0.125);
-  head.add(nose);
-  for (const side of [-1, 1]) {
-    const ear = new THREE.Mesh(new THREE.SphereGeometry(0.028, 10, 8), mats.skin);
-    ear.position.set(side * 0.112, 0.09, 0);
-    head.add(ear);
-    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.0135, 10, 8), mats.dark);
-    eye.position.set(side * 0.045, 0.115, 0.108);
-    eye.name = side < 0 ? "eyeL" : "eyeR";
-    head.add(eye);
-    const brow = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.009, 0.01), mats.hair);
-    brow.position.set(side * 0.047, 0.15, 0.112);
-    brow.rotation.z = side * -0.12;
-    head.add(brow);
-  }
-  const mouth = new THREE.Mesh(new THREE.TorusGeometry(0.032, 0.007, 8, 16, Math.PI), std("#7c2d12", 0.7));
-  mouth.position.set(0, 0.028, 0.105);
-  mouth.rotation.z = Math.PI;
-  head.add(mouth);
-  const beard = new THREE.Mesh(new THREE.SphereGeometry(0.105, 18, 12), mats.hair);
-  beard.scale.set(0.95, 0.95, 0.95);
-  beard.position.set(0, -0.01, 0.035);
-  beard.visible = false;
-  head.add(beard);
-
-  // Hair variants (toggled by look)
-  const hairVariants: Record<string, THREE.Group> = {};
-  const mkHair = (id: string, build: (g: THREE.Group) => void) => {
-    const g = new THREE.Group();
-    build(g);
-    g.visible = false;
-    head.add(g);
-    hairVariants[id] = g;
-  };
-  mkHair("hair-spiky", (g) => {
-    const cap = new THREE.Mesh(new THREE.SphereGeometry(0.128, 20, 12, 0, Math.PI * 2, 0, Math.PI * 0.55), mats.hair);
-    cap.position.y = 0.115; cap.scale.set(0.95, 1.05, 1);
-    g.add(cap);
-    for (let i = -2; i <= 2; i++) {
-      const spike = new THREE.Mesh(new THREE.ConeGeometry(0.032, 0.13, 8), mats.hair);
-      spike.position.set(i * 0.045, 0.27, -0.01 + Math.abs(i) * -0.012);
-      spike.rotation.z = i * -0.22;
-      spike.castShadow = true;
-      g.add(spike);
-    }
-  });
-  mkHair("hair-buzz", (g) => {
-    const cap = new THREE.Mesh(new THREE.SphereGeometry(0.126, 20, 12, 0, Math.PI * 2, 0, Math.PI * 0.6), mats.hair);
-    cap.position.y = 0.108; cap.scale.set(0.94, 1.06, 0.99);
-    g.add(cap);
-  });
-  mkHair("hair-mohawk", (g) => {
-    const fin = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.17, 0.24), mats.hair);
-    fin.position.set(0, 0.27, -0.01);
-    fin.castShadow = true;
-    g.add(fin);
-  });
-  mkHair("hair-long", (g) => {
-    const cap = new THREE.Mesh(new THREE.SphereGeometry(0.13, 20, 12, 0, Math.PI * 2, 0, Math.PI * 0.62), mats.hair);
-    cap.position.y = 0.11;
-    g.add(cap);
-    const back = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.42, 0.07), mats.hair);
-    back.position.set(0, -0.08, -0.105);
-    back.castShadow = true;
-    g.add(back);
-    for (const side of [-1, 1]) {
-      const sideLock = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.3, 0.08), mats.hair);
-      sideLock.position.set(side * 0.115, -0.03, 0.01);
-      g.add(sideLock);
-    }
-  });
-  mkHair("hair-afro", (g) => {
-    const puff = new THREE.Mesh(new THREE.SphereGeometry(0.185, 20, 16), mats.hair);
-    puff.position.y = 0.19;
-    puff.castShadow = true;
-    g.add(puff);
-  });
-  mkHair("hair-bald", () => { /* clean shave */ });
-
-  // Batting helmet (shell + ear flap + brim) and pitcher's cap
-  const helmet = new THREE.Group();
-  const shell = new THREE.Mesh(new THREE.SphereGeometry(0.142, 24, 16, 0, Math.PI * 2, 0, Math.PI * 0.62), mats.helmet);
-  shell.position.y = 0.115;
-  shell.scale.set(0.96, 1.05, 1.02);
-  shell.castShadow = true;
-  helmet.add(shell);
-  const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.02, 0.26), mats.helmetAccent);
-  stripe.position.set(0, 0.252, -0.005);
-  helmet.add(stripe);
-  const earFlap = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.075, 0.025, 16), mats.helmet);
-  earFlap.rotation.z = Math.PI / 2;
-  earFlap.position.set(-0.125, 0.045, 0.01);
-  helmet.add(earFlap);
-  const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.1, 0.014, 16, 1, false, -0.9, 1.8), mats.helmet);
-  brim.position.set(0, 0.145, 0.1);
-  helmet.add(brim);
-  head.add(helmet);
-
-  const cap = new THREE.Group();
-  const capShell = new THREE.Mesh(new THREE.SphereGeometry(0.132, 20, 12, 0, Math.PI * 2, 0, Math.PI * 0.52), mats.helmet);
-  capShell.position.y = 0.112;
-  capShell.castShadow = true;
-  cap.add(capShell);
-  const capBrim = new THREE.Mesh(new THREE.CylinderGeometry(0.105, 0.105, 0.012, 16, 1, false, -0.85, 1.7), mats.helmetAccent);
-  capBrim.position.set(0, 0.138, 0.105);
-  cap.add(capBrim);
-  cap.visible = false;
-  head.add(cap);
-
-  // Glasses / shades + eye patch
-  const glasses = new THREE.Group();
-  const lensMat = std("#111827", 0.25, 0.3);
-  for (const side of [-1, 1]) {
-    const lens = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.05, 0.014), lensMat);
-    lens.position.set(side * 0.048, 0.115, 0.118);
-    lens.name = "lens";
-    glasses.add(lens);
-    const temple = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.012, 0.11), lensMat);
-    temple.position.set(side * 0.09, 0.13, 0.06);
-    glasses.add(temple);
-  }
-  const bridge = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.012, 0.012), lensMat);
-  bridge.position.set(0, 0.125, 0.118);
-  glasses.add(bridge);
-  glasses.visible = false;
-  head.add(glasses);
-
-  const patch = new THREE.Group();
-  const patchDisc = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.042, 0.014, 16), mats.dark);
-  patchDisc.rotation.x = Math.PI / 2;
-  patchDisc.position.set(0.048, 0.115, 0.115);
-  patch.add(patchDisc);
-  const strap = new THREE.Mesh(new THREE.TorusGeometry(0.125, 0.008, 6, 24), mats.dark);
-  strap.position.y = 0.1;
-  strap.rotation.x = Math.PI / 2 - 0.5;
-  strap.rotation.y = 0.4;
-  patch.add(strap);
-  patch.visible = false;
-  head.add(patch);
-
-  // Arms: shoulder -> elbow -> hand. Sleeve on upper arm, skin forearm.
-  const buildArm = (side: number): Limb => {
-    const shoulder = new THREE.Group();
-    shoulder.position.set(side * 0.215, 0.44, 0);
-    torso.add(shoulder);
-    const upper = limbSegment(0.058, 0.24, mats.jersey);
-    shoulder.add(upper.joint);
-    const sleeveBand = new THREE.Mesh(new THREE.CylinderGeometry(0.064, 0.064, 0.05, 14), mats.jerseyAccent);
-    sleeveBand.position.y = -0.2;
-    upper.joint.add(sleeveBand);
-    const elbow = new THREE.Group();
-    elbow.position.y = -0.3;
-    upper.joint.add(elbow);
-    const fore = limbSegment(0.047, 0.22, mats.skin);
-    elbow.add(fore.joint);
-    const hand = new THREE.Mesh(new THREE.SphereGeometry(0.052, 14, 10), mats.skin);
-    hand.scale.set(0.85, 1.15, 0.9);
-    hand.position.y = -0.3;
-    hand.castShadow = true;
-    fore.joint.add(hand);
-    return { joint: shoulder, elbow };
-  };
-  const armL = buildArm(-1);
-  const armR = buildArm(1);
-
-  // Glove on the pitcher's left hand
-  const glove = new THREE.Mesh(new THREE.SphereGeometry(0.105, 16, 12), mats.glove);
-  glove.scale.set(1, 1.25, 0.62);
-  glove.position.set(0, -0.34, 0.03);
-  glove.castShadow = true;
-  glove.visible = false;
-  armL.elbow.add(glove);
-
-  // Legs: hip -> knee -> cleat. Pants thigh + shin, accent stripe.
-  const buildLeg = (side: number): Limb => {
-    const hip = new THREE.Group();
-    hip.position.set(side * 0.105, -0.04, 0);
-    pelvis.add(hip);
-    const thigh = limbSegment(0.082, 0.34, mats.pants);
-    hip.add(thigh.joint);
-    const stripeMesh = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.4, 0.02), mats.pantsAccent);
-    stripeMesh.position.set(side * 0.082, -0.2, 0);
-    thigh.joint.add(stripeMesh);
-    const knee = new THREE.Group();
-    knee.position.y = -0.44;
-    thigh.joint.add(knee);
-    const shin = limbSegment(0.062, 0.32, mats.pants);
-    knee.add(shin.joint);
-    const cleat = new THREE.Mesh(new THREE.BoxGeometry(0.095, 0.06, 0.27), mats.cleats);
-    cleat.position.set(0, -0.46, 0.055);
-    cleat.castShadow = true;
-    shin.joint.add(cleat);
-    const sole = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.025, 0.28), mats.dark);
-    sole.position.set(0, -0.5, 0.055);
-    shin.joint.add(sole);
-    return { joint: hip, elbow: knee };
-  };
-  const legL = buildLeg(-1);
-  const legR = buildLeg(1);
-
-  // Bat: lathe profile, knob -> handle -> barrel. Origin at the knob,
-  // +y along the barrel so rotations read like a swing plane.
-  const bat = new THREE.Group();
-  const profile: THREE.Vector2[] = [
-    new THREE.Vector2(0.001, 0), new THREE.Vector2(0.032, 0.005),
-    new THREE.Vector2(0.02, 0.03), new THREE.Vector2(0.017, 0.3),
-    new THREE.Vector2(0.021, 0.52), new THREE.Vector2(0.034, 0.72),
-    new THREE.Vector2(0.04, 0.84), new THREE.Vector2(0.036, 0.9),
-    new THREE.Vector2(0.001, 0.915),
-  ];
-  const batMesh = new THREE.Mesh(new THREE.LatheGeometry(profile, 20), mats.bat);
-  batMesh.castShadow = true;
-  bat.add(batMesh);
-  const batBand = new THREE.Mesh(new THREE.CylinderGeometry(0.0415, 0.039, 0.09, 20), mats.batAccent);
-  batBand.position.y = 0.78;
-  bat.add(batBand);
-  const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.0195, 0.0195, 0.24, 12), mats.dark);
-  grip.position.y = 0.15;
-  bat.add(grip);
-  group.add(bat);
-
-  const winkEye = head.getObjectByName("eyeR") as THREE.Mesh;
-  return {
-    group, pelvis, torso, head, armL, armR, legL, legR, bat, glove,
-    mats, hairVariants, helmet, cap, glasses, patch, beard, winkEye, numberMat,
-  };
-}
-
-function applyLook(rig: Rig, look: Look, opts: { pitcher: boolean; front: boolean }) {
-  const m = rig.mats;
-  const set = (key: keyof Rig["mats"], color: string) => { m[key].color.set(color); };
-  set("skin", look.skin);
-  set("jersey", look.jersey);
-  set("jerseyAccent", look.jerseyAccent);
-  set("pants", look.pants);
-  set("pantsAccent", look.pantsAccent === look.pants ? look.jerseyAccent : look.pantsAccent);
-  set("cleats", look.cleats);
-  set("hair", look.hairColor);
-  set("helmet", look.helmet);
-  set("helmetAccent", look.helmetAccent);
-  set("bat", look.bat);
-  set("batAccent", look.batAccent);
-  for (const [id, g] of Object.entries(rig.hairVariants)) {
-    g.visible = id === look.hairStyle && (opts.front || opts.pitcher || look.hairStyle === "hair-long" || look.hairStyle === "hair-afro");
-  }
-  rig.helmet.visible = !opts.pitcher && !opts.front;
-  rig.cap.visible = opts.pitcher;
-  rig.glove.visible = opts.pitcher;
-  rig.bat.visible = !opts.pitcher;
-  rig.glasses.visible = look.glasses !== "glasses-none";
-  if (rig.glasses.visible) {
-    const lensColor = look.glasses === "glasses-sport" ? "#0ea5e9"
-      : look.glasses === "glasses-star" ? "#d97706" : "#111827";
-    rig.glasses.traverse((o) => {
-      if (o instanceof THREE.Mesh) (o.material as THREE.MeshStandardMaterial).color.set(lensColor);
-    });
-  }
-  rig.patch.visible = look.eyePatch !== "patch-none";
-  rig.beard.visible = look.face === "face-beard";
-  rig.winkEye.scale.y = look.face === "face-wink" ? 0.15 : 1;
-}
-
-/* ------------------------------------------------------------------ */
-/* Poses. Batter local space: group rotated so his chest faces screen-
-   right (first-base side), left shoulder to the pitcher. A pose is a
-   flat record of joint angles; keyframes interpolate with easing.     */
-/* ------------------------------------------------------------------ */
-
-interface Pose {
-  pelvisY: number; pelvisRotY: number; shiftX: number; shiftZ: number;
-  torsoRotY: number; torsoTiltX: number; torsoTiltZ: number; headRotY: number;
-  armL: [number, number, number]; armR: [number, number, number]; // shoulderX, shoulderZ, elbowX
-  legL: [number, number]; legR: [number, number]; // hipX, kneeX
-  batPos: [number, number, number]; batRot: [number, number, number];
-}
-
-const STANCE: Pose = {
-  pelvisY: 0.94, pelvisRotY: 0.12, shiftX: 0, shiftZ: 0,
-  torsoRotY: 0.28, torsoTiltX: 0.14, torsoTiltZ: 0.05, headRotY: -0.55,
-  armL: [-1.15, 0.55, -1.5], armR: [-0.55, -0.75, -2.0],
-  legL: [-0.18, 0.3], legR: [0.22, 0.38],
-  batPos: [0.34, 1.52, -0.3], batRot: [0.5, 0, -0.85],
-};
-const LOAD: Pose = {
-  ...STANCE,
-  pelvisY: 0.92, pelvisRotY: 0.3, shiftZ: 0.07,
-  torsoRotY: 0.52, headRotY: -0.72,
-  armL: [-1.25, 0.62, -1.65], armR: [-0.45, -0.85, -2.15],
-  legL: [-0.42, 0.55], legR: [0.3, 0.5],
-  batPos: [0.38, 1.58, -0.38], batRot: [0.62, 0, -1.0],
-};
-const CONTACT: Pose = {
-  pelvisY: 0.95, pelvisRotY: -0.55, shiftX: -0.05, shiftZ: -0.1,
-  torsoRotY: -0.42, torsoTiltX: 0.2, torsoTiltZ: -0.08, headRotY: -0.25,
-  armL: [-1.5, 0.15, -0.25], armR: [-1.35, -0.2, -0.35],
-  legL: [-0.08, 0.12], legR: [0.42, 0.62],
-  batPos: [0.05, 1.18, 0.42], batRot: [1.45, 0, 0.12],
-};
-const FOLLOW: Pose = {
-  pelvisY: 0.97, pelvisRotY: -0.95, shiftX: -0.08, shiftZ: -0.14,
-  torsoRotY: -0.85, torsoTiltX: 0.1, torsoTiltZ: -0.16, headRotY: -0.5,
-  armL: [-1.9, 0.7, -1.7], armR: [-1.6, -0.5, -1.9],
-  legL: [-0.05, 0.18], legR: [0.55, 0.85],
-  batPos: [-0.3, 1.62, -0.32], batRot: [2.2, 0, 0.9],
-};
-const PRESENT: Pose = {
-  pelvisY: 0.98, pelvisRotY: 0, shiftX: 0, shiftZ: 0,
-  torsoRotY: 0.06, torsoTiltX: 0.02, torsoTiltZ: 0, headRotY: 0,
-  armL: [0.12, 0.22, -0.25], armR: [-0.7, -0.55, -2.3],
-  legL: [-0.04, 0.08], legR: [0.06, 0.1],
-  batPos: [0.3, 1.34, 0.08], batRot: [0.25, 0, -0.35],
-};
-
-function mixPose(a: Pose, b: Pose, t: number): Pose {
-  const m = (x: number, y: number) => lerp(x, y, t);
-  const m3 = (x: [number, number, number], y: [number, number, number]): [number, number, number] =>
-    [m(x[0], y[0]), m(x[1], y[1]), m(x[2], y[2])];
-  const m2 = (x: [number, number], y: [number, number]): [number, number] => [m(x[0], y[0]), m(x[1], y[1])];
-  return {
-    pelvisY: m(a.pelvisY, b.pelvisY), pelvisRotY: m(a.pelvisRotY, b.pelvisRotY),
-    shiftX: m(a.shiftX, b.shiftX), shiftZ: m(a.shiftZ, b.shiftZ),
-    torsoRotY: m(a.torsoRotY, b.torsoRotY), torsoTiltX: m(a.torsoTiltX, b.torsoTiltX),
-    torsoTiltZ: m(a.torsoTiltZ, b.torsoTiltZ), headRotY: m(a.headRotY, b.headRotY),
-    armL: m3(a.armL, b.armL), armR: m3(a.armR, b.armR),
-    legL: m2(a.legL, b.legL), legR: m2(a.legR, b.legR),
-    batPos: m3(a.batPos, b.batPos), batRot: m3(a.batRot, b.batRot),
-  };
-}
-
-function applyPose(rig: Rig, p: Pose) {
-  rig.pelvis.position.set(p.shiftX, p.pelvisY, p.shiftZ);
-  rig.pelvis.rotation.y = p.pelvisRotY;
-  rig.torso.rotation.set(p.torsoTiltX, p.torsoRotY, p.torsoTiltZ);
-  rig.head.rotation.y = p.headRotY;
-  rig.armL.joint.rotation.set(p.armL[0], 0, p.armL[1]);
-  rig.armL.elbow.rotation.x = p.armL[2];
-  rig.armR.joint.rotation.set(p.armR[0], 0, p.armR[1]);
-  rig.armR.elbow.rotation.x = p.armR[2];
-  rig.legL.joint.rotation.x = p.legL[0];
-  rig.legL.elbow.rotation.x = p.legL[1];
-  rig.legR.joint.rotation.x = p.legR[0];
-  rig.legR.elbow.rotation.x = p.legR[1];
-  rig.bat.position.set(p.batPos[0], p.batPos[1], p.batPos[2]);
-  rig.bat.rotation.set(p.batRot[0], p.batRot[1], p.batRot[2]);
-}
-
-/** Batter pose for a moment in time. swingT seconds since tap (contact
- *  at 0.09 s, follow-through hold, ease back to stance by ~1.15 s);
- *  coil builds as the pitch approaches. */
-function batterPose(state: SceneState): Pose {
-  const t = state.time;
-  if (state.camera === "customize") {
-    const p = { ...PRESENT };
-    p.pelvisY += Math.sin(t * 1.8) * 0.008;
-    p.batRot = [PRESENT.batRot[0] + Math.sin(t * 1.8) * 0.04, 0, PRESENT.batRot[2]];
-    return p;
-  }
-  if (state.swingT >= 0) {
-    const s = state.swingT;
-    if (s < 0.09) return mixPose(LOAD, CONTACT, easeInOut(s / 0.09));
-    if (s < 0.3) return mixPose(CONTACT, FOLLOW, easeOut((s - 0.09) / 0.21));
-    if (s < 0.58) {
-      const p = { ...FOLLOW };
-      p.pelvisY += Math.sin((s - 0.3) * 6) * 0.006; // settle breathing in the hold
-      return p;
-    }
-    if (s < 1.15) return mixPose(FOLLOW, STANCE, easeInOut((s - 0.58) / 0.57));
-    return STANCE;
-  }
-  // Idle stance: bat waggle + coil as the pitch gets close.
-  const coil = state.pitchT > 0 ? clamp((state.pitchT - 0.45) / 0.55, 0, 1) : 0;
-  const base = mixPose(STANCE, LOAD, coil * 0.85);
-  const waggle = Math.sin(t * 3.4) * 0.05 * (1 - coil);
-  base.batRot = [base.batRot[0] + waggle, 0, base.batRot[2] + waggle * 0.7];
-  base.pelvisY += Math.sin(t * 2.6) * 0.012;
-  base.armR = [base.armR[0] + waggle * 0.5, base.armR[1], base.armR[2]];
-  return base;
-}
-
-const P_SET: Pose = {
-  pelvisY: 0.97, pelvisRotY: 0, shiftX: 0, shiftZ: 0,
-  torsoRotY: 0.15, torsoTiltX: 0.16, torsoTiltZ: 0, headRotY: -0.1,
-  armL: [-0.85, 0.3, -1.15], armR: [-0.85, -0.3, -1.15],
-  legL: [-0.1, 0.16], legR: [0.12, 0.2],
-  batPos: [0, 0, 0], batRot: [0, 0, 0],
-};
-const P_LIFT: Pose = {
-  ...P_SET,
-  pelvisY: 0.99, pelvisRotY: 0.42, torsoRotY: 0.5, headRotY: -0.45,
-  armL: [-0.7, 0.45, -1.3], armR: [0.55, -0.5, -0.4],
-  legL: [-1.35, 1.55], legR: [0.05, 0.28],
-};
-const P_RELEASE: Pose = {
-  pelvisY: 0.9, pelvisRotY: -0.5, shiftX: 0, shiftZ: 0.34,
-  torsoRotY: -0.45, torsoTiltX: 0.42, torsoTiltZ: 0.14, headRotY: 0.1,
-  armL: [-0.4, 0.85, -0.9], armR: [-2.75, -0.25, -0.18],
-  legL: [-0.5, 0.3], legR: [0.75, 0.9],
-  batPos: [0, 0, 0], batRot: [0, 0, 0],
-};
-const P_FOLLOW: Pose = {
-  ...P_RELEASE,
-  pelvisY: 0.88, shiftZ: 0.48, torsoTiltX: 0.58,
-  armR: [-0.9, -0.7, -0.5], armL: [-0.2, 0.7, -1.1],
-  legR: [1.15, 1.5],
-};
-
-function pitcherPose(state: SceneState): Pose {
-  const t = state.pitcherT;
-  if (t < 0) {
-    const p = { ...P_SET };
-    p.pelvisY += Math.sin(state.time * 2.1) * 0.01;
-    return p;
-  }
-  if (t < 0.42) return mixPose(P_SET, P_LIFT, easeInOut(t / 0.42));
-  if (t < 0.85) return mixPose(P_LIFT, P_RELEASE, easeInOut((t - 0.42) / 0.43));
-  if (t < 1.2) return mixPose(P_RELEASE, P_FOLLOW, easeOut((t - 0.85) / 0.35));
-  if (t < 1.9) return mixPose(P_FOLLOW, P_SET, easeInOut((t - 1.2) / 0.7));
-  return P_SET;
-}
-
-/* ------------------------------------------------------------------ */
-/* Stadium construction                                                */
-/* ------------------------------------------------------------------ */
-
-const AD_COPY: [string, string, string][] = [
-  ["HOME RUN BATTLE", "#123a7a", "#ffffff"],
-  ["GOLD BALLS", "#8a5a10", "#fff7dd"],
-  ["SLUGGER GEAR", "#14532d", "#e7f6ec"],
-  ["ARCADE MODE", "#7f1d2d", "#ffe9ec"],
-  ["DUEL NIGHTS", "#1e3a5f", "#dbeafe"],
-  ["CLASSIC 10 OUTS", "#334155", "#f1f5f9"],
-];
-
-function adTexture(copy: [string, string, string]): THREE.CanvasTexture {
-  return canvasTexture(512, 128, (c) => {
-    c.fillStyle = copy[1];
-    c.fillRect(0, 0, 512, 128);
-    c.strokeStyle = "rgba(255,255,255,0.35)";
-    c.lineWidth = 4;
-    c.strokeRect(8, 8, 496, 112);
-    c.fillStyle = copy[2];
-    c.font = "900 52px system-ui, sans-serif";
-    c.textAlign = "center";
-    c.textBaseline = "middle";
-    c.fillText(copy[0], 256, 66, 470);
-  });
-}
 
 function grassTexture(): THREE.CanvasTexture {
   const tex = canvasTexture(256, 256, (c) => {
-    c.fillStyle = "#2a7236";
+    c.fillStyle = "#2a6e33";
     c.fillRect(0, 0, 256, 256);
-    c.fillStyle = "#37934a";
-    c.fillRect(0, 0, 256, 128);
-    // speckle so the surface doesn't read flat
+    c.fillStyle = "#317a3c";
+    c.fillRect(0, 0, 128, 256);
     let seed = 7;
     const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
-    for (let i = 0; i < 2600; i++) {
-      c.fillStyle = rnd() > 0.5 ? "rgba(255,255,255,0.045)" : "rgba(0,0,0,0.06)";
+    for (let i = 0; i < 3200; i++) {
+      c.fillStyle = rnd() > 0.5 ? "rgba(255,255,255,0.05)" : "rgba(0,0,0,0.07)";
       c.fillRect(rnd() * 256, rnd() * 256, 2, 2);
     }
   });
   tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(26, 26);
+  tex.repeat.set(30, 30);
+  return tex;
+}
+
+function dirtTexture(): THREE.CanvasTexture {
+  const tex = canvasTexture(256, 256, (c) => {
+    c.fillStyle = "#a9743f";
+    c.fillRect(0, 0, 256, 256);
+    let seed = 31;
+    const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+    for (let i = 0; i < 4200; i++) {
+      c.fillStyle = rnd() > 0.5 ? "rgba(255,230,190,0.10)" : "rgba(60,35,10,0.12)";
+      c.fillRect(rnd() * 256, rnd() * 256, 2.5, 2.5);
+    }
+  });
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(8, 8);
   return tex;
 }
 
@@ -685,6 +160,810 @@ function glowTexture(): THREE.CanvasTexture {
   });
 }
 
+function shadowTexture(): THREE.CanvasTexture {
+  return canvasTexture(128, 128, (c) => {
+    const g = c.createRadialGradient(64, 64, 4, 64, 64, 62);
+    g.addColorStop(0, "rgba(0,0,0,0.5)");
+    g.addColorStop(0.7, "rgba(0,0,0,0.28)");
+    g.addColorStop(1, "rgba(0,0,0,0)");
+    c.fillStyle = g;
+    c.fillRect(0, 0, 128, 128);
+  });
+}
+
+function jerseyTexture(base: string, accent: string): THREE.CanvasTexture {
+  return canvasTexture(256, 256, (c) => {
+    c.fillStyle = base;
+    c.fillRect(0, 0, 256, 256);
+    c.globalAlpha = 0.16;
+    c.fillStyle = accent;
+    for (let x = 8; x < 256; x += 24) c.fillRect(x, 0, 3, 256);
+    c.globalAlpha = 0.9;
+    c.fillRect(0, 196, 256, 10); // waist stripe
+    c.globalAlpha = 1;
+    // fabric shading
+    const g = c.createLinearGradient(0, 0, 0, 256);
+    g.addColorStop(0, "rgba(255,255,255,0.10)");
+    g.addColorStop(1, "rgba(0,0,0,0.12)");
+    c.fillStyle = g;
+    c.fillRect(0, 0, 256, 256);
+  });
+}
+
+function batTexture(base: string, accent: string): THREE.CanvasTexture {
+  return canvasTexture(128, 256, (c) => {
+    c.fillStyle = base;
+    c.fillRect(0, 0, 128, 256);
+    let seed = 13;
+    const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+    c.strokeStyle = accent;
+    for (let i = 0; i < 26; i++) {
+      c.globalAlpha = 0.12 + rnd() * 0.2;
+      c.lineWidth = 1 + rnd() * 2;
+      const x = rnd() * 128;
+      c.beginPath();
+      c.moveTo(x, 0);
+      c.bezierCurveTo(x + 6, 80, x - 6, 170, x + 3, 256);
+      c.stroke();
+    }
+    c.globalAlpha = 1;
+  });
+}
+
+const AD_COPY: [string, string, string][] = [
+  ["HOME RUN BATTLE", "#123a7a", "#ffffff"],
+  ["GOLD BALLS", "#8a5a10", "#fff7dd"],
+  ["SLUGGER GEAR", "#14532d", "#e7f6ec"],
+  ["ARCADE MODE", "#7f1d2d", "#ffe9ec"],
+  ["CALLED SHOT +300", "#1e3a5f", "#dbeafe"],
+  ["CYCLE +1000", "#334155", "#f1f5f9"],
+];
+
+function adTexture(copy: [string, string, string]): THREE.CanvasTexture {
+  return canvasTexture(512, 128, (c) => {
+    c.fillStyle = copy[1];
+    c.fillRect(0, 0, 512, 128);
+    c.strokeStyle = "rgba(255,255,255,0.4)";
+    c.lineWidth = 4;
+    c.strokeRect(8, 8, 496, 112);
+    c.fillStyle = copy[2];
+    c.font = "900 54px system-ui, sans-serif";
+    c.textAlign = "center";
+    c.textBaseline = "middle";
+    c.fillText(copy[0], 256, 68, 470);
+  });
+}
+
+function markerTexture(text: string): THREE.CanvasTexture {
+  return canvasTexture(192, 80, (c) => {
+    c.fillStyle = "#0f3d22";
+    c.fillRect(0, 0, 192, 80);
+    c.fillStyle = "#f8fafc";
+    c.font = "900 52px system-ui, sans-serif";
+    c.textAlign = "center";
+    c.textBaseline = "middle";
+    c.fillText(text, 96, 44);
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Joint-driven humanoid rig                                           */
+/* ------------------------------------------------------------------ */
+
+interface Rig {
+  group: THREE.Group;
+  torso: THREE.Group;
+  pelvisMesh: THREE.Mesh;
+  head: THREE.Group;
+  seg: Record<string, THREE.Mesh>;
+  jointBall: Record<string, THREE.Mesh>;
+  handL: THREE.Mesh;
+  handR: THREE.Mesh;
+  cleatL: THREE.Mesh;
+  cleatR: THREE.Mesh;
+  bat: THREE.Group;
+  glove: THREE.Mesh;
+  mats: {
+    skin: THREE.MeshStandardMaterial; jersey: THREE.MeshStandardMaterial;
+    jerseyAccent: THREE.MeshStandardMaterial; pants: THREE.MeshStandardMaterial;
+    pantsAccent: THREE.MeshStandardMaterial; cleats: THREE.MeshStandardMaterial;
+    hair: THREE.MeshStandardMaterial; helmet: THREE.MeshStandardMaterial;
+    helmetAccent: THREE.MeshStandardMaterial; bat: THREE.MeshStandardMaterial;
+    batAccent: THREE.MeshStandardMaterial; glove: THREE.MeshStandardMaterial;
+    dark: THREE.MeshStandardMaterial;
+  };
+  hairVariants: Record<string, THREE.Group>;
+  helmet: THREE.Group;
+  cap: THREE.Group;
+  glasses: THREE.Group;
+  patch: THREE.Group;
+  beard: THREE.Mesh;
+  winkEye: THREE.Mesh;
+  numberMat: THREE.MeshBasicMaterial;
+}
+
+const UP = new THREE.Vector3(0, 1, 0);
+const tmpA = new THREE.Vector3();
+const tmpB = new THREE.Vector3();
+const tmpC = new THREE.Vector3();
+
+function segmentMesh(r0: number, r1: number, mat: THREE.Material): THREE.Mesh {
+  const m = new THREE.Mesh(new THREE.CylinderGeometry(r1, r0, 1, 14), mat);
+  m.castShadow = true;
+  return m;
+}
+
+/** Stretch a unit cylinder between two joint points. */
+function setSeg(mesh: THREE.Mesh, a: THREE.Vector3, b: THREE.Vector3) {
+  tmpA.subVectors(b, a);
+  const len = Math.max(0.001, tmpA.length());
+  mesh.position.copy(a).addScaledVector(tmpA, 0.5);
+  mesh.scale.set(1, len, 1);
+  mesh.quaternion.setFromUnitVectors(UP, tmpA.normalize());
+}
+
+/** Two-bone IK: elbow/knee position for shoulder->hand with a bend hint. */
+function solveJoint(
+  root: THREE.Vector3, target: THREE.Vector3, l1: number, l2: number,
+  hint: THREE.Vector3, out: THREE.Vector3,
+) {
+  tmpB.subVectors(target, root);
+  const d = clamp(tmpB.length(), 0.05, l1 + l2 - 0.005);
+  const dir = tmpB.normalize();
+  const a = (l1 * l1 - l2 * l2 + d * d) / (2 * d);
+  const h = Math.sqrt(Math.max(0, l1 * l1 - a * a));
+  tmpC.copy(hint).addScaledVector(dir, -hint.dot(dir));
+  if (tmpC.lengthSq() < 1e-6) tmpC.set(0, -1, 0).addScaledVector(dir, dir.y);
+  tmpC.normalize();
+  out.copy(root).addScaledVector(dir, a).addScaledVector(tmpC, h);
+}
+
+function buildRig(): Rig {
+  const mats: Rig["mats"] = {
+    skin: std("#b97a4e", 0.55),
+    jersey: std("#f8fafc", 0.8),
+    jerseyAccent: std("#1d4ed8", 0.7),
+    pants: std("#f1f5f9", 0.85),
+    pantsAccent: std("#1d4ed8", 0.8),
+    cleats: std("#334155", 0.45),
+    hair: std("#1c1c22", 0.9),
+    helmet: std("#1d4ed8", 0.28, 0.1),
+    helmetAccent: std("#f8fafc", 0.4),
+    bat: std("#c98a4b", 0.5),
+    batAccent: std("#8a5a2b", 0.55),
+    glove: std("#f8fafc", 0.7),
+    dark: std("#17171c", 0.6),
+  };
+  const group = new THREE.Group();
+
+  // Torso group: local +Y up the spine, +Z facing. Built once, re-posed
+  // every frame from pelvis/chest/facing.
+  const torso = new THREE.Group();
+  group.add(torso);
+  const chestMesh = new THREE.Mesh(new THREE.CapsuleGeometry(0.185, 0.3, 6, 18), mats.jersey);
+  chestMesh.position.y = 0.3;
+  chestMesh.scale.set(1.22, 1, 0.78);
+  chestMesh.castShadow = true;
+  torso.add(chestMesh);
+  const collar = new THREE.Mesh(new THREE.TorusGeometry(0.09, 0.024, 8, 20), mats.jerseyAccent);
+  collar.rotation.x = Math.PI / 2;
+  collar.position.y = 0.55;
+  torso.add(collar);
+  const placket = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.42, 0.014), mats.jerseyAccent);
+  placket.position.set(0, 0.3, 0.148);
+  torso.add(placket);
+  const chestLogo = new THREE.Mesh(new THREE.CircleGeometry(0.055, 20), mats.jerseyAccent);
+  chestLogo.position.set(0.1, 0.42, 0.15);
+  torso.add(chestLogo);
+  const numberMat = new THREE.MeshBasicMaterial({ transparent: true });
+  const number = new THREE.Mesh(new THREE.PlaneGeometry(0.27, 0.27), numberMat);
+  number.position.set(0, 0.34, -0.152);
+  number.rotation.y = Math.PI;
+  torso.add(number);
+  const belt = new THREE.Mesh(new THREE.CylinderGeometry(0.185, 0.195, 0.06, 20), mats.jerseyAccent);
+  belt.scale.z = 0.8;
+  belt.position.y = 0.02;
+  torso.add(belt);
+
+  const pelvisMesh = new THREE.Mesh(new THREE.SphereGeometry(0.17, 20, 14), mats.pants);
+  pelvisMesh.scale.set(1.14, 0.8, 0.84);
+  pelvisMesh.castShadow = true;
+  group.add(pelvisMesh);
+
+  // Head (local +Z facing)
+  const head = new THREE.Group();
+  group.add(head);
+  const skull = new THREE.Mesh(new THREE.SphereGeometry(0.124, 24, 18), mats.skin);
+  skull.scale.set(0.92, 1.08, 0.98);
+  skull.position.y = 0.02;
+  skull.castShadow = true;
+  head.add(skull);
+  const jaw = new THREE.Mesh(new THREE.SphereGeometry(0.09, 18, 12), mats.skin);
+  jaw.scale.set(0.9, 0.8, 0.95);
+  jaw.position.set(0, -0.065, 0.02);
+  head.add(jaw);
+  const nose = new THREE.Mesh(new THREE.ConeGeometry(0.02, 0.045, 10), mats.skin);
+  nose.rotation.x = Math.PI / 2;
+  nose.position.set(0, -0.005, 0.128);
+  head.add(nose);
+  for (const side of [-1, 1]) {
+    const ear = new THREE.Mesh(new THREE.SphereGeometry(0.028, 10, 8), mats.skin);
+    ear.position.set(side * 0.114, 0.01, 0);
+    head.add(ear);
+    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.0145, 10, 8), mats.dark);
+    eye.position.set(side * 0.046, 0.035, 0.11);
+    eye.name = side < 0 ? "eyeL" : "eyeR";
+    head.add(eye);
+    const brow = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.01, 0.01), mats.hair);
+    brow.position.set(side * 0.048, 0.072, 0.114);
+    brow.rotation.z = side * -0.14;
+    head.add(brow);
+  }
+  const mouth = new THREE.Mesh(new THREE.TorusGeometry(0.033, 0.0075, 8, 16, Math.PI), std("#7c2d12", 0.7));
+  mouth.position.set(0, -0.052, 0.108);
+  mouth.rotation.z = Math.PI;
+  head.add(mouth);
+  const beard = new THREE.Mesh(new THREE.SphereGeometry(0.106, 18, 12), mats.hair);
+  beard.scale.set(0.95, 0.95, 0.95);
+  beard.position.set(0, -0.09, 0.038);
+  beard.visible = false;
+  head.add(beard);
+
+  const hairVariants: Record<string, THREE.Group> = {};
+  const mkHair = (id: string, build: (g: THREE.Group) => void) => {
+    const g = new THREE.Group();
+    build(g);
+    g.visible = false;
+    head.add(g);
+    hairVariants[id] = g;
+  };
+  mkHair("hair-spiky", (g) => {
+    const capM = new THREE.Mesh(new THREE.SphereGeometry(0.13, 20, 12, 0, Math.PI * 2, 0, Math.PI * 0.55), mats.hair);
+    capM.position.y = 0.035; capM.scale.set(0.95, 1.05, 1);
+    g.add(capM);
+    for (let i = -2; i <= 2; i++) {
+      const spike = new THREE.Mesh(new THREE.ConeGeometry(0.033, 0.14, 8), mats.hair);
+      spike.position.set(i * 0.046, 0.19, -0.01 - Math.abs(i) * 0.012);
+      spike.rotation.z = i * -0.22;
+      spike.castShadow = true;
+      g.add(spike);
+    }
+  });
+  mkHair("hair-buzz", (g) => {
+    const capM = new THREE.Mesh(new THREE.SphereGeometry(0.128, 20, 12, 0, Math.PI * 2, 0, Math.PI * 0.6), mats.hair);
+    capM.position.y = 0.028; capM.scale.set(0.94, 1.06, 0.99);
+    g.add(capM);
+  });
+  mkHair("hair-mohawk", (g) => {
+    const fin = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.18, 0.25), mats.hair);
+    fin.position.set(0, 0.19, -0.01);
+    fin.castShadow = true;
+    g.add(fin);
+  });
+  mkHair("hair-long", (g) => {
+    const capM = new THREE.Mesh(new THREE.SphereGeometry(0.132, 20, 12, 0, Math.PI * 2, 0, Math.PI * 0.62), mats.hair);
+    capM.position.y = 0.03;
+    g.add(capM);
+    const back = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.44, 0.07), mats.hair);
+    back.position.set(0, -0.16, -0.108);
+    back.castShadow = true;
+    g.add(back);
+    for (const side of [-1, 1]) {
+      const lock = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.32, 0.08), mats.hair);
+      lock.position.set(side * 0.117, -0.11, 0.01);
+      g.add(lock);
+    }
+  });
+  mkHair("hair-afro", (g) => {
+    const puff = new THREE.Mesh(new THREE.SphereGeometry(0.188, 20, 16), mats.hair);
+    puff.position.y = 0.11;
+    puff.castShadow = true;
+    g.add(puff);
+  });
+  mkHair("hair-bald", () => { /* clean shave */ });
+
+  const helmet = new THREE.Group();
+  const shell = new THREE.Mesh(new THREE.SphereGeometry(0.145, 24, 16, 0, Math.PI * 2, 0, Math.PI * 0.62), mats.helmet);
+  shell.position.y = 0.035;
+  shell.scale.set(0.97, 1.06, 1.03);
+  shell.castShadow = true;
+  helmet.add(shell);
+  const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.046, 0.02, 0.27), mats.helmetAccent);
+  stripe.position.set(0, 0.175, -0.005);
+  helmet.add(stripe);
+  const earFlap = new THREE.Mesh(new THREE.CylinderGeometry(0.078, 0.078, 0.026, 16), mats.helmet);
+  earFlap.rotation.z = Math.PI / 2;
+  earFlap.position.set(-0.128, -0.035, 0.01);
+  helmet.add(earFlap);
+  const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.102, 0.102, 0.014, 16, 1, false, -0.9, 1.8), mats.helmet);
+  brim.position.set(0, 0.065, 0.102);
+  helmet.add(brim);
+  head.add(helmet);
+
+  const cap = new THREE.Group();
+  const capShell = new THREE.Mesh(new THREE.SphereGeometry(0.134, 20, 12, 0, Math.PI * 2, 0, Math.PI * 0.52), mats.helmet);
+  capShell.position.y = 0.032;
+  capShell.castShadow = true;
+  cap.add(capShell);
+  const capBrim = new THREE.Mesh(new THREE.CylinderGeometry(0.108, 0.108, 0.012, 16, 1, false, -0.85, 1.7), mats.helmetAccent);
+  capBrim.position.set(0, 0.058, 0.108);
+  cap.add(capBrim);
+  cap.visible = false;
+  head.add(cap);
+
+  const glasses = new THREE.Group();
+  const lensMat = std("#111827", 0.25, 0.3);
+  for (const side of [-1, 1]) {
+    const lens = new THREE.Mesh(new THREE.BoxGeometry(0.078, 0.052, 0.014), lensMat);
+    lens.position.set(side * 0.049, 0.035, 0.12);
+    glasses.add(lens);
+    const temple = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.012, 0.11), lensMat);
+    temple.position.set(side * 0.092, 0.05, 0.06);
+    glasses.add(temple);
+  }
+  const bridge = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.012, 0.012), lensMat);
+  bridge.position.set(0, 0.045, 0.12);
+  glasses.add(bridge);
+  glasses.visible = false;
+  head.add(glasses);
+
+  const patch = new THREE.Group();
+  const patchDisc = new THREE.Mesh(new THREE.CylinderGeometry(0.043, 0.043, 0.014, 16), mats.dark);
+  patchDisc.rotation.x = Math.PI / 2;
+  patchDisc.position.set(0.049, 0.035, 0.117);
+  patch.add(patchDisc);
+  const strap = new THREE.Mesh(new THREE.TorusGeometry(0.127, 0.008, 6, 24), mats.dark);
+  strap.position.y = 0.02;
+  strap.rotation.x = Math.PI / 2 - 0.5;
+  strap.rotation.y = 0.4;
+  patch.add(strap);
+  patch.visible = false;
+  head.add(patch);
+
+  // Limb segments + joint balls (shoulders/elbows/hips/knees/ankles)
+  const seg: Record<string, THREE.Mesh> = {
+    upperArmL: segmentMesh(0.062, 0.052, mats.jersey),
+    upperArmR: segmentMesh(0.062, 0.052, mats.jersey),
+    foreArmL: segmentMesh(0.05, 0.042, mats.skin),
+    foreArmR: segmentMesh(0.05, 0.042, mats.skin),
+    thighL: segmentMesh(0.088, 0.07, mats.pants),
+    thighR: segmentMesh(0.088, 0.07, mats.pants),
+    shinL: segmentMesh(0.066, 0.052, mats.pants),
+    shinR: segmentMesh(0.066, 0.052, mats.pants),
+    sockL: segmentMesh(0.054, 0.05, mats.pantsAccent),
+    sockR: segmentMesh(0.054, 0.05, mats.pantsAccent),
+    neck: segmentMesh(0.055, 0.05, mats.skin),
+  };
+  for (const m of Object.values(seg)) group.add(m);
+  const jointBall: Record<string, THREE.Mesh> = {};
+  const ballDefs: [string, number, THREE.Material][] = [
+    ["shoulderL", 0.075, mats.jersey], ["shoulderR", 0.075, mats.jersey],
+    ["elbowL", 0.052, mats.skin], ["elbowR", 0.052, mats.skin],
+    ["hipL", 0.09, mats.pants], ["hipR", 0.09, mats.pants],
+    ["kneeL", 0.07, mats.pants], ["kneeR", 0.07, mats.pants],
+  ];
+  for (const [name, r, mat] of ballDefs) {
+    const b = new THREE.Mesh(new THREE.SphereGeometry(r, 14, 10), mat);
+    b.castShadow = true;
+    group.add(b);
+    jointBall[name] = b;
+  }
+
+  const handGeo = new THREE.SphereGeometry(0.056, 14, 10);
+  const handL = new THREE.Mesh(handGeo, mats.glove);
+  const handR = new THREE.Mesh(handGeo, mats.glove);
+  handL.castShadow = handR.castShadow = true;
+  group.add(handL, handR);
+
+  const glove = new THREE.Mesh(new THREE.SphereGeometry(0.11, 16, 12), std("#7c4a21", 0.85));
+  glove.scale.set(1, 1.28, 0.62);
+  glove.castShadow = true;
+  glove.visible = false;
+  group.add(glove);
+
+  const mkCleat = () => {
+    const g = new THREE.Group();
+    const shoe = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.065, 0.28), mats.cleats);
+    shoe.position.set(0, 0.045, 0.05);
+    shoe.castShadow = true;
+    g.add(shoe);
+    const toe = new THREE.Mesh(new THREE.SphereGeometry(0.052, 12, 8), mats.cleats);
+    toe.scale.set(0.95, 0.62, 1.1);
+    toe.position.set(0, 0.04, 0.19);
+    g.add(toe);
+    const sole = new THREE.Mesh(new THREE.BoxGeometry(0.105, 0.028, 0.29), mats.dark);
+    sole.position.set(0, 0.014, 0.05);
+    g.add(sole);
+    group.add(g);
+    return g;
+  };
+  const cleatL = mkCleat() as unknown as THREE.Mesh;
+  const cleatR = mkCleat() as unknown as THREE.Mesh;
+
+  // Bat: lathe profile, origin at the knob, +Y along the barrel.
+  const bat = new THREE.Group();
+  const profile: THREE.Vector2[] = [
+    new THREE.Vector2(0.001, 0), new THREE.Vector2(0.034, 0.005),
+    new THREE.Vector2(0.021, 0.03), new THREE.Vector2(0.018, 0.3),
+    new THREE.Vector2(0.022, 0.52), new THREE.Vector2(0.036, 0.72),
+    new THREE.Vector2(0.042, 0.84), new THREE.Vector2(0.038, 0.9),
+    new THREE.Vector2(0.001, 0.915),
+  ];
+  const batMesh = new THREE.Mesh(new THREE.LatheGeometry(profile, 20), mats.bat);
+  batMesh.castShadow = true;
+  bat.add(batMesh);
+  const batBand = new THREE.Mesh(new THREE.CylinderGeometry(0.0435, 0.041, 0.09, 20), mats.batAccent);
+  batBand.position.y = 0.78;
+  bat.add(batBand);
+  const gripTape = new THREE.Mesh(new THREE.CylinderGeometry(0.0205, 0.0205, 0.26, 12), mats.dark);
+  gripTape.position.y = 0.16;
+  bat.add(gripTape);
+  group.add(bat);
+
+  const winkEye = head.getObjectByName("eyeR") as THREE.Mesh;
+  return {
+    group, torso, pelvisMesh, head, seg, jointBall, handL, handR,
+    cleatL, cleatR, bat, glove, mats, hairVariants, helmet, cap,
+    glasses, patch, beard, winkEye, numberMat,
+  };
+}
+
+function applyLook(rig: Rig, look: Look, opts: { pitcher: boolean; front: boolean }) {
+  const m = rig.mats;
+  const set = (key: keyof Rig["mats"], color: string) => { m[key].color.set(color); };
+  set("skin", look.skin);
+  set("jerseyAccent", look.jerseyAccent);
+  set("pants", look.pants);
+  set("pantsAccent", look.pantsAccent === look.pants ? look.jerseyAccent : look.pantsAccent);
+  set("cleats", look.cleats);
+  set("hair", look.hairColor);
+  set("helmet", look.helmet);
+  set("helmetAccent", look.helmetAccent);
+  set("batAccent", look.batAccent);
+  set("glove", opts.pitcher ? look.skin : "#f8fafc");
+  // Textured jersey + bat, regenerated when the look changes.
+  m.jersey.color.set("#ffffff");
+  m.jersey.map?.dispose();
+  m.jersey.map = jerseyTexture(look.jersey, look.jerseyAccent);
+  m.jersey.needsUpdate = true;
+  m.bat.color.set("#ffffff");
+  m.bat.map?.dispose();
+  m.bat.map = batTexture(look.bat, look.batAccent);
+  m.bat.needsUpdate = true;
+  for (const [id, g] of Object.entries(rig.hairVariants)) {
+    g.visible = id === look.hairStyle && (opts.front || opts.pitcher || look.hairStyle === "hair-long" || look.hairStyle === "hair-afro");
+  }
+  rig.helmet.visible = !opts.pitcher && !opts.front;
+  rig.cap.visible = opts.pitcher;
+  rig.glove.visible = opts.pitcher;
+  rig.bat.visible = !opts.pitcher;
+  rig.glasses.visible = look.glasses !== "glasses-none";
+  if (rig.glasses.visible) {
+    const lensColor = look.glasses === "glasses-sport" ? "#0ea5e9"
+      : look.glasses === "glasses-star" ? "#d97706" : "#111827";
+    rig.glasses.traverse((o) => {
+      if (o instanceof THREE.Mesh) (o.material as THREE.MeshStandardMaterial).color.set(lensColor);
+    });
+  }
+  rig.patch.visible = look.eyePatch !== "patch-none";
+  rig.beard.visible = look.face === "face-beard";
+  rig.winkEye.scale.y = look.face === "face-wink" ? 0.15 : 1;
+}
+
+/* ------------------------------------------------------------------ */
+/* Poses — joint positions in three.js space. Batter stands left of the
+   plate (right-handed), pitcher local to the mound. facing is an angle
+   in the XZ plane: 0 = +X (first-base side), -PI/2 = pitcher, +PI/2 =
+   camera. The bat is a grip point + direction; hands derive from it.   */
+/* ------------------------------------------------------------------ */
+
+interface JointPose {
+  pelvis: THREE.Vector3;
+  chest: THREE.Vector3;
+  facing: number;
+  headLook: THREE.Vector3;
+  footL: THREE.Vector3;
+  footR: THREE.Vector3;
+  footYawL: number;
+  footYawR: number;
+  grip: THREE.Vector3 | null;
+  batDir: THREE.Vector3 | null;
+  handL: THREE.Vector3;
+  handR: THREE.Vector3;
+}
+
+const V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
+
+function pose(p: Partial<JointPose> & Pick<JointPose, "pelvis" | "chest" | "facing" | "footL" | "footR">): JointPose {
+  return {
+    headLook: V(0, 0, -1),
+    footYawL: Math.PI, footYawR: Math.PI,
+    grip: null, batDir: null,
+    handL: V(0, 1, 0), handR: V(0, 1, 0),
+    ...p,
+  };
+}
+
+function mixPose(a: JointPose, b: JointPose, t: number): JointPose {
+  const mv = (x: THREE.Vector3, y: THREE.Vector3) => x.clone().lerp(y, t);
+  return {
+    pelvis: mv(a.pelvis, b.pelvis),
+    chest: mv(a.chest, b.chest),
+    facing: lerp(a.facing, b.facing, t),
+    headLook: mv(a.headLook, b.headLook),
+    footL: mv(a.footL, b.footL),
+    footR: mv(a.footR, b.footR),
+    footYawL: lerp(a.footYawL, b.footYawL, t),
+    footYawR: lerp(a.footYawR, b.footYawR, t),
+    grip: a.grip && b.grip ? mv(a.grip, b.grip) : (b.grip ?? a.grip),
+    batDir: a.batDir && b.batDir ? mv(a.batDir, b.batDir).normalize() : (b.batDir ?? a.batDir),
+    handL: mv(a.handL, b.handL),
+    handR: mv(a.handR, b.handR),
+  };
+}
+
+const B_STANCE = pose({
+  pelvis: V(-0.98, 0.96, 0.10), chest: V(-0.94, 1.42, 0.06), facing: 0.44,
+  footL: V(-1.06, 0, -0.54), footR: V(-0.86, 0, 0.68),
+  footYawL: Math.PI - 0.25, footYawR: Math.PI + 0.5,
+  grip: V(-0.88, 1.60, 0.36), batDir: V(-0.30, 0.88, 0.36),
+});
+const B_LOAD = pose({
+  pelvis: V(-0.99, 0.93, 0.18), chest: V(-0.95, 1.40, 0.13), facing: 0.66,
+  footL: V(-1.06, 0.03, -0.54), footR: V(-0.85, 0, 0.70),
+  footYawL: Math.PI - 0.25, footYawR: Math.PI + 0.5,
+  grip: V(-0.94, 1.66, 0.44), batDir: V(-0.38, 0.85, 0.35),
+});
+const B_MID = pose({
+  pelvis: V(-0.97, 0.95, 0.08), chest: V(-0.90, 1.40, 0.04), facing: 0.05,
+  footL: V(-1.07, 0, -0.58), footR: V(-0.86, 0.04, 0.68),
+  footYawL: Math.PI - 0.2, footYawR: Math.PI + 0.7,
+  grip: V(-0.90, 1.30, 0.34), batDir: V(0.10, 0.30, -0.95),
+});
+const B_FOLLOW = pose({
+  pelvis: V(-0.94, 1.0, -0.04), chest: V(-0.86, 1.46, -0.06), facing: -1.25,
+  footL: V(-1.08, 0, -0.60), footR: V(-0.80, 0.13, 0.58),
+  footYawL: Math.PI - 0.15, footYawR: Math.PI + 1.1,
+  grip: V(-1.04, 1.54, -0.30), batDir: V(-0.55, 0.38, -0.74),
+  headLook: V(-0.4, 0.25, -1),
+});
+const B_PRESENT = pose({
+  pelvis: V(-0.95, 0.98, 0.05), chest: V(-0.95, 1.45, 0.05), facing: 1.15,
+  footL: V(-1.14, 0, -0.16), footR: V(-0.76, 0, 0.30),
+  footYawL: 0.45, footYawR: 0.85,
+  grip: V(-0.60, 1.26, 0.44), batDir: V(0.22, 0.94, 0.18),
+  headLook: V(0.35, 0, 1),
+});
+
+/** Contact pose derived from the aim oval, so the barrel's sweet spot
+ *  passes through the oval the player is aiming with. */
+function contactPose(aimX: number, aimY: number): JointPose {
+  return pose({
+    pelvis: V(-0.95, 0.97, 0), chest: V(-0.74, 1.35, -0.04), facing: -0.62,
+    footL: V(-1.08, 0, -0.60), footR: V(-0.84, 0.10, 0.66),
+    footYawL: Math.PI - 0.15, footYawR: Math.PI + 0.9,
+    grip: V(-0.62 + aimX * 0.5, 0.60 + aimY * 0.70, 0.20),
+    batDir: V(0.90, (aimY - 0.5) * 0.35, -0.32),
+  });
+}
+
+function pointPose(dir: -1 | 0 | 1): JointPose {
+  const p = mixPose(B_STANCE, B_STANCE, 0);
+  p.facing = 0.1;
+  p.grip = V(-0.80, 1.42, 0.02);
+  p.batDir = V(dir * 0.55, 0.48, -0.72).normalize();
+  p.headLook = V(dir * 0.6, 0.2, -1);
+  return p;
+}
+
+function batterPose(state: SceneState): JointPose {
+  const t = state.time;
+  if (state.camera === "customize") {
+    const p = mixPose(B_PRESENT, B_PRESENT, 0);
+    p.pelvis.y += Math.sin(t * 1.8) * 0.008;
+    p.chest.y += Math.sin(t * 1.8) * 0.008;
+    if (p.batDir) p.batDir = p.batDir.clone();
+    if (p.batDir) p.batDir.x += Math.sin(t * 1.8) * 0.03;
+    return p;
+  }
+  if (state.swingT >= 0) {
+    const s = state.swingT;
+    const contact = contactPose(state.aimX, state.aimY);
+    if (s < 0.035) return mixPose(B_LOAD, B_MID, easeIn(s / 0.035));
+    if (s < 0.075) return mixPose(B_MID, contact, easeOut((s - 0.035) / 0.04));
+    if (s < 0.30) return mixPose(contact, B_FOLLOW, easeOut((s - 0.075) / 0.225));
+    if (s < 0.62) {
+      const p = mixPose(B_FOLLOW, B_FOLLOW, 0);
+      p.pelvis.y += Math.sin((s - 0.3) * 6) * 0.006;
+      p.chest.y += Math.sin((s - 0.3) * 6) * 0.006;
+      return p;
+    }
+    if (s < 1.2) return mixPose(B_FOLLOW, stanceWithAim(state, 0), easeInOut((s - 0.62) / 0.58));
+    return stanceWithAim(state, 0);
+  }
+  if (state.pointing && state.calledShot !== null && state.pitchT === 0) {
+    const p = pointPose(state.calledShot);
+    p.grip = p.grip ? p.grip.clone() : null;
+    if (p.grip) p.grip.y += Math.sin(t * 7) * 0.015; // emphatic jab
+    return p;
+  }
+  // Idle stance: coil builds through the windup and as the pitch arrives;
+  // the bat visibly tracks the aim oval (the original's read).
+  let coil = 0;
+  if (state.pitcherT >= 0 && state.pitcherT < 0.85) coil = (state.pitcherT / 0.85) * 0.45;
+  if (state.pitchT > 0) coil = 0.45 + clamp((state.pitchT - 0.3) / 0.7, 0, 1) * 0.55;
+  return stanceWithAim(state, coil);
+}
+
+function stanceWithAim(state: SceneState, coil: number): JointPose {
+  const p = mixPose(B_STANCE, B_LOAD, coil);
+  const waggle = Math.sin(state.time * 3.4) * 0.035 * (1 - coil);
+  p.pelvis.y += Math.sin(state.time * 2.6) * 0.01;
+  p.chest.y += Math.sin(state.time * 2.6) * 0.01 + (state.aimY - 0.5) * 0.05;
+  if (p.grip && p.batDir) {
+    p.grip = p.grip.clone();
+    p.batDir = p.batDir.clone();
+    p.grip.x += state.aimX * 0.09;
+    p.grip.y += (state.aimY - 0.5) * 0.24;
+    p.batDir.x += state.aimX * 0.22 + waggle;
+    p.batDir.y += (state.aimY - 0.5) * 0.30;
+    p.batDir.z += waggle * 0.6;
+    p.batDir.normalize();
+  }
+  return p;
+}
+
+const P_SET = pose({
+  pelvis: V(0, 0.97, 0), chest: V(0, 1.43, 0.02), facing: 1.45,
+  footL: V(-0.16, 0, 0.18), footR: V(0.14, 0, -0.05),
+  footYawL: 0.15, footYawR: 1.35,
+  handL: V(-0.18, 1.25, 0.38), handR: V(0.05, 1.22, 0.40),
+  headLook: V(0, 0, 1),
+});
+const P_LIFT = pose({
+  pelvis: V(0.02, 1.0, -0.02), chest: V(0.02, 1.46, 0), facing: 1.05,
+  footL: V(-0.22, 0.78, 0.38), footR: V(0.14, 0, -0.05),
+  footYawL: 0.4, footYawR: 1.35,
+  handL: V(-0.30, 1.35, 0.42), handR: V(0.38, 1.05, -0.28),
+  headLook: V(0, 0, 1),
+});
+const P_RELEASE = pose({
+  pelvis: V(0, 0.92, 0.52), chest: V(0, 1.36, 0.74), facing: 1.57,
+  footL: V(-0.18, 0, 1.18), footR: V(0.16, 0.25, -0.35),
+  footYawL: 0.1, footYawR: 1.2,
+  handL: V(-0.42, 1.15, 0.55), handR: V(0.30, 1.98, 0.95),
+  headLook: V(0, -0.1, 1),
+});
+const P_FOLLOW = pose({
+  pelvis: V(0, 0.90, 0.62), chest: V(-0.05, 1.30, 0.86), facing: 1.75,
+  footL: V(-0.18, 0, 1.18), footR: V(0.28, 0.85, -0.55),
+  footYawL: 0.1, footYawR: 1.0,
+  handL: V(-0.45, 1.05, 0.60), handR: V(-0.28, 0.72, 1.10),
+  headLook: V(0, 0.1, 1),
+});
+
+function pitcherPose(state: SceneState): JointPose {
+  const t = state.pitcherT;
+  if (t < 0) {
+    const p = mixPose(P_SET, P_SET, 0);
+    p.pelvis.y += Math.sin(state.time * 2.1) * 0.01;
+    p.chest.y += Math.sin(state.time * 2.1) * 0.01;
+    return p;
+  }
+  if (t < 0.42) return mixPose(P_SET, P_LIFT, easeInOut(t / 0.42));
+  if (t < 0.85) return mixPose(P_LIFT, P_RELEASE, easeIn((t - 0.42) / 0.43));
+  if (t < 1.15) return mixPose(P_RELEASE, P_FOLLOW, easeOut((t - 0.85) / 0.3));
+  if (t < 1.9) return mixPose(P_FOLLOW, P_SET, easeInOut((t - 1.15) / 0.75));
+  return P_SET;
+}
+
+/** Pose a rig from joint positions. Hands on the bat handle by
+ *  construction when the pose carries a grip; elbows/knees via IK. */
+function applyJointPose(rig: Rig, p: JointPose, isPitcher: boolean) {
+  const facingVec = V(Math.cos(p.facing), 0, Math.sin(p.facing));
+  const spine = p.chest.clone().sub(p.pelvis).normalize();
+  const sideL = V(facingVec.z, 0, -facingVec.x); // toward pitcher for batter
+  const xAxis = new THREE.Vector3().crossVectors(spine, facingVec).normalize();
+  const zAxis = new THREE.Vector3().crossVectors(xAxis, spine).normalize();
+  const basis = new THREE.Matrix4().makeBasis(xAxis, spine, zAxis);
+  rig.torso.quaternion.setFromRotationMatrix(basis);
+  rig.torso.position.copy(p.pelvis).addScaledVector(spine, 0.04);
+  rig.pelvisMesh.position.copy(p.pelvis);
+  rig.pelvisMesh.quaternion.setFromRotationMatrix(basis);
+
+  const headPos = p.chest.clone().addScaledVector(spine, 0.36).addScaledVector(facingVec, 0.02);
+  rig.head.position.copy(headPos);
+  rig.head.rotation.set(0.06, Math.atan2(p.headLook.x, p.headLook.z), 0);
+  const neckBase = p.chest.clone().addScaledVector(spine, 0.2);
+  const neckSeg = rig.seg.neck;
+  if (neckSeg) setSeg(neckSeg, neckBase, headPos.clone().add(V(0, -0.08, 0)));
+
+  const shoulderL = p.chest.clone().addScaledVector(sideL, 0.24).addScaledVector(spine, 0.14);
+  const shoulderR = p.chest.clone().addScaledVector(sideL, -0.24).addScaledVector(spine, 0.14);
+  const hipL = p.pelvis.clone().addScaledVector(sideL, 0.11);
+  const hipR = p.pelvis.clone().addScaledVector(sideL, -0.11);
+
+  // Hands: on the handle (bottom hand right, top hand left) or explicit.
+  let handL = p.handL.clone();
+  let handR = p.handR.clone();
+  if (p.grip && p.batDir) {
+    const dir = p.batDir.clone().normalize();
+    handR = p.grip.clone().addScaledVector(dir, 0.07);
+    handL = p.grip.clone().addScaledVector(dir, 0.19);
+    rig.bat.position.copy(p.grip);
+    rig.bat.quaternion.setFromUnitVectors(UP, dir);
+    rig.handL.quaternion.copy(rig.bat.quaternion);
+    rig.handR.quaternion.copy(rig.bat.quaternion);
+    rig.handL.scale.set(0.92, 1.3, 0.92);
+    rig.handR.scale.set(0.92, 1.3, 0.92);
+  } else {
+    rig.handL.scale.set(1, 1.15, 1);
+    rig.handR.scale.set(1, 1.15, 1);
+  }
+  rig.handL.position.copy(handL);
+  rig.handR.position.copy(handR);
+  if (isPitcher) {
+    rig.glove.position.copy(handL).add(V(0, 0.03, 0.05));
+    rig.glove.rotation.y = p.facing - Math.PI / 2;
+  }
+
+  const elbowHintL = V(-0.4, -1, 0.55);
+  const elbowHintR = V(0.25, -1, 0.7);
+  const elbowL = new THREE.Vector3();
+  const elbowR = new THREE.Vector3();
+  solveJoint(shoulderL, handL, 0.34, 0.38, elbowHintL, elbowL);
+  solveJoint(shoulderR, handR, 0.34, 0.38, elbowHintR, elbowR);
+
+  const ankleL = p.footL.clone().add(V(0, 0.09, 0));
+  const ankleR = p.footR.clone().add(V(0, 0.09, 0));
+  const kneeHint = facingVec.clone().add(V(0, -0.15, 0));
+  const kneeL = new THREE.Vector3();
+  const kneeR = new THREE.Vector3();
+  solveJoint(hipL, ankleL, 0.46, 0.46, kneeHint, kneeL);
+  solveJoint(hipR, ankleR, 0.46, 0.46, kneeHint, kneeR);
+
+  const seg = rig.seg;
+  const jb = rig.jointBall;
+  const put = (m: THREE.Mesh | undefined, a: THREE.Vector3, b: THREE.Vector3) => { if (m) setSeg(m, a, b); };
+  const ball = (m: THREE.Mesh | undefined, a: THREE.Vector3) => { if (m) m.position.copy(a); };
+  put(seg.upperArmL, shoulderL, elbowL);
+  put(seg.upperArmR, shoulderR, elbowR);
+  put(seg.foreArmL, elbowL, handL);
+  put(seg.foreArmR, elbowR, handR);
+  put(seg.thighL, hipL, kneeL);
+  put(seg.thighR, hipR, kneeR);
+  const shinEndL = kneeL.clone().lerp(ankleL, 0.72);
+  const shinEndR = kneeR.clone().lerp(ankleR, 0.72);
+  put(seg.shinL, kneeL, shinEndL);
+  put(seg.shinR, kneeR, shinEndR);
+  put(seg.sockL, shinEndL, ankleL);
+  put(seg.sockR, shinEndR, ankleR);
+  ball(jb.shoulderL, shoulderL);
+  ball(jb.shoulderR, shoulderR);
+  ball(jb.elbowL, elbowL);
+  ball(jb.elbowR, elbowR);
+  ball(jb.hipL, hipL);
+  ball(jb.hipR, hipR);
+  ball(jb.kneeL, kneeL);
+  ball(jb.kneeR, kneeR);
+
+  rig.cleatL.position.copy(p.footL);
+  rig.cleatL.rotation.y = p.footYawL;
+  rig.cleatR.position.copy(p.footR);
+  rig.cleatR.rotation.y = p.footYawR;
+}
+
+/* ------------------------------------------------------------------ */
+/* Stadium — dusk, compressed shell, everything facing home plate      */
+/* ------------------------------------------------------------------ */
+
+interface Stadium {
+  group: THREE.Group;
+  jumbotronCanvas: HTMLCanvasElement;
+  jumbotronTexture: THREE.CanvasTexture;
+  poleMats: THREE.MeshStandardMaterial[];
+}
+
 function flatShape(points: [number, number][], y: number, mat: THREE.Material): THREE.Mesh {
   const shape = new THREE.Shape();
   points.forEach(([x, z], i) => {
@@ -692,15 +971,14 @@ function flatShape(points: [number, number][], y: number, mat: THREE.Material): 
   });
   shape.closePath();
   const mesh = new THREE.Mesh(new THREE.ShapeGeometry(shape), mat);
-  mesh.rotation.x = Math.PI / 2; // shape XY -> ground XZ (logic z)
+  mesh.rotation.x = Math.PI / 2;
   mesh.position.y = y;
   mesh.receiveShadow = true;
   return mesh;
 }
 
-/** Arc band on the ground between two radii, logic-space angles. */
 function arcBand(r0: number, r1: number, a0: number, a1: number, y: number, mat: THREE.Material, radiusAt?: (deg: number) => number): THREE.Mesh {
-  const seg = 48;
+  const seg = 56;
   const positions: number[] = [];
   const indices: number[] = [];
   for (let i = 0; i <= seg; i++) {
@@ -708,8 +986,9 @@ function arcBand(r0: number, r1: number, a0: number, a1: number, y: number, mat:
     const rad = (deg * Math.PI) / 180;
     const outer = radiusAt ? radiusAt(deg) : r1;
     const inner = radiusAt ? outer - (r1 - r0) : r0;
-    positions.push(Math.sin(rad) * inner, y, -Math.cos(rad) * inner);
-    positions.push(Math.sin(rad) * outer, y, -Math.cos(rad) * outer);
+    const pi = vis(Math.sin(rad) * inner, y, Math.cos(rad) * inner);
+    const po = vis(Math.sin(rad) * outer, y, Math.cos(rad) * outer);
+    positions.push(pi.x, y, pi.z, po.x, y, po.z);
     if (i < seg) {
       const a = i * 2;
       indices.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
@@ -724,266 +1003,347 @@ function arcBand(r0: number, r1: number, a0: number, a1: number, y: number, mat:
   return mesh;
 }
 
-interface Stadium {
-  group: THREE.Group;
-  jumbotronCanvas: HTMLCanvasElement;
-  jumbotronTexture: THREE.CanvasTexture;
-  jumbotronMat: THREE.MeshBasicMaterial;
-  poleMats: THREE.MeshStandardMaterial[];
-}
+/** Rotation.y so a plane's +Z normal points back at home plate. */
+const faceHome = (logicX: number, logicZ: number) => Math.atan2(-logicX, logicZ);
 
 function buildStadium(): Stadium {
   const group = new THREE.Group();
 
-  // Sky dome: deep night blue grading to a lighter horizon.
+  // Dusk sky dome
   const sky = new THREE.Mesh(
-    new THREE.SphereGeometry(420, 24, 14),
+    new THREE.SphereGeometry(460, 24, 14),
     new THREE.ShaderMaterial({
       side: THREE.BackSide,
       depthWrite: false,
       uniforms: {
-        top: { value: new THREE.Color("#0a1e42") },
-        mid: { value: new THREE.Color("#1c447e") },
-        low: { value: new THREE.Color("#4a7db5") },
+        top: { value: new THREE.Color("#2456a0") },
+        mid: { value: new THREE.Color("#6fa3d4") },
+        low: { value: new THREE.Color("#f2cd97") },
       },
       vertexShader: "varying vec3 vP; void main(){ vP = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }",
       fragmentShader: `varying vec3 vP; uniform vec3 top; uniform vec3 mid; uniform vec3 low;
         void main(){ float h = normalize(vP).y;
-          vec3 c = h > 0.22 ? mix(mid, top, smoothstep(0.22, 0.75, h)) : mix(low, mid, smoothstep(-0.05, 0.22, h));
+          vec3 c = h > 0.2 ? mix(mid, top, smoothstep(0.2, 0.7, h)) : mix(low, mid, smoothstep(-0.04, 0.2, h));
           gl_FragColor = vec4(c, 1.0); }`,
     }),
   );
   group.add(sky);
 
-  // Grass
+  // Low sun glow + clouds
+  const glow = glowTexture();
+  const sun = new THREE.Sprite(new THREE.SpriteMaterial({
+    map: glow, color: "#ffd9a0", transparent: true, opacity: 0.85, depthWrite: false,
+  }));
+  sun.position.set(-150, 42, -260);
+  sun.scale.set(150, 150, 1);
+  group.add(sun);
+  const cloudMat = new THREE.MeshBasicMaterial({ color: "#ffffff", transparent: true, opacity: 0.55 });
+  let seed = 99;
+  const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+  for (let i = 0; i < 9; i++) {
+    const cloud = new THREE.Mesh(new THREE.SphereGeometry(16 + rnd() * 18, 14, 10), cloudMat);
+    const ang = (-70 + rnd() * 140) * (Math.PI / 180);
+    cloud.position.set(Math.sin(ang) * 320, 78 + rnd() * 55, -Math.cos(ang) * 320);
+    cloud.scale.y = 0.28;
+    group.add(cloud);
+  }
+
+  // Grass + mow arcs + warning track
   const grass = new THREE.Mesh(
-    new THREE.CircleGeometry(230, 48),
+    new THREE.CircleGeometry(240, 48),
     new THREE.MeshStandardMaterial({ map: grassTexture(), roughness: 1 }),
   );
   grass.rotation.x = -Math.PI / 2;
   grass.position.y = -0.02;
   grass.receiveShadow = true;
   group.add(grass);
+  const mowLight = new THREE.MeshStandardMaterial({ color: "#3c9a4e", roughness: 1, transparent: true, opacity: 0.55 });
+  for (const [r0, r1] of [[34, 46], [58, 70], [82, 94]] as [number, number][]) {
+    group.add(arcBand(r0, r1, -48, 48, 0.012, mowLight));
+  }
+  const dirtMat = new THREE.MeshStandardMaterial({ map: dirtTexture(), roughness: 1 });
+  group.add(arcBand(0, 4.2, -47, 47, 0.018, dirtMat, (deg) => wallRadiusAt(deg) + 0.1));
 
-  // Warning track along the wall arc
-  group.add(arcBand(0, 4.5, -47, 47, 0.015, std("#9a6a42", 1), (deg) => wallRadiusAt(deg) + 0.1));
-
-  // Infield dirt diamond + inner grass
-  const dirt = std("#9c6b3f", 1);
-  group.add(flatShape([[0, -3.2], [15.5, 12.3], [0, 27.8], [-15.5, 12.3]], 0.02, dirt));
+  // Infield
+  group.add(flatShape([[0, -3.2], [15.5, 12.3], [0, 27.8], [-15.5, 12.3]], 0.02, dirtMat));
   group.add(flatShape([[0, 1.2], [11.5, 12.7], [0, 24.2], [-11.5, 12.7]], 0.035, std("#2f8340", 1)));
-  const mound = new THREE.Mesh(new THREE.CylinderGeometry(2.7, 3.1, 0.42, 28), dirt);
-  mound.position.copy(v3(0, 0.12, FIELD.moundZ));
+  const mound = new THREE.Mesh(new THREE.CylinderGeometry(2.2, 2.7, 0.42, 28), dirtMat);
+  mound.position.copy(vis(0, 0.12, FIELD.moundZ));
   mound.receiveShadow = true;
   group.add(mound);
   const rubber = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.05, 0.16), std("#f8fafc", 0.8));
-  rubber.position.copy(v3(0, 0.35, FIELD.moundZ));
+  rubber.position.copy(vis(0, 0.35, FIELD.moundZ));
   group.add(rubber);
-  const homeCircle = new THREE.Mesh(new THREE.CircleGeometry(1.75, 28), dirt);
+  const homeCircle = new THREE.Mesh(new THREE.CircleGeometry(1.25, 28), dirtMat);
   homeCircle.rotation.x = -Math.PI / 2;
   homeCircle.position.y = 0.03;
   homeCircle.receiveShadow = true;
   group.add(homeCircle);
 
-  // Bases + foul lines + batter boxes
   const white = std("#f8fafc", 0.85);
   for (const [bx, bz] of [[12.7, 12.7], [0, 25.4], [-12.7, 12.7]] as [number, number][]) {
     const base = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.09, 0.42), white);
-    base.position.copy(v3(bx, 0.06, bz));
+    base.position.copy(vis(bx, 0.06, bz));
     base.rotation.y = Math.PI / 4;
     group.add(base);
   }
   for (const side of [-1, 1]) {
-    const lineLen = Math.hypot(FIELD.foulPoleX, FIELD.foulPoleZ);
+    const poleVis = vis(side * FIELD.foulPoleX, 0, FIELD.foulPoleZ);
+    const lineLen = Math.hypot(poleVis.x, poleVis.z);
     const line = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.02, lineLen), white);
-    line.position.copy(v3((side * FIELD.foulPoleX) / 2, 0.04, FIELD.foulPoleZ / 2));
+    line.position.set(poleVis.x / 2, 0.04, poleVis.z / 2);
     line.rotation.y = side * Math.PI / 4;
     group.add(line);
-    // batter box outline
-    const boxMat = white;
     const mkBar = (w: number, d: number, x: number, z: number) => {
-      const bar = new THREE.Mesh(new THREE.BoxGeometry(w, 0.02, d), boxMat);
-      bar.position.copy(v3(x, 0.045, z));
+      const bar = new THREE.Mesh(new THREE.BoxGeometry(w, 0.02, d), white);
+      bar.position.copy(vis(x, 0.045, z));
       group.add(bar);
     };
-    const x0 = side * 0.72;
-    const x1 = side * 2.0;
-    mkBar(Math.abs(x1 - x0), 0.07, (x0 + x1) / 2, -1.15);
-    mkBar(Math.abs(x1 - x0), 0.07, (x0 + x1) / 2, 1.15);
-    mkBar(0.07, 2.3, x1, 0);
+    const x0 = side * 0.55;
+    const x1 = side * 1.45;
+    mkBar(Math.abs(x1 - x0), 0.07, (x0 + x1) / 2, -1.05);
+    mkBar(Math.abs(x1 - x0), 0.07, (x0 + x1) / 2, 1.05);
+    mkBar(0.07, 2.1, x1, 0);
+    mkBar(0.07, 2.1, x0, 0);
   }
-  const plate = flatShape([[-0.36, -0.28], [0.36, -0.28], [0.36, 0.22], [0, 0.52], [-0.36, 0.22]], 0.05, white);
-  group.add(plate);
+  group.add(flatShape([[-0.36, -0.28], [0.36, -0.28], [0.36, 0.22], [0, 0.52], [-0.36, 0.22]], 0.05, white));
 
-  // Outfield wall segments with ad boards + yellow rail
+  // Outfield wall + ad boards + distance markers (all facing home)
   const wallMat = std("#14532d", 0.85);
-  const railMat = std("#e8c832", 0.55);
-  const adMats = AD_COPY.map((copy) => new THREE.MeshStandardMaterial({ map: adTexture(copy), roughness: 0.8 }));
+  const railMat = std("#e8c832", 0.5);
+  const adMats = AD_COPY.map((copy) => new THREE.MeshStandardMaterial({ map: adTexture(copy), roughness: 0.75 }));
   for (let deg = -45; deg < 45; deg += 3) {
     const mid = deg + 1.5;
     const rad = (mid * Math.PI) / 180;
     const r = wallRadiusAt(mid);
-    const segLen = (3 * Math.PI) / 180 * r + 0.15;
-    const seg = new THREE.Mesh(new THREE.BoxGeometry(segLen, FIELD.wallHeight, 0.5), wallMat);
-    seg.position.set(Math.sin(rad) * r, FIELD.wallHeight / 2, -Math.cos(rad) * r);
+    const segLen = ((3 * Math.PI) / 180) * r * 0.8 + 0.15;
+    const pos = vis(Math.sin(rad) * r, 0, Math.cos(rad) * r);
+    const seg = new THREE.Mesh(new THREE.BoxGeometry(segLen, 4.6, 0.5), wallMat);
+    seg.position.set(pos.x, 2.3, pos.z);
     seg.rotation.y = -rad;
     group.add(seg);
-    const rail = new THREE.Mesh(new THREE.BoxGeometry(segLen, 0.14, 0.56), railMat);
-    rail.position.set(Math.sin(rad) * r, FIELD.wallHeight + 0.05, -Math.cos(rad) * r);
+    const rail = new THREE.Mesh(new THREE.BoxGeometry(segLen, 0.16, 0.58), railMat);
+    rail.position.set(pos.x, 4.68, pos.z);
     rail.rotation.y = -rad;
     group.add(rail);
     if (Math.round((deg + 45) / 3) % 2 === 0) {
+      const adPos = vis(Math.sin(rad) * (r - 0.45), 0, Math.cos(rad) * (r - 0.45));
       const ad = new THREE.Mesh(
-        new THREE.PlaneGeometry(segLen * 1.92, 2.5),
+        new THREE.PlaneGeometry(segLen * 1.92, 2.9),
         adMats[Math.abs(Math.round(deg / 6)) % adMats.length],
       );
-      const rr = r - 0.28;
-      ad.position.set(Math.sin(rad) * rr, 2.05, -Math.cos(rad) * rr);
-      ad.rotation.y = -rad + Math.PI;
+      ad.position.set(adPos.x, 1.95, adPos.z);
+      ad.rotation.y = -rad;
       group.add(ad);
     }
   }
+  const markers: [number, string][] = [[-40, "325"], [-20, "375"], [0, "405"], [20, "375"], [40, "325"]];
+  for (const [deg, text] of markers) {
+    const rad = (deg * Math.PI) / 180;
+    const r = wallRadiusAt(deg) - 0.45;
+    const pos = vis(Math.sin(rad) * r, 0, Math.cos(rad) * r);
+    const marker = new THREE.Mesh(
+      new THREE.PlaneGeometry(4.6, 1.9),
+      new THREE.MeshBasicMaterial({ map: markerTexture(text) }),
+    );
+    marker.position.set(pos.x, 3.85, pos.z);
+    marker.rotation.y = -rad;
+    group.add(marker);
+  }
 
-  // Foul poles: yellow cylinder + fair-side wing
+  // Foul poles
   const poleMats: THREE.MeshStandardMaterial[] = [];
   for (const side of [-1, 1]) {
     const poleMat = std("#e8c832", 0.45, 0.15);
     poleMat.emissive = new THREE.Color("#e8c832");
     poleMat.emissiveIntensity = 0;
     poleMats.push(poleMat);
-    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.2, FIELD.foulPoleHeight, 14), poleMat);
-    pole.position.copy(v3(side * FIELD.foulPoleX, FIELD.foulPoleHeight / 2, FIELD.foulPoleZ));
+    const pos = vis(side * FIELD.foulPoleX, 0, FIELD.foulPoleZ);
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.24, FIELD.foulPoleHeight, 14), poleMat);
+    pole.position.set(pos.x, FIELD.foulPoleHeight / 2, pos.z);
     pole.castShadow = true;
     group.add(pole);
-    const wing = new THREE.Mesh(new THREE.BoxGeometry(0.65, FIELD.foulPoleHeight * 0.72, 0.05), poleMat);
-    wing.position.copy(v3(side * (FIELD.foulPoleX - 0.42), FIELD.foulPoleHeight * 0.55, FIELD.foulPoleZ - 0.42));
+    const wing = new THREE.Mesh(new THREE.BoxGeometry(0.8, FIELD.foulPoleHeight * 0.72, 0.06), poleMat);
+    const wingPos = vis(side * (FIELD.foulPoleX - 0.55), 0, FIELD.foulPoleZ - 0.55);
+    wing.position.set(wingPos.x, FIELD.foulPoleHeight * 0.55, wingPos.z);
     wing.rotation.y = side * Math.PI / 4;
     group.add(wing);
   }
 
-  // Grandstand tiers + crowd (instanced) behind the wall
-  const concrete = std("#2e4470", 0.95);
-  const concrete2 = std("#24365c", 0.95);
+  // Grandstand tiers + fascia + crowd with heads
+  const concrete = std("#39538a", 0.95);
+  const concrete2 = std("#2c4472", 0.95);
   for (let tier = 0; tier < 4; tier++) {
-    const r0 = 121 + tier * 7.5;
-    const y = 5 + tier * 5.2;
-    for (let deg = -57; deg < 57; deg += 4) {
+    const r0 = 120 + tier * 8.5;
+    const y = 5.5 + tier * 5.4;
+    for (let deg = -58; deg < 58; deg += 4) {
       const mid = deg + 2;
       const rad = (mid * Math.PI) / 180;
-      const segLen = (4 * Math.PI) / 180 * r0 + 0.2;
-      const seg = new THREE.Mesh(new THREE.BoxGeometry(segLen, 5.4, 8), tier % 2 ? concrete : concrete2);
-      seg.position.set(Math.sin(rad) * r0, y, -Math.cos(rad) * r0);
+      const segLen = ((4 * Math.PI) / 180) * r0 * 0.8 + 0.2;
+      const pos = vis(Math.sin(rad) * r0, 0, Math.cos(rad) * r0);
+      const seg = new THREE.Mesh(new THREE.BoxGeometry(segLen, 5.8, 7.5), tier % 2 ? concrete : concrete2);
+      seg.position.set(pos.x, y, pos.z);
       seg.rotation.y = -rad;
       group.add(seg);
     }
+    // fascia band with lettering on the lowest tier
+    if (tier === 0) {
+      for (let deg = -48; deg < 48; deg += 12) {
+        const mid = deg + 6;
+        const rad = (mid * Math.PI) / 180;
+        const pos = vis(Math.sin(rad) * 116.5, 0, Math.cos(rad) * 116.5);
+        const fascia = new THREE.Mesh(
+          new THREE.PlaneGeometry(15, 2.2),
+          new THREE.MeshStandardMaterial({ map: adTexture(["SLUGGER STADIUM", "#10294f", "#f5c542"]), roughness: 0.8 }),
+        );
+        fascia.position.set(pos.x, 6.4, pos.z);
+        fascia.rotation.y = -rad;
+        group.add(fascia);
+      }
+    }
   }
-  const crowdCount = 3200;
+  const crowdCount = 2600;
   const crowd = new THREE.InstancedMesh(
-    new THREE.CapsuleGeometry(0.27, 0.5, 3, 8),
+    new THREE.CapsuleGeometry(0.34, 0.6, 3, 8),
     new THREE.MeshStandardMaterial({ roughness: 0.95 }),
     crowdCount,
   );
-  const crowdColors = ["#d8dee9", "#b8c4d8", "#8fa3c0", "#c9a86a", "#a65a5a", "#5a7a9a", "#e3e7ee", "#7a8a6a", "#c4b8a8", "#6a6f8a"];
+  const heads = new THREE.InstancedMesh(
+    new THREE.SphereGeometry(0.19, 8, 6),
+    new THREE.MeshStandardMaterial({ roughness: 0.8 }),
+    crowdCount,
+  );
+  const crowdColors = ["#d8dee9", "#b8c4d8", "#8fa3c0", "#c9a86a", "#a65a5a", "#5a7a9a", "#e3e7ee", "#7a8a6a", "#c4b8a8", "#6a6f8a", "#94555a", "#4a6a8a"];
+  const skinTones = ["#f2c79b", "#e0a878", "#b97a4e", "#7c4a2d", "#5a3420"];
   const dummy = new THREE.Object3D();
   const color = new THREE.Color();
-  let seed = 1234;
-  const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+  seed = 1234;
   for (let i = 0; i < crowdCount; i++) {
-    const deg = -56 + rnd() * 112;
+    const deg = -57 + rnd() * 114;
     const rad = (deg * Math.PI) / 180;
     const tier = Math.floor(rnd() * 4);
-    const r = 119 + tier * 7.5 + rnd() * 5.5;
-    dummy.position.set(Math.sin(rad) * r, 7.6 + tier * 5.2 + rnd() * 1.4, -Math.cos(rad) * r);
-    dummy.rotation.y = -rad + Math.PI + (rnd() - 0.5) * 0.4;
-    const s = 0.85 + rnd() * 0.35;
+    const r = 118 + tier * 8.5 + rnd() * 6;
+    const pos = vis(Math.sin(rad) * r, 0, Math.cos(rad) * r);
+    const y = 8.4 + tier * 5.4 + rnd() * 1.7;
+    dummy.position.set(pos.x, y, pos.z);
+    dummy.rotation.y = -rad + (rnd() - 0.5) * 0.4;
+    const s = 0.9 + rnd() * 0.35;
     dummy.scale.set(s, s, s);
     dummy.updateMatrix();
     crowd.setMatrixAt(i, dummy.matrix);
     crowd.setColorAt(i, color.set(crowdColors[Math.floor(rnd() * crowdColors.length)] ?? "#d8dee9"));
+    dummy.position.y = y + 0.68 * s;
+    dummy.updateMatrix();
+    heads.setMatrixAt(i, dummy.matrix);
+    heads.setColorAt(i, color.set(skinTones[Math.floor(rnd() * skinTones.length)] ?? "#b97a4e"));
   }
-  group.add(crowd);
-  // Roof rim
-  for (let deg = -57; deg < 57; deg += 4) {
+  group.add(crowd, heads);
+  for (let deg = -58; deg < 58; deg += 4) {
     const mid = deg + 2;
     const rad = (mid * Math.PI) / 180;
-    const segLen = (4 * Math.PI) / 180 * 148 + 0.2;
-    const seg = new THREE.Mesh(new THREE.BoxGeometry(segLen, 0.5, 10), std("#16264d", 0.9));
-    seg.position.set(Math.sin(rad) * 148, 27.5, -Math.cos(rad) * 148);
+    const segLen = ((4 * Math.PI) / 180) * 152 * 0.8 + 0.2;
+    const pos = vis(Math.sin(rad) * 152, 0, Math.cos(rad) * 152);
+    const seg = new THREE.Mesh(new THREE.BoxGeometry(segLen, 0.6, 10), std("#1a3260", 0.9));
+    seg.position.set(pos.x, 28.5, pos.z);
     seg.rotation.y = -rad;
     group.add(seg);
   }
 
-  // Jumbotron in left-centre (the board you can hit)
+  // Skyline silhouettes behind the stands
+  const skylineMat = std("#33507a", 1);
+  for (let i = 0; i < 22; i++) {
+    const deg = -75 + rnd() * 150;
+    const rad = (deg * Math.PI) / 180;
+    const r = 175 + rnd() * 45;
+    const hgt = 14 + rnd() * 34;
+    const pos = vis(Math.sin(rad) * r, 0, Math.cos(rad) * r);
+    const tower = new THREE.Mesh(new THREE.BoxGeometry(10 + rnd() * 14, hgt, 10), skylineMat);
+    tower.position.set(pos.x, hgt / 2, pos.z);
+    tower.rotation.y = -rad;
+    group.add(tower);
+  }
+
+  // Jumbotron — big centre-field board (the one you can hit)
   const j = FIELD.jumbotron;
   const jCanvas = document.createElement("canvas");
-  jCanvas.width = 1024; jCanvas.height = 470;
+  jCanvas.width = 1024; jCanvas.height = 430;
   const jTexture = new THREE.CanvasTexture(jCanvas);
   jTexture.colorSpace = THREE.SRGBColorSpace;
   const jMat = new THREE.MeshBasicMaterial({ map: jTexture });
   const boardGroup = new THREE.Group();
-  const frame = new THREE.Mesh(new THREE.BoxGeometry(j.w + 1.6, j.h + 1.6, j.depth), std("#101c38", 0.6, 0.2));
+  const frame = new THREE.Mesh(new THREE.BoxGeometry(33, 14, 2), std("#101c38", 0.55, 0.25));
   frame.castShadow = true;
   boardGroup.add(frame);
-  const screen = new THREE.Mesh(new THREE.PlaneGeometry(j.w, j.h), jMat);
-  screen.position.z = j.depth / 2 + 0.06;
+  const screen = new THREE.Mesh(new THREE.PlaneGeometry(31, 12.4), jMat);
+  screen.position.z = 1.06;
   boardGroup.add(screen);
   for (const side of [-1, 1]) {
-    const column = new THREE.Mesh(new THREE.BoxGeometry(1.1, j.y, 1.1), std("#334155", 0.7, 0.3));
-    column.position.set(side * (j.w / 2 - 1.5), -j.y / 2, 0);
+    const column = new THREE.Mesh(new THREE.BoxGeometry(1.4, 17, 1.4), std("#334155", 0.7, 0.3));
+    column.position.set(side * 13, -13, 0);
     boardGroup.add(column);
   }
-  boardGroup.position.copy(v3(j.x, j.y, j.z));
-  boardGroup.rotation.y = Math.atan2(j.x, j.z); // face home plate
+  const jPos = vis(j.x, j.y, j.z);
+  boardGroup.position.copy(jPos);
+  boardGroup.rotation.y = faceHome(j.x, j.z);
   group.add(boardGroup);
 
-  // Secondary scoreboard, right-centre (static ad)
-  const side2 = new THREE.Mesh(
-    new THREE.BoxGeometry(17, 7.5, 1.6),
-    std("#101c38", 0.6, 0.2),
-  );
-  side2.position.copy(v3(38, 17.5, 112));
-  side2.rotation.y = Math.atan2(38, 112);
-  group.add(side2);
-  const side2Face = new THREE.Mesh(
-    new THREE.PlaneGeometry(15.6, 6.2),
-    new THREE.MeshStandardMaterial({ map: adTexture(["SLUGGER STADIUM", "#123a7a", "#ffffff"]), roughness: 0.8 }),
-  );
-  side2Face.position.copy(v3(38, 17.5, 112));
-  side2Face.rotation.y = Math.atan2(38, 112) + Math.PI;
-  side2Face.translateZ(-0.86);
-  group.add(side2Face);
+  // Side scoreboards, facing home
+  for (const side of [-1, 1]) {
+    const lx = side * 50;
+    const lz = 100;
+    const pos = vis(lx, 15, lz);
+    const rotY = faceHome(lx, lz);
+    const box = new THREE.Mesh(new THREE.BoxGeometry(20, 8.5, 1.6), std("#101c38", 0.6, 0.2));
+    box.position.copy(pos);
+    box.rotation.y = rotY;
+    group.add(box);
+    const face = new THREE.Mesh(
+      new THREE.PlaneGeometry(18.6, 7.2),
+      new THREE.MeshStandardMaterial({
+        map: adTexture(side < 0 ? ["DUEL NIGHTS", "#7f1d2d", "#ffe9ec"] : ["ARCADE MODE", "#14532d", "#e7f6ec"]),
+        roughness: 0.8,
+      }),
+    );
+    const normal = V(Math.sin(rotY), 0, Math.cos(rotY));
+    face.position.copy(pos).addScaledVector(normal, 0.86);
+    face.rotation.y = rotY;
+    group.add(face);
+    const post = new THREE.Mesh(new THREE.BoxGeometry(1.2, 12, 1.2), std("#334155", 0.7, 0.3));
+    post.position.set(pos.x, 6, pos.z);
+    group.add(post);
+  }
 
-  // Floodlight towers
-  const glow = glowTexture();
-  for (const deg of [-52, -26, 26, 52]) {
+  // Floodlight towers, lamps facing home
+  for (const deg of [-52, -25, 25, 52]) {
     const rad = (deg * Math.PI) / 180;
-    const r = 138;
-    const x = Math.sin(rad) * r;
-    const z = -Math.cos(rad) * r;
-    const tower = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.55, 34, 8), std("#3b4a63", 0.7, 0.4));
-    tower.position.set(x, 17, z);
+    const r = 142;
+    const lx = Math.sin(rad) * r;
+    const lz = Math.cos(rad) * r;
+    const pos = vis(lx, 0, lz);
+    const tower = new THREE.Mesh(new THREE.CylinderGeometry(0.4, 0.65, 36, 8), std("#3b4a63", 0.7, 0.4));
+    tower.position.set(pos.x, 18, pos.z);
     group.add(tower);
-    const head = new THREE.Mesh(new THREE.BoxGeometry(7.5, 2.6, 0.7), std("#1c2a47", 0.6, 0.3));
-    head.position.set(x, 35, z);
-    head.rotation.y = -rad;
-    group.add(head);
+    const headBox = new THREE.Mesh(new THREE.BoxGeometry(8.5, 3, 0.8), std("#1c2a47", 0.6, 0.3));
+    headBox.position.set(pos.x, 37, pos.z);
+    headBox.rotation.y = -rad;
+    group.add(headBox);
     const lamps = new THREE.Mesh(
-      new THREE.PlaneGeometry(7, 2.2),
+      new THREE.PlaneGeometry(8, 2.5),
       new THREE.MeshBasicMaterial({ color: "#fff6d8" }),
     );
-    lamps.position.set(x, 35, z);
-    lamps.rotation.y = -rad + Math.PI;
-    lamps.translateZ(-0.4);
+    const normal = V(Math.sin(-rad), 0, Math.cos(-rad));
+    lamps.position.set(pos.x, 37, pos.z).addScaledVector(normal, 0.46);
+    lamps.rotation.y = -rad;
     group.add(lamps);
     const sprite = new THREE.Sprite(new THREE.SpriteMaterial({
-      map: glow, transparent: true, opacity: 0.55, depthWrite: false,
+      map: glow, color: "#fff2c8", transparent: true, opacity: 0.5, depthWrite: false,
     }));
-    sprite.position.set(x, 35, z);
-    sprite.scale.set(26, 26, 1);
+    sprite.position.set(pos.x, 37, pos.z);
+    sprite.scale.set(30, 30, 1);
     group.add(sprite);
   }
 
-  return { group, jumbotronCanvas: jCanvas, jumbotronTexture: jTexture, jumbotronMat: jMat, poleMats };
+  return { group, jumbotronCanvas: jCanvas, jumbotronTexture: jTexture, poleMats };
 }
 
 /* ------------------------------------------------------------------ */
@@ -1006,16 +1366,19 @@ export class Renderer {
   private stadium: Stadium;
   private ball: THREE.Mesh;
   private flightBallMesh: THREE.Mesh;
+  private flightGlow: THREE.Sprite;
   private reticle: THREE.Group;
   private reticleMats: THREE.MeshBasicMaterial[] = [];
-  private zoneFrame: THREE.LineSegments;
+  private calledMarker: THREE.Group;
+  private podium: THREE.Group;
   private trailLine: THREE.Line;
+  private trailPoints: THREE.Points;
   private trailPositions = new Float32Array(90 * 3);
   private particles: THREE.Points;
   private particlePositions = new Float32Array(500 * 3);
   private particleColors = new Float32Array(500 * 3);
-  private camPos = new THREE.Vector3(0, 4, 14);
-  private camLook = new THREE.Vector3(0, 1.4, -20);
+  private camPos = new THREE.Vector3(0, 3, 10);
+  private camLook = new THREE.Vector3(0, 1.3, -16);
   private lastCamera: CameraMode | null = null;
   private flightCut = false;
   private lookKey = "";
@@ -1030,101 +1393,151 @@ export class Renderer {
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.12;
+    this.renderer.toneMappingExposure = 1.15;
     this.reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
 
-    this.camera = new THREE.PerspectiveCamera(55, 1, 0.1, 900);
-    this.scene.fog = new THREE.Fog("#1c3a66", 160, 420);
+    this.camera = new THREE.PerspectiveCamera(58, 1, 0.1, 1000);
+    this.scene.fog = new THREE.Fog("#9db8d4", 170, 460);
 
-    // Night-stadium light rig: cool ambient, warm key with shadows, rim.
-    this.scene.add(new THREE.HemisphereLight("#bcd3f2", "#1e4630", 0.85));
-    const key = new THREE.DirectionalLight("#fff2d8", 2.4);
-    key.position.set(26, 48, 30);
+    // Dusk light rig: warm low sun key with shadows, cool sky fill, rim.
+    this.scene.add(new THREE.HemisphereLight("#cfe4ff", "#2e5d33", 0.95));
+    const key = new THREE.DirectionalLight("#ffe3b3", 2.6);
+    key.position.set(-38, 52, 28);
     key.castShadow = true;
     key.shadow.mapSize.set(1024, 1024);
     key.shadow.camera.left = -16; key.shadow.camera.right = 16;
-    key.shadow.camera.top = 26; key.shadow.camera.bottom = -10;
-    key.shadow.camera.near = 10; key.shadow.camera.far = 130;
+    key.shadow.camera.top = 28; key.shadow.camera.bottom = -10;
+    key.shadow.camera.near = 10; key.shadow.camera.far = 140;
     key.shadow.bias = -0.0004;
-    key.target.position.set(0, 0, -10);
+    key.target.position.set(0, 0, -12);
     this.scene.add(key, key.target);
-    const rim = new THREE.DirectionalLight("#9fc2ff", 0.9);
-    rim.position.set(-30, 26, -70);
+    const rim = new THREE.DirectionalLight("#8fb6ff", 0.85);
+    rim.position.set(24, 30, -80);
     this.scene.add(rim);
-    const fill = new THREE.DirectionalLight("#ffe9c4", 0.45);
-    fill.position.set(-24, 18, 34);
+    const fill = new THREE.DirectionalLight("#fff0d8", 0.5);
+    fill.position.set(26, 16, 36);
     this.scene.add(fill);
 
     this.stadium = buildStadium();
     this.scene.add(this.stadium.group);
 
     this.batter = buildRig();
-    this.batter.group.position.set(-1.55, 0, 0);
     this.scene.add(this.batter.group);
     this.pitcher = buildRig();
-    this.pitcher.group.position.copy(v3(0, 0.33, FIELD.moundZ));
+    this.pitcher.group.position.copy(vis(0, 0.33, FIELD.moundZ));
     applyLook(this.pitcher, PITCHER_LOOK, { pitcher: true, front: true });
     this.setNumber(this.pitcher, "34", "#f8fafc");
     this.scene.add(this.pitcher.group);
 
-    // Balls (pitch + flight share the seam texture)
+    // Contact shadow blobs (ground the figures even where the shadow
+    // map is soft)
+    const blobMat = new THREE.MeshBasicMaterial({
+      map: shadowTexture(), transparent: true, depthWrite: false,
+    });
+    const batterBlob = new THREE.Mesh(new THREE.PlaneGeometry(1.9, 1.9), blobMat);
+    batterBlob.rotation.x = -Math.PI / 2;
+    batterBlob.position.set(-0.95, 0.055, 0.05);
+    this.scene.add(batterBlob);
+    const pitcherBlob = new THREE.Mesh(new THREE.PlaneGeometry(1.7, 1.7), blobMat);
+    pitcherBlob.rotation.x = -Math.PI / 2;
+    const moundPos = vis(0, 0, FIELD.moundZ);
+    pitcherBlob.position.set(moundPos.x, 0.36, moundPos.z);
+    this.scene.add(pitcherBlob);
+
+    // Customize podium
+    this.podium = new THREE.Group();
+    const disc = new THREE.Mesh(new THREE.CylinderGeometry(1.15, 1.3, 0.14, 36), std("#10294f", 0.5, 0.2));
+    disc.position.y = 0.07;
+    disc.receiveShadow = true;
+    this.podium.add(disc);
+    const rimRing = new THREE.Mesh(new THREE.TorusGeometry(1.15, 0.035, 10, 48), std("#f5c542", 0.35, 0.4));
+    rimRing.rotation.x = Math.PI / 2;
+    rimRing.position.y = 0.14;
+    this.podium.add(rimRing);
+    this.podium.position.set(-0.95, 0, 0.05);
+    this.podium.visible = false;
+    this.scene.add(this.podium);
+
+    // Balls
     const ballMat = new THREE.MeshStandardMaterial({ map: ballTexture(), roughness: 0.45 });
     this.ball = new THREE.Mesh(new THREE.SphereGeometry(0.062, 20, 14), ballMat);
     this.ball.castShadow = true;
     this.ball.visible = false;
     this.scene.add(this.ball);
-    this.flightBallMesh = new THREE.Mesh(new THREE.SphereGeometry(0.062, 20, 14), ballMat);
+    this.flightBallMesh = new THREE.Mesh(new THREE.SphereGeometry(0.062, 20, 14), ballMat.clone());
     this.flightBallMesh.castShadow = true;
     this.flightBallMesh.visible = false;
     this.scene.add(this.flightBallMesh);
-
-    // Glowing aim oval — the original's illuminated ellipse at the plate.
-    this.reticle = new THREE.Group();
-    const ringMat = new THREE.MeshBasicMaterial({ color: "#ffd23e", transparent: true, opacity: 0.95 });
-    const innerMat = new THREE.MeshBasicMaterial({ color: "#ffffff", transparent: true, opacity: 0.85 });
-    this.reticleMats = [ringMat, innerMat];
-    const outer = new THREE.Mesh(new THREE.TorusGeometry(0.44, 0.028, 10, 48), ringMat);
-    outer.scale.y = 0.7;
-    const inner = new THREE.Mesh(new THREE.TorusGeometry(0.27, 0.014, 8, 40), innerMat);
-    inner.scale.y = 0.7;
-    const dot = new THREE.Mesh(new THREE.SphereGeometry(0.035, 12, 8), ringMat);
-    const halo = new THREE.Sprite(new THREE.SpriteMaterial({
-      map: glowTexture(), color: "#ffd23e", transparent: true, opacity: 0.4, depthWrite: false,
+    this.flightGlow = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: glowTexture(), color: "#ffe9a8", transparent: true, opacity: 0.75, depthWrite: false,
     }));
-    halo.scale.set(1.7, 1.25, 1);
-    this.reticle.add(outer, inner, dot, halo);
+    this.flightGlow.scale.set(1.1, 1.1, 1);
+    this.flightGlow.visible = false;
+    this.scene.add(this.flightGlow);
+
+    // The glowing aim oval — big illuminated ellipse, no square frame.
+    this.reticle = new THREE.Group();
+    const ringMat = new THREE.MeshBasicMaterial({ color: "#ffd23e", transparent: true, opacity: 0.97 });
+    const innerMat = new THREE.MeshBasicMaterial({ color: "#ffffff", transparent: true, opacity: 0.9 });
+    const fillMat = new THREE.MeshBasicMaterial({
+      color: "#ffd23e", transparent: true, opacity: 0.13, depthWrite: false, side: THREE.DoubleSide,
+    });
+    this.reticleMats = [ringMat, innerMat, fillMat];
+    const outer = new THREE.Mesh(new THREE.TorusGeometry(0.46, 0.033, 12, 56), ringMat);
+    outer.scale.y = 0.68;
+    const inner = new THREE.Mesh(new THREE.TorusGeometry(0.28, 0.017, 10, 48), innerMat);
+    inner.scale.y = 0.68;
+    const discFill = new THREE.Mesh(new THREE.CircleGeometry(0.46, 40), fillMat);
+    discFill.scale.y = 0.68;
+    discFill.position.z = -0.02;
+    const dot = new THREE.Mesh(new THREE.SphereGeometry(0.04, 12, 8), ringMat);
+    const halo = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: glowTexture(), color: "#ffd23e", transparent: true, opacity: 0.45, depthWrite: false,
+    }));
+    halo.scale.set(2.0, 1.45, 1);
+    this.reticle.add(outer, inner, discFill, dot, halo);
     this.scene.add(this.reticle);
 
-    // Faint strike-zone frame behind the oval
-    const zw = 0.62; const zBot = 0.5; const zTop = 1.42;
-    const pts = [
-      new THREE.Vector3(-zw, zBot, 0), new THREE.Vector3(zw, zBot, 0),
-      new THREE.Vector3(zw, zBot, 0), new THREE.Vector3(zw, zTop, 0),
-      new THREE.Vector3(zw, zTop, 0), new THREE.Vector3(-zw, zTop, 0),
-      new THREE.Vector3(-zw, zTop, 0), new THREE.Vector3(-zw, zBot, 0),
-    ];
-    this.zoneFrame = new THREE.LineSegments(
-      new THREE.BufferGeometry().setFromPoints(pts),
-      new THREE.LineBasicMaterial({ color: "#ffffff", transparent: true, opacity: 0.14 }),
-    );
-    this.zoneFrame.position.z = -0.62;
-    this.scene.add(this.zoneFrame);
+    // Called-shot marker: pulsing gold ring over the called third.
+    this.calledMarker = new THREE.Group();
+    const markerMat = new THREE.MeshBasicMaterial({ color: "#ffd23e", transparent: true, opacity: 0.95 });
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(3.4, 0.22, 10, 44), markerMat);
+    this.calledMarker.add(ring);
+    const arrow = new THREE.Mesh(new THREE.ConeGeometry(1.1, 2.2, 4), markerMat);
+    arrow.rotation.x = Math.PI;
+    arrow.position.y = -5.2;
+    this.calledMarker.add(arrow);
+    const markerGlow = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: glowTexture(), color: "#ffd23e", transparent: true, opacity: 0.5, depthWrite: false,
+    }));
+    markerGlow.scale.set(13, 13, 1);
+    this.calledMarker.add(markerGlow);
+    this.calledMarker.visible = false;
+    this.scene.add(this.calledMarker);
 
-    // Flight trail
+    // Flight trail: line + glowing points so it reads at distance
     const trailGeo = new THREE.BufferGeometry();
     trailGeo.setAttribute("position", new THREE.BufferAttribute(this.trailPositions, 3));
     this.trailLine = new THREE.Line(trailGeo, new THREE.LineBasicMaterial({
-      color: "#ffd23e", transparent: true, opacity: 0.6,
+      color: "#ffd23e", transparent: true, opacity: 0.65,
     }));
     this.trailLine.frustumCulled = false;
     this.scene.add(this.trailLine);
+    const trailPtsGeo = new THREE.BufferGeometry();
+    trailPtsGeo.setAttribute("position", new THREE.BufferAttribute(this.trailPositions, 3));
+    this.trailPoints = new THREE.Points(trailPtsGeo, new THREE.PointsMaterial({
+      size: 0.55, map: glowTexture(), color: "#ffe9a8",
+      transparent: true, opacity: 0.8, depthWrite: false, sizeAttenuation: true,
+    }));
+    this.trailPoints.frustumCulled = false;
+    this.scene.add(this.trailPoints);
 
     // Particles
     const pGeo = new THREE.BufferGeometry();
     pGeo.setAttribute("position", new THREE.BufferAttribute(this.particlePositions, 3));
     pGeo.setAttribute("color", new THREE.BufferAttribute(this.particleColors, 3));
     this.particles = new THREE.Points(pGeo, new THREE.PointsMaterial({
-      size: 0.32, map: glowTexture(), vertexColors: true,
+      size: 0.4, map: glowTexture(), vertexColors: true,
       transparent: true, opacity: 0.95, depthWrite: false, sizeAttenuation: true,
     }));
     this.particles.frustumCulled = false;
@@ -1132,6 +1545,7 @@ export class Renderer {
   }
 
   private setNumber(rig: Rig, text: string, color: string) {
+    rig.numberMat.map?.dispose();
     rig.numberMat.map = canvasTexture(128, 128, (c) => {
       c.clearRect(0, 0, 128, 128);
       c.fillStyle = color;
@@ -1147,10 +1561,10 @@ export class Renderer {
     const rect = this.renderer.domElement.getBoundingClientRect();
     this.w = Math.max(320, rect.width);
     this.h = Math.max(420, rect.height);
-    this.renderer.setPixelRatio(Math.min(1.75, window.devicePixelRatio || 1));
+    this.renderer.setPixelRatio(Math.min(1.5, window.devicePixelRatio || 1));
     this.renderer.setSize(this.w, this.h, false);
     this.camera.aspect = this.w / this.h;
-    this.camera.fov = this.camera.aspect < 0.75 ? 64 : this.camera.aspect < 1.1 ? 58 : 50;
+    this.camera.fov = this.camera.aspect < 0.75 ? 62 : this.camera.aspect < 1.1 ? 56 : 48;
     this.camera.updateProjectionMatrix();
   }
 
@@ -1169,7 +1583,6 @@ export class Renderer {
   draw(state: SceneState, dt: number) {
     if (this.w === 0) this.resize();
 
-    // Look / customization
     const front = state.camera === "customize";
     const key = JSON.stringify(state.look) + (front ? "F" : "B");
     if (key !== this.lookKey) {
@@ -1178,14 +1591,11 @@ export class Renderer {
       this.setNumber(this.batter, "7", state.look.jerseyAccent);
     }
 
-    // Batter: side-on stance in game, presentation turn in customize.
-    this.batter.group.rotation.y = front
-      ? 0.55 + Math.sin(state.time * 0.45) * 0.22
-      : Math.PI / 2 - 0.18;
-    applyPose(this.batter, batterPose(state));
-    applyPose(this.pitcher, pitcherPose(state));
+    this.podium.visible = front;
+    this.batter.group.position.y = front ? 0.14 : 0;
+    applyJointPose(this.batter, batterPose(state), false);
+    applyJointPose(this.pitcher, pitcherPose(state), true);
 
-    // Jumbotron content + board-hit flash
     if (state.jumbotronText !== this.jumbotronKey || state.boardFlash > 0.02 || this.prevBoardFlash > 0.02) {
       this.jumbotronKey = state.jumbotronText;
       this.drawJumbotron(state.jumbotronText, state.boardFlash);
@@ -1193,32 +1603,47 @@ export class Renderer {
     this.prevBoardFlash = state.boardFlash;
     for (const m of this.stadium.poleMats) m.emissiveIntensity = state.poleFlash * 1.6;
 
-    // Pitch ball with spin that reads the pitch type
+    // Pitch ball: leaves the pitcher's hand high, settles to the zone,
+    // grows as it approaches so it reads like the original's.
     if (state.pitchBall) {
       const m = zoneToMetres(state.pitchBall.x, state.pitchBall.y);
       this.ball.visible = true;
-      this.ball.position.copy(v3(m.x, m.y, state.pitchBall.z));
+      const pos = vis(m.x, m.y, state.pitchBall.z);
+      const settle = smoothstep(0, 0.45, state.pitchT);
+      pos.y = lerp(2.25, pos.y, settle);
+      this.ball.position.copy(pos);
+      const s = 1.15 + state.pitchT * 1.5;
+      this.ball.scale.set(s, s, s);
       const spin = dt * (state.pitchType === "curveball" ? 26 : state.pitchType === "screwball" ? -24 : 34);
       this.ball.rotation.x += spin;
       this.ball.rotation.z += spin * 0.35;
       const gold = state.pitchType === "goldball";
-      (this.ball.material as THREE.MeshStandardMaterial).emissive.set(gold ? "#b8860b" : "#000000");
-      (this.ball.material as THREE.MeshStandardMaterial).emissiveIntensity = gold ? 0.85 : 0;
+      const mat = this.ball.material as THREE.MeshStandardMaterial;
+      mat.emissive.set(gold ? "#b8860b" : "#000000");
+      mat.emissiveIntensity = gold ? 0.9 : 0;
     } else {
       this.ball.visible = false;
     }
 
-    // Flight ball + trail
+    // Flight ball + glow + trail
     if (state.flightBall) {
+      const pos = vis(state.flightBall.x, state.flightBall.y, state.flightBall.z);
       this.flightBallMesh.visible = true;
-      this.flightBallMesh.position.copy(v3(state.flightBall.x, state.flightBall.y, state.flightBall.z));
+      this.flightBallMesh.position.copy(pos);
+      const s = 2.1 + clamp(state.flightBall.z / 60, 0, 1.6);
+      this.flightBallMesh.scale.set(s, s, s);
       this.flightBallMesh.rotation.x -= dt * 18;
+      this.flightGlow.visible = true;
+      this.flightGlow.position.copy(pos);
+      const gs = 0.9 + clamp(state.flightBall.z / 45, 0, 2.2);
+      this.flightGlow.scale.set(gs, gs, 1);
     } else {
       this.flightBallMesh.visible = false;
+      this.flightGlow.visible = false;
     }
     const trail = state.trail.slice(-90);
     trail.forEach((p, i) => {
-      const v = v3(p.x, p.y, p.z);
+      const v = vis(p.x, p.y, p.z);
       this.trailPositions[i * 3] = v.x;
       this.trailPositions[i * 3 + 1] = v.y;
       this.trailPositions[i * 3 + 2] = v.z;
@@ -1226,25 +1651,45 @@ export class Renderer {
     this.trailLine.geometry.setDrawRange(0, trail.length);
     (this.trailLine.geometry.getAttribute("position") as THREE.BufferAttribute).needsUpdate = true;
     this.trailLine.visible = trail.length > 1;
+    this.trailPoints.geometry.setDrawRange(0, trail.length);
+    (this.trailPoints.geometry.getAttribute("position") as THREE.BufferAttribute).needsUpdate = true;
+    this.trailPoints.visible = trail.length > 1;
 
-    // Reticle oval
+    // Aim oval: gold, green when it covers where the pitch will cross.
     this.reticle.visible = state.showReticle;
-    this.zoneFrame.visible = state.showReticle;
     if (state.showReticle) {
       const m = zoneToMetres(state.aimX, state.aimY);
-      this.reticle.position.copy(v3(m.x, m.y, 0.6));
-      const pulse = 0.88 + Math.sin(state.time * 6) * 0.04;
+      this.reticle.position.copy(vis(m.x, m.y, 0.15));
+      const pulse = 0.94 + Math.sin(state.time * 6) * 0.045;
       this.reticle.scale.set(pulse, pulse, 1);
-      const locked = state.pitchBall !== null &&
-        Math.hypot(state.aimX - state.pitchBall.x, state.aimY - state.pitchBall.y) < 0.3;
-      this.reticleMats[0]?.color.set(locked ? "#7CFC66" : "#ffd23e");
+      const dist = Math.hypot(state.aimX - state.targetX, state.aimY - state.targetY);
+      const locked = state.pitchT > 0.4 && dist < 0.3;
+      const close = state.pitchT > 0.4 && dist < 0.55;
+      const col = locked ? "#69f06e" : close ? "#c6f04e" : "#ffd23e";
+      this.reticleMats[0]?.color.set(col);
+      this.reticleMats[2]?.color.set(col);
     }
 
-    // Particles
+    // Called-shot marker over the called third of the park
+    if (state.calledShot !== null && (state.camera === "batting" || state.camera === "flight")) {
+      const deg = state.calledShot * 27;
+      const rad = (deg * Math.PI) / 180;
+      const r = wallRadiusAt(deg) + 6;
+      const pos = vis(Math.sin(rad) * r, 0, Math.cos(rad) * r);
+      this.calledMarker.visible = true;
+      this.calledMarker.position.set(pos.x, 11.5 + Math.sin(state.time * 3) * 0.5, pos.z);
+      this.calledMarker.rotation.y = -rad;
+      const pulse = 1 + Math.sin(state.time * 5) * 0.08;
+      this.calledMarker.scale.set(pulse, pulse, 1);
+    } else {
+      this.calledMarker.visible = false;
+    }
+
+    // Particles (logic coords, compressed with the shell)
     const parts = state.particles.slice(0, 500);
     const col = new THREE.Color();
     parts.forEach((p, i) => {
-      const v = v3(p.x, p.y, p.z);
+      const v = vis(p.x, p.y, p.z);
       this.particlePositions[i * 3] = v.x;
       this.particlePositions[i * 3 + 1] = v.y;
       this.particlePositions[i * 3 + 2] = v.z;
@@ -1276,8 +1721,8 @@ export class Renderer {
     c.textBaseline = "middle";
     const lines = text.split("\n");
     lines.forEach((ln, i) => {
-      c.font = `900 ${i === 0 ? 118 : 150}px system-ui, sans-serif`;
-      c.fillText(ln, canvas.width / 2, canvas.height / 2 + (i - (lines.length - 1) / 2) * 165, canvas.width - 90);
+      c.font = `900 ${i === 0 ? 104 : 138}px system-ui, sans-serif`;
+      c.fillText(ln, canvas.width / 2, canvas.height / 2 + (i - (lines.length - 1) / 2) * 150, canvas.width - 90);
     });
     this.stadium.jumbotronTexture.needsUpdate = true;
   }
@@ -1288,57 +1733,56 @@ export class Renderer {
     let targetLook: THREE.Vector3;
     let cut = false;
     const modeChanged = this.lastCamera !== state.camera;
+    const portrait = this.camera.aspect < 0.85;
 
     switch (state.camera) {
       case "menu": {
-        const a = Math.sin(t * 0.1) * 0.22;
-        targetPos = new THREE.Vector3(2.4 + Math.sin(a) * 3, 2.5, 8.6);
-        targetLook = new THREE.Vector3(-0.7, 1.25, -16);
+        // Hero batter foreground-left, stadium behind, slow drift.
+        const drift = Math.sin(t * 0.12) * 0.35;
+        targetPos = V(1.0 + drift, 2.0, portrait ? 6.0 : 5.6);
+        targetLook = V(-0.7, 1.02, -14);
         break;
       }
       case "customize": {
-        targetPos = new THREE.Vector3(0.7, 1.55, 5.6);
-        targetLook = new THREE.Vector3(-1.55, 0.62, 0);
+        targetPos = V(0.25, 1.38, portrait ? 5.0 : 4.6);
+        targetLook = V(-0.92, 0.48, 0);
         cut = modeChanged;
         break;
       }
       case "flight": {
         const b = state.flightBall ?? { x: 0, y: 4, z: 40 };
-        const ballV = v3(b.x, Math.max(1.1, b.y), b.z);
-        if (!this.flightCut && b.z > 62) {
-          // Broadcast cut to a side tracking angle for deep balls.
+        const ballV = vis(b.x, Math.max(1.1, b.y), b.z);
+        if (!this.flightCut && b.z > 58) {
           this.flightCut = true;
-          cut = true;
+          cut = true; // broadcast cut to a side tracking angle
         }
         if (this.flightCut) {
           const side = b.x < 0 ? -1 : 1;
-          targetPos = new THREE.Vector3(side * 34, 8.5, -58);
+          targetPos = V(side * 30, 9, -46);
           targetLook = ballV.clone();
         } else {
-          // Home-plate pan: camera stays put, pans/tilts with a lead so
-          // the ball rides off-centre instead of dead-centre chase.
-          targetPos = new THREE.Vector3(0.35 + b.x * 0.05, 2.7 + b.y * 0.06, 7.6);
-          targetLook = ballV.clone().add(new THREE.Vector3(b.x * 0.12, 1.2, 6));
+          targetPos = V(0.6 + b.x * 0.04, 2.35 + b.y * 0.05, 5.4);
+          targetLook = ballV.clone().add(V(b.x * 0.1, 1.0, 5));
         }
         break;
       }
       case "replay": {
         const b = state.flightBall ?? { x: 0, y: 3, z: 30 };
-        targetPos = new THREE.Vector3(13.5, 2.1, 5.5);
-        targetLook = v3(b.x, Math.max(0.9, b.y), b.z);
-        cut = modeChanged; // hard cut into the replay angle, never a swoop
+        targetPos = V(11.5, 2.3, 5.2);
+        targetLook = vis(b.x, Math.max(0.9, b.y), b.z);
+        cut = modeChanged; // hard cut into the replay angle
         break;
       }
       default: {
-        // Batting: stable behind-plate framing, subtle push-in as the
-        // pitch arrives + aim parallax.
-        const push = state.pitchT > 0 ? state.pitchT * 0.55 : 0;
-        targetPos = new THREE.Vector3(
-          0.35 + state.aimX * 0.2,
-          2.32 + (state.aimY - 0.5) * 0.16,
-          7.3 - push,
+        // Batting: hero batter left foreground, pitcher + oval readable,
+        // subtle push-in as the pitch arrives, aim parallax.
+        const push = state.pitchT > 0 ? state.pitchT * 0.5 : 0;
+        targetPos = V(
+          0.55 + state.aimX * 0.16,
+          2.05 + (state.aimY - 0.5) * 0.14,
+          (portrait ? 6.0 : 5.4) - push,
         );
-        targetLook = new THREE.Vector3(-0.45 + state.aimX * 0.3, 1.15, -17);
+        targetLook = V(-0.65 + state.aimX * 0.26, 1.1, -16);
         cut = modeChanged && this.lastCamera !== "flight" && this.lastCamera !== "replay";
         if (modeChanged) this.flightCut = false;
       }

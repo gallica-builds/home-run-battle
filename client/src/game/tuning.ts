@@ -13,7 +13,7 @@ export const FIELD = {
   foulPoleHeight: 18,
   /** Jumbotron / scoreboard in left-centre, beyond the wall. Board hits
    *  are real trajectory intersections with this box. */
-  jumbotron: { x: -20, y: 20, z: 121, w: 24, h: 11, depth: 2 },
+  jumbotron: { x: 0, y: 17, z: 122, w: 30, h: 13, depth: 2 },
 } as const;
 
 /** Strike-zone / aim space: x in [-1, 1], y in [0, 1] (0 = knees, 1 = letters). */
@@ -21,13 +21,13 @@ export const ZONE = { halfWidthM: 0.46, bottomM: 0.55, topM: 1.35 } as const;
 
 export const SWING = {
   /** Aim-overlap radius (zone units) for any contact at base Contact. */
-  contactRadius: 0.62,
+  contactRadius: 0.78,
   /** Aim-overlap radius for barrelled contact. */
-  barrelRadius: 0.30,
+  barrelRadius: 0.36,
   /** Seconds either side of the plate where the bat can still meet the ball. */
-  timingWindowSec: 0.15,
+  timingWindowSec: 0.20,
   hitStopMs: 90,
-  replayMinFt: 425,
+  replayMinFt: 430,
   replayStreak: 3,
 } as const;
 
@@ -37,8 +37,10 @@ export const SCORING = {
   hrBonusBase: 100, // +100 per consecutive HR, like the original
   jumbotronBonus: 500,
   foulPoleBonus: 300,
-  monsterFt: 455,
+  monsterFt: 500,
   monsterBonus: 500,
+  calledShotBonus: 300,
+  cycleBonus: 1000,
   duelTarget: 3000,
 } as const;
 

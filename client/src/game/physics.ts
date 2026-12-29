@@ -66,10 +66,10 @@ export function wallRadiusAt(sprayDeg: number): number {
 
 export function timingLabelFor(timingSec: number): string {
   const ms = timingSec * 1000;
-  if (Math.abs(ms) <= 18) return "Perfect timing";
-  if (ms < -70) return "Very early — pulled foul territory";
-  if (ms < -18) return "Early — pulled to left";
-  if (ms > 70) return "Very late — pushed foul";
+  if (Math.abs(ms) <= 25) return "Perfect timing";
+  if (ms < -110) return "Very early — pulled toward the line";
+  if (ms < -25) return "Early — pulled to left";
+  if (ms > 110) return "Very late — pushed toward the line";
   return "Late — opposite field";
 }
 
@@ -135,7 +135,7 @@ function poleHit(f: FlightState): boolean {
   for (const side of [-1, 1]) {
     const dx = f.x - side * FIELD.foulPoleX;
     const dz = f.z - FIELD.foulPoleZ;
-    if (dx * dx + dz * dz <= 0.55 * 0.55) return true;
+    if (dx * dx + dz * dz <= 0.9 * 0.9) return true;
   }
   return false;
 }
@@ -166,32 +166,35 @@ export function resolveSwing(input: SwingInput): SwingResult {
     return whiff("Swing and a miss!");
   }
 
-  // Contact quality: oval overlap dominates, timing sharpens it. The
-  // barrel zone is forgiving in the middle, falls off fast at the edges.
-  const aimScore = clamp(1 - Math.pow(aimError / contactRadius, 1.6), 0, 1);
-  const timingScore = clamp(1 - Math.abs(timingSec) / timingWindow, 0, 1);
-  const quality = clamp(aimScore * 0.68 + timingScore * 0.32, 0, 1);
+  // Contact quality: oval overlap dominates, timing sharpens it. Derby
+  // tuning, like the original: a centred oval + on-time tap is a home run
+  // with rookie gear, decent contact still threatens the wall, and only
+  // edge-of-the-oval contact dies on the track. (The previous curve had a
+  // cliff: 0.2 zone-units of aim error turned a 406 ft homer into 257 ft.)
+  const aimScore = clamp(1 - 0.78 * Math.pow(aimError / contactRadius, 1.5), 0, 1);
+  const timingScore = clamp(1 - 0.62 * (Math.abs(timingSec) / timingWindow), 0, 1);
+  const quality = clamp(aimScore * 0.62 + timingScore * 0.38, 0, 1);
 
   // Spray: timing is the steering wheel. ~340°/s of timing error, so
   // 100 ms early pulls ~34° toward the left-field line; the oval's
   // horizontal offset and pitch location nudge it further.
   const sprayDeg = clamp(
-    timingSec * 340 + dx * 14 - pitch.targetX * 6 + (Math.random() - 0.5) * 2.5,
+    timingSec * 255 + dx * 12 - pitch.targetX * 6 + (Math.random() - 0.5) * 2.5,
     -68, 68,
   );
   // Launch: oval under the ball (dy < 0) lifts it; on top (dy > 0) chops
   // it down. Weak contact exaggerates both into pop-ups and dribblers.
   const launchDeg = clamp(
-    17 - dy * 52 + (quality - 0.55) * 10 + (Math.random() - 0.5) * 2,
-    -8, 52,
+    25 - dy * 40 + (quality - 0.6) * 6 + (Math.random() - 0.5) * 2,
+    -6, 50,
   );
 
   // Exit velocity: bat speed from Power, pitch speed adds a little,
   // quality is the multiplier that matters. Gold ball = livelier.
   const pitchMph = pitchSpeedMph(pitch);
-  const batSpeedMph = 68 + (power - 10) * 1.0;
-  const maxExit = batSpeedMph * 1.32 + pitchMph * 0.18 + (pitch.type === "goldball" ? 7 : 0);
-  const exitMph = clamp(34 + Math.pow(quality, 1.15) * (maxExit - 34), 30, 124);
+  const batSpeedMph = 69.5 + (power - 10) * 0.55;
+  const maxExit = batSpeedMph * 1.29 + pitchMph * 0.16 + (pitch.type === "goldball" ? 7 : 0);
+  const exitMph = clamp(48 + Math.pow(quality, 1.05) * (maxExit - 48), 30, 120);
 
   const sim = simulate(exitMph, launchDeg, sprayDeg);
   const distanceFt = Math.round(clamp(sim.carryM * FT_PER_M, 8, 640));
@@ -242,13 +245,13 @@ export function resolveSwing(input: SwingInput): SwingResult {
 
 /** Display pitch speed: arcade flight times mapped to believable mph. */
 export function pitchSpeedMph(pitch: Pitch): number {
-  return Math.round(clamp(86 * (0.92 / pitch.flightTime), 58, 102));
+  return Math.round(clamp(92 * (1.02 / pitch.flightTime), 58, 102));
 }
 
 /** Zone units -> metres at the plate, for the renderer. */
 export function zoneToMetres(x: number, y: number): { x: number; y: number } {
   return {
-    x: x * ZONE.halfWidthM * 2.2,
+    x: x * 0.74,
     y: ZONE.bottomM + y * (ZONE.topM - ZONE.bottomM),
   };
 }
@@ -329,14 +332,14 @@ export function stepFlight(f: FlightState, dt: number): FlightState {
         const dx = cur.x - side * FIELD.foulPoleX;
         const dz = cur.z - FIELD.foulPoleZ;
         const d = Math.hypot(dx, dz);
-        if (d <= 0.55 && d > 0.0001) {
+        if (d <= 0.9 && d > 0.0001) {
           const nx = dx / d;
           const nz = dz / d;
           const dot = cur.vx * nx + cur.vz * nz;
           cur = {
             ...cur,
-            x: side * FIELD.foulPoleX + nx * 0.58,
-            z: FIELD.foulPoleZ + nz * 0.58,
+            x: side * FIELD.foulPoleX + nx * 0.95,
+            z: FIELD.foulPoleZ + nz * 0.95,
             vx: (cur.vx - 2 * dot * nx) * 0.45,
             vz: (cur.vz - 2 * dot * nz) * 0.45,
             vy: cur.vy * 0.7,
@@ -418,6 +421,11 @@ export function stepFlight(f: FlightState, dt: number): FlightState {
     if (radial > 185) return { ...cur, landed: true, event: stepEvent };
   }
   return { ...cur, event: stepEvent };
+}
+
+/** Which third of the park a spray angle lands in: -1 left, 0 centre, 1 right. */
+export function sprayZone(sprayDeg: number): -1 | 0 | 1 {
+  return sprayDeg < -16 ? -1 : sprayDeg > 16 ? 1 : 0;
 }
 
 export const isHomer = (k: ContactKind) => k === "homer" || k === "monster";

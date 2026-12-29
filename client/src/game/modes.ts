@@ -4,7 +4,7 @@
 // Training endless gentle pitches.
 
 import { SCORING, type ModeId } from "./tuning";
-import { isHomer, type SwingResult } from "./physics";
+import { isHomer, sprayZone, type SwingResult } from "./physics";
 
 export interface ModeState {
   mode: ModeId;
@@ -22,18 +22,27 @@ export interface ModeState {
   won: boolean;
   lastPoints: number;
   lastNote: string;
+  /** Called shot for the next pitch: -1 left, 0 centre, 1 right, null none. */
+  calledShot: -1 | 0 | 1 | null;
+  /** HR direction bits for the cycle (1 left, 2 centre, 4 right). */
+  cycleMask: number;
 }
 
 export function newModeState(mode: ModeId): ModeState {
   return {
     mode, score: 0, outs: 0, streak: 0, homeRuns: 0, swings: 0, hits: 0,
     longestFt: 0, cpuScore: 0, cpuStreak: 0, finished: false, won: false,
-    lastPoints: 0, lastNote: "",
+    lastPoints: 0, lastNote: "", calledShot: null, cycleMask: 0,
   };
 }
 
 const outLimit = (mode: ModeId) =>
   mode === "classic" ? SCORING.classicOuts : SCORING.arcadeOuts;
+
+/** Set (or clear) the called shot for the next pitch. */
+export function setCalledShot(state: ModeState, dir: -1 | 0 | 1 | null): ModeState {
+  return { ...state, calledShot: dir };
+}
 
 /** Apply one resolved swing (or a taken pitch: result = null). */
 export function applySwing(state: ModeState, result: SwingResult | null): ModeState {
@@ -47,11 +56,20 @@ export function applySwing(state: ModeState, result: SwingResult | null): ModeSt
   const homer = result !== null && isHomer(result.kind);
   const hit = result !== null && result.kind !== "whiff" && result.kind !== "foul";
 
+  const call = s.calledShot;
+  s.calledShot = null; // a call lasts one pitch
+  const zone = result ? sprayZone(result.sprayDeg) : null;
+  if (homer && zone !== null) {
+    s.cycleMask |= zone === -1 ? 1 : zone === 0 ? 2 : 4;
+  }
+
   if (s.mode === "training") {
     if (homer) { s.homeRuns += 1; s.streak += 1; s.hits += 1; }
     else if (hit) { s.hits += 1; s.streak = 0; }
     else s.streak = 0;
-    s.lastNote = result?.label ?? "Taken pitch";
+    s.lastNote = homer && call !== null && call === zone
+      ? "Called it!"
+      : result?.label ?? "Taken pitch";
     return s;
   }
 
@@ -93,6 +111,15 @@ export function applySwing(state: ModeState, result: SwingResult | null): ModeSt
       if (result.hitsFoulPole) {
         points += SCORING.foulPoleBonus;
         s.lastNote += ` · Foul pole +${SCORING.foulPoleBonus}!`;
+      }
+      if (call !== null && call === zone) {
+        points += SCORING.calledShotBonus;
+        s.lastNote += ` · Called shot +${SCORING.calledShotBonus}!`;
+      }
+      if (s.cycleMask === 7) {
+        points += SCORING.cycleBonus;
+        s.lastNote += ` · CYCLE +${SCORING.cycleBonus}!`;
+        s.cycleMask = 0;
       }
     } else {
       s.streak = 0;

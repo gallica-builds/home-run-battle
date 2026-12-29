@@ -35,18 +35,18 @@ export function nextPitch(mode: ModeId, outs: number, streak: number, difficulty
   if (mode === "classic" && outs >= 9) type = "goldball";
 
   const gentle = mode === "training";
-  const spread = gentle ? 0.45 : 0.85;
+  const spread = gentle ? 0.42 : 0.78;
   const targetX = rand(-spread, spread);
-  const targetY = rand(gentle ? 0.3 : 0.08, gentle ? 0.7 : 0.92);
+  const targetY = rand(gentle ? 0.32 : 0.12, gentle ? 0.68 : 0.88);
 
   const base: Record<PitchType, number> = {
-    fastball: 0.92,
-    curveball: 1.12,
-    screwball: 1.05,
-    changeup: 1.28,
-    goldball: 1.0,
+    fastball: 1.08,
+    curveball: 1.28,
+    screwball: 1.2,
+    changeup: 1.44,
+    goldball: 1.12,
   };
-  const flightTime = (base[type] * (gentle ? 1.35 : 1)) / difficulty;
+  const flightTime = (base[type] * (gentle ? 1.32 : 1)) / difficulty;
 
   const breakX =
     type === "curveball" ? rand(0.35, 0.6) * (targetX > 0 ? -1 : 1)
@@ -60,7 +60,7 @@ export function nextPitch(mode: ModeId, outs: number, streak: number, difficulty
 /** Ball position in zone units at progress t (0 = release, 1 = plate). */
 export function pitchPosition(p: Pitch, t: number): { x: number; y: number } {
   // Break arrives late: ease the break in with t^2.2.
-  const late = Math.pow(Math.max(0, t), 2.2);
+  const late = Math.pow(Math.max(0, t), 2.6);
   const startX = p.releaseX;
   const startY = 0.78;
   return {

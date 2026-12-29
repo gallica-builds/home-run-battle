@@ -26,7 +26,7 @@ export const SWING = {
   barrelRadius: 0.36,
   /** Seconds either side of the plate where the bat can still meet the ball. */
   timingWindowSec: 0.20,
-  hitStopMs: 90,
+  hitStopMs: 55,
   replayMinFt: 430,
   replayStreak: 3,
 } as const;
@@ -49,7 +49,7 @@ export const FEEL = {
   shakeOnHit: 4,
   vibrateBarrelMs: 60,
   vibrateHitMs: 25,
-  slowMoFactor: 0.32,
+  slowMoFactor: 0.38,
 } as const;
 
 export type ModeId = "training" | "classic" | "arcade" | "duel";

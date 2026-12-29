@@ -241,7 +241,7 @@ export function App() {
         tone: "red",
       });
       e.phase = "between";
-      e.phaseT = -0.55; // linger on the banner a touch longer
+      e.phaseT = -0.16; // brief banner beat, then the next pitch
     }
     syncHud();
   }, [burst, syncHud]);
@@ -266,7 +266,7 @@ export function App() {
     // Timing is measured from the tap (touch taps report their touch-down
     // time, so drag-aim latency doesn't make every swing late), plus half
     // the swing's travel to the contact point.
-    const timingSec = (atMs - e.pitchStartAt) / 1000 + 0.04 - e.pitch.flightTime;
+    const timingSec = (atMs - e.pitchStartAt) / 1000 + 0.07 - e.pitch.flightTime;
     e.pending = resolveSwing({
       aimX: e.aimX,
       aimY: e.aimY,
@@ -275,9 +275,9 @@ export function App() {
       contact: p?.contact ?? 12,
       pitch: e.pitch,
     });
-    // The result lands when the barrel reaches the plate (~75 ms into the
-    // swing animation) — see the frame loop. Until then the ball keeps
-    // coming and meets the bat, instead of teleporting into flight.
+    // The result lands when the barrel reaches the plate (~110 ms into
+    // the swing) — see the frame loop. Until then the ball keeps coming
+    // and meets the bat, instead of teleporting into flight.
   }, [afterPlay]);
 
   const callShot = useCallback((dir: -1 | 0 | 1) => {
@@ -287,7 +287,7 @@ export function App() {
     e.state = setCalledShot(e.state, next);
     setCalledShotUi(next);
     if (next !== null && (e.phase === "between" || e.phase === "windup")) {
-      e.pointUntil = e.time + 0.95; // batter points the bat at the call
+      e.pointUntil = e.time + 0.75; // batter points the bat at the call
     }
     sfx.ensureAudio();
     sfx.uiBlip();
@@ -303,6 +303,11 @@ export function App() {
     e.recorded = false;
     e.cpuTimer = 0;
     e.particles = [];
+    e.flight = null;
+    e.pending = null;
+    e.swingT = -1;
+    e.boardFlash = 0;
+    e.poleFlash = 0;
     setAward(null);
     setCalledShotUi(null);
     setNotice("");
@@ -310,7 +315,7 @@ export function App() {
     syncHud();
     // Let the camera settle into the box, then first pitch.
     e.phase = "between";
-    e.phaseT = -0.7;
+    e.phaseT = -0.3;
   }, [syncHud]);
 
   const exitGame = useCallback(() => {
@@ -358,13 +363,13 @@ export function App() {
         e.particles = e.particles.filter((p) => p.life > 0);
         if (e.swingT >= 0) {
           e.swingT += rawDt;
-          if (e.swingT > 1.3) e.swingT = -1;
+          if (e.swingT > 0.95) e.swingT = -1;
         }
         if (e.pitcherT >= 0) {
           e.pitcherT += rawDt;
-          if (e.pitcherT > 2.2) e.pitcherT = -1;
+          if (e.pitcherT > 1.7) e.pitcherT = -1;
         }
-        e.boardFlash = Math.max(0, e.boardFlash - rawDt * 0.9);
+        e.boardFlash = Math.max(0, e.boardFlash - rawDt * 1.7);
         e.poleFlash = Math.max(0, e.poleFlash - rawDt * 1.4);
 
         if (screenRef.current === "game" && e.state && dt > 0) {
@@ -380,11 +385,11 @@ export function App() {
           }
           switch (e.phase) {
             case "between":
-              if (e.phaseT > 0.75) startPitch();
+              if (e.phaseT > 0.34) startPitch();
               break;
             case "windup":
-              e.windupT = clamp(e.phaseT / 0.85, 0, 1);
-              if (e.phaseT >= 0.85) {
+              e.windupT = clamp(e.phaseT / 0.62, 0, 1);
+              if (e.phaseT >= 0.62) {
                 e.phase = "pitch";
                 e.phaseT = 0;
                 e.windupT = -1;
@@ -394,7 +399,7 @@ export function App() {
               break;
             case "pitch": {
               const pending = e.pending;
-              if (pending && e.swingT >= 0.075 && (pending.kind !== "whiff" || (e.pitch !== null && e.phaseT >= e.pitch.flightTime * 0.98))) {
+              if (pending && e.swingT >= 0.11 && (pending.kind !== "whiff" || e.swingT >= 0.32 || (e.pitch !== null && e.phaseT >= e.pitch.flightTime * 0.98))) {
                 e.pending = null;
                 if (pending.kind !== "whiff") {
                   sfx.batCrack(Math.max(0.12, pending.quality));
@@ -445,7 +450,7 @@ export function App() {
                   sfx.crowdSwell(true);
                 }
               }
-              const done = !e.flight || e.flight.landed || e.phaseT > 5.2;
+              const done = !e.flight || e.flight.landed || e.phaseT > 4.4;
               if (done && e.phase === "flight") {
                 const r = e.lastResult;
                 const s = e.state;
@@ -545,8 +550,8 @@ export function App() {
     const rect = canvas.getBoundingClientRect();
     const nx = (clientX - rect.left) / rect.width;
     const ny = (clientY - rect.top) / rect.height;
-    engine.current.aimX = clamp((nx - 0.54) * 2.4, -1.15, 1.15);
-    engine.current.aimY = clamp((0.63 - ny) / 0.31, -0.12, 1.12);
+    engine.current.aimX = clamp((nx - 0.56) * 2.4, -1.15, 1.15);
+    engine.current.aimY = clamp((0.6 - ny) / 0.29, -0.12, 1.12);
   }, []);
 
   useEffect(() => {
@@ -678,15 +683,15 @@ export function App() {
         {/* Top bar: identity chips, never over the plate */}
         <header className="pointer-events-none relative z-10 flex items-start justify-between gap-2 px-3 pt-safe">
           <div className="pointer-events-auto flex min-w-0 flex-1 flex-wrap items-center gap-1.5 pt-2">
-            <span className="rounded-full bg-black/55 px-2.5 py-1 text-xs font-black text-[#ffc61a] backdrop-blur sm:text-sm">
+            <span className="rounded-full bg-black/55 px-2 py-0.5 text-[11px] font-black text-[#ffc61a] backdrop-blur sm:text-xs">
               ● {profile ? profile.goldBalls.toLocaleString() : "…"} Gold Balls
             </span>
-            <span className="rounded-full bg-black/55 px-2.5 py-1 text-xs font-bold backdrop-blur sm:text-sm">
+            <span className="rounded-full bg-black/55 px-2 py-0.5 text-[11px] font-bold backdrop-blur sm:text-xs">
               {profile ? profile.rank : "Loading…"}
               {profile && <span className="hidden sm:inline"> · {profile.rankPoints} pts</span>}
             </span>
             {profile && (
-              <span className="hidden rounded-full bg-black/55 px-2.5 py-1 text-xs font-bold backdrop-blur min-[480px]:inline sm:text-sm">
+              <span className="hidden rounded-full bg-black/55 px-2 py-0.5 text-[11px] font-bold backdrop-blur min-[480px]:inline sm:text-xs">
                 PWR {profile.power} · CON {profile.contact}
               </span>
             )}
@@ -696,7 +701,7 @@ export function App() {
               type="button"
               aria-label={muted ? "Unmute sound" : "Mute sound"}
               onClick={toggleMute}
-              className="min-h-11 min-w-11 rounded-full bg-black/55 px-3 text-lg backdrop-blur"
+              className="min-h-9 min-w-9 rounded-full bg-black/55 px-2 text-base backdrop-blur"
             >
               {muted ? "🔇" : "🔊"}
             </button>
@@ -705,7 +710,7 @@ export function App() {
                 type="button"
                 aria-label="End game and bank earnings"
                 onClick={exitGame}
-                className="min-h-11 shrink-0 whitespace-nowrap rounded-full bg-black/55 px-4 font-bold backdrop-blur"
+                className="min-h-9 shrink-0 whitespace-nowrap rounded-full bg-black/55 px-3 text-sm font-bold backdrop-blur"
               >
                 End
               </button>
@@ -713,71 +718,55 @@ export function App() {
           </div>
         </header>
 
-        {/* HUD */}
+        {/* HUD — one compact arcade score strip, like the original */}
         {screen === "game" && hud && (
-          <div className="pointer-events-none relative z-10 px-3">
-            <div className="mx-auto flex max-w-xl items-stretch justify-between gap-2">
-              <div className="rounded-2xl bg-black/55 px-4 py-2 text-center backdrop-blur">
-                <div className="text-[11px] font-bold tracking-widest text-white/70">
-                  {MODE_INFO[hud.mode].name.toUpperCase()}
-                </div>
-                <div className="text-3xl font-black tabular-nums leading-none">{hud.score}</div>
-              </div>
-              <div className="flex flex-col items-center justify-center rounded-2xl bg-black/55 px-4 py-2 backdrop-blur">
-                {hud.mode === "duel" ? (
-                  <>
-                    <div className="text-[11px] font-bold tracking-widest text-white/70">FIRST TO {SCORING.duelTarget}</div>
-                    <div className="text-lg font-black tabular-nums">
-                      YOU {hud.score} — {hud.cpuScore} CPU
-                    </div>
-                    <div className="mt-1 flex w-44 gap-1" aria-hidden>
-                      <div className="h-2 rounded bg-[#ffc61a]" style={{ width: `${clamp((hud.score / SCORING.duelTarget) * 100, 0, 100)}%` }} />
-                      <div className="h-2 rounded bg-[#e63946]" style={{ width: `${clamp((hud.cpuScore / SCORING.duelTarget) * 100, 0, 100)}%` }} />
-                    </div>
-                  </>
-                ) : hud.mode === "training" ? (
-                  <>
-                    <div className="text-[11px] font-bold tracking-widest text-white/70">HOME RUNS</div>
-                    <div className="text-lg font-black tabular-nums">{hud.homeRuns}</div>
-                  </>
-                ) : (
-                  <>
-                    <div className="text-[11px] font-bold tracking-widest text-white/70">OUTS</div>
-                    <div className="flex gap-1 py-1" aria-label={`${hud.outs} outs`}>
-                      {Array.from({ length: SCORING.arcadeOuts }, (_, i) => (
-                        <span key={i} className={`h-2.5 w-2.5 rounded-full ${i < hud.outs ? "bg-[#e63946]" : "bg-white/35"}`} />
-                      ))}
-                    </div>
-                  </>
-                )}
-              </div>
-              <div className="rounded-2xl bg-black/55 px-4 py-2 text-center backdrop-blur">
-                <div className="text-[11px] font-bold tracking-widest text-white/70">STREAK</div>
-                <div className="text-3xl font-black tabular-nums leading-none text-[#ffc61a]">
-                  {hud.streak > 0 ? `×${hud.streak}` : "—"}
-                </div>
-              </div>
+          <div className="pointer-events-none relative z-10 px-2">
+            <div className="mx-auto flex max-w-xl flex-nowrap items-center justify-between gap-1.5 whitespace-nowrap rounded-xl bg-black/72 px-2.5 py-1.5 shadow-lg backdrop-blur">
+              <span className="text-[10px] font-black tracking-wide text-[#ffc61a]">
+                {MODE_INFO[hud.mode].name.toUpperCase()}
+              </span>
+              <span className="text-lg font-black tabular-nums leading-none">
+                {hud.mode === "duel" ? `${hud.score}–${hud.cpuScore}` : hud.score}
+              </span>
+              <span className="text-[10px] font-black tracking-wide text-white/75">
+                HR <span className="text-sm text-white">{hud.homeRuns}</span>
+              </span>
+              {hud.mode === "duel" ? (
+                <span className="text-[10px] font-black tracking-wide text-white/75">
+                  FIRST TO {SCORING.duelTarget}
+                </span>
+              ) : hud.mode === "training" ? (
+                <span className="text-[10px] font-black tracking-wide text-white/75">NO OUTS</span>
+              ) : (
+                <span className="flex items-center gap-0.5" aria-label={`${hud.outs} outs`}>
+                  <span className="text-[10px] font-black tracking-wide text-white/75">OUTS</span>
+                  {Array.from({ length: SCORING.arcadeOuts }, (_, i) => (
+                    <span key={i} className={`h-1.5 w-1.5 rounded-full ${i < hud.outs ? "bg-[#e63946]" : "bg-white/35"}`} />
+                  ))}
+                </span>
+              )}
+              <span className="text-[10px] font-black tracking-wide text-white/75">
+                STREAK <span className="text-sm text-[#ffc61a]">{hud.streak > 0 ? `×${hud.streak}` : "—"}</span>
+              </span>
+              {pitchLabel && (
+                <span className="text-[10px] font-black tabular-nums text-white/90">{pitchLabel}</span>
+              )}
             </div>
-            {pitchLabel && (
-              <div className="mt-2 text-center text-sm font-black tracking-wide text-white drop-shadow">
-                {pitchLabel}
-              </div>
-            )}
           </div>
         )}
 
         {/* Centre banner */}
         {banner && screen === "game" && (
-          <div className="pointer-events-none absolute inset-x-0 top-[30%] z-10 px-4 text-center">
+          <div className="pointer-events-none absolute inset-x-0 top-[23%] z-10 px-4 text-center">
             <div
-              className={`text-5xl font-black italic tracking-tight drop-shadow-[0_4px_0_rgba(0,0,0,0.55)] sm:text-6xl ${
+              className={`text-4xl font-black italic tracking-tight drop-shadow-[0_4px_0_rgba(0,0,0,0.55)] sm:text-5xl ${
                 banner.tone === "gold" ? "text-[#ffc61a]" : banner.tone === "red" ? "text-[#ff6b6b]" : "text-white"
               }`}
             >
               {banner.title}
             </div>
             {banner.sub && (
-              <div className="mt-1 whitespace-pre-line text-base font-bold text-white drop-shadow-[0_2px_0_rgba(0,0,0,0.6)]">
+              <div className="mt-1 whitespace-pre-line text-sm font-bold text-white drop-shadow-[0_2px_0_rgba(0,0,0,0.6)]">
                 {banner.sub}
               </div>
             )}
@@ -785,12 +774,12 @@ export function App() {
         )}
 
         {screen === "menu" && (
-          <div className="pointer-events-none absolute inset-x-0 top-16 z-10 px-4">
-            <h1 className="text-center text-4xl font-black italic tracking-tight drop-shadow-[0_4px_0_rgba(0,0,0,0.6)] sm:text-5xl">
+          <div className="pointer-events-none absolute inset-x-0 top-12 z-10 px-4">
+            <h1 className="text-center text-[34px] font-black italic leading-none tracking-tight drop-shadow-[0_4px_0_rgba(0,0,0,0.6)] sm:text-5xl">
               HOME RUN <span className="text-[#ffc61a]">BATTLE</span>
             </h1>
-            <p className="mx-auto mt-1 max-w-md text-center text-sm font-bold text-white drop-shadow-[0_2px_0_rgba(0,0,0,0.7)]">
-              Oval on the ball, tap as it crosses the plate — centred and on time is a home run.
+            <p className="mx-auto mt-1 max-w-md text-center text-xs font-bold text-white drop-shadow-[0_2px_0_rgba(0,0,0,0.7)]">
+              Tilt or drag the oval onto the ball — tap as it crosses the plate.
             </p>
           </div>
         )}
@@ -812,7 +801,7 @@ export function App() {
                       type="button"
                       aria-label={`Play ${MODE_INFO[mode].name}`}
                       onClick={() => startMode(mode)}
-                      className={`rounded-2xl px-3.5 py-2 text-left shadow-lg active:scale-[0.98] ${
+                      className={`rounded-2xl px-3 py-1.5 text-left shadow-lg active:scale-[0.98] ${
                         mode === "arcade"
                           ? "bg-[#ffc61a] text-[#451a03]"
                           : mode === "duel"
@@ -820,8 +809,8 @@ export function App() {
                             : "bg-white/92 text-[#0b1e3a]"
                       }`}
                     >
-                      <span className="block text-lg font-black leading-tight">{MODE_INFO[mode].name}</span>
-                      <span className="mt-0.5 block text-[11px] font-semibold leading-snug opacity-80">
+                      <span className="block text-base font-black leading-tight">{MODE_INFO[mode].name}</span>
+                      <span className="mt-0.5 block text-[10px] font-semibold leading-snug opacity-80">
                         {MODE_INFO[mode].blurb}
                       </span>
                     </button>
@@ -832,7 +821,7 @@ export function App() {
                     type="button"
                     aria-label="Customize your slugger"
                     onClick={() => { sfx.ensureAudio(); setScreen("customize"); }}
-                    className="min-h-12 rounded-2xl bg-black/60 font-black backdrop-blur active:scale-[0.98]"
+                    className="min-h-10 rounded-2xl bg-black/60 text-sm font-black backdrop-blur active:scale-[0.98]"
                   >
                     👕 Slugger
                   </button>
@@ -840,7 +829,7 @@ export function App() {
                     type="button"
                     aria-label="View your stats"
                     onClick={() => setScreen("stats")}
-                    className="min-h-12 rounded-2xl bg-black/60 font-black backdrop-blur active:scale-[0.98]"
+                    className="min-h-10 rounded-2xl bg-black/60 text-sm font-black backdrop-blur active:scale-[0.98]"
                   >
                     📊 Stats
                   </button>
@@ -848,7 +837,7 @@ export function App() {
                     type="button"
                     aria-label={tiltOn ? "Turn tilt aiming off" : "Turn tilt aiming on"}
                     onClick={enableTilt}
-                    className={`min-h-12 rounded-2xl font-black backdrop-blur active:scale-[0.98] ${tiltOn ? "bg-[#2e9e4f]" : "bg-black/60"}`}
+                    className={`min-h-10 rounded-2xl text-sm font-black backdrop-blur active:scale-[0.98] ${tiltOn ? "bg-[#2e9e4f]" : "bg-black/60"}`}
                   >
                     📱 Tilt {tiltOn ? "on" : "aim"}
                   </button>
@@ -864,11 +853,13 @@ export function App() {
             <section aria-label="Game controls" className="px-3 pb-safe">
               <div className="mx-auto flex max-w-xl items-end justify-between gap-3 pb-3">
                 <div className="min-w-0">
-                  <p className="text-xs font-bold text-white/90 drop-shadow">
-                    {replaying
-                      ? "Slow-mo replay — tap anywhere to skip"
-                      : "Oval on the ball, tap as it crosses the plate. Early pulls left, late pushes right."}
-                  </p>
+                  {(replaying || hud?.mode === "training") && (
+                    <p className="text-xs font-bold text-white/90 drop-shadow">
+                      {replaying
+                        ? "Slow-mo replay — tap anywhere to skip"
+                        : "Oval on the ball, tap as it crosses. Early pulls left, late pushes right."}
+                    </p>
+                  )}
                   <div className="mt-2 flex items-center gap-1" role="group" aria-label="Called shot">
                     <span className="mr-0.5 text-[11px] font-black tracking-wider text-[#ffc61a] drop-shadow">CALL</span>
                     {([[-1, "◀ Left"], [0, "Centre"], [1, "Right ▶"]] as const).map(([dir, label]) => (
@@ -878,7 +869,7 @@ export function App() {
                         aria-label={`Call your shot to ${label.replace(/[◀▶ ]/g, "").toLowerCase()} field`}
                         aria-pressed={calledShot === dir}
                         onClick={() => callShot(dir)}
-                        className={`min-h-10 whitespace-nowrap rounded-full px-2 text-[11px] font-black backdrop-blur active:scale-95 ${
+                        className={`min-h-9 whitespace-nowrap rounded-full px-2 text-[11px] font-black backdrop-blur active:scale-95 ${
                           calledShot === dir ? "bg-[#ffc61a] text-[#451a03]" : "bg-black/55 text-white"
                         }`}
                       >
@@ -896,7 +887,7 @@ export function App() {
                   type="button"
                   aria-label="Swing the bat"
                   onPointerDown={(ev) => { ev.preventDefault(); swing(); }}
-                  className="min-h-20 shrink-0 whitespace-nowrap rounded-full bg-[#e63946] px-7 text-2xl font-black italic shadow-[0_6px_0_rgba(0,0,0,0.4)] active:translate-y-1 active:shadow-none"
+                  className="min-h-14 shrink-0 whitespace-nowrap rounded-full bg-[#e63946] px-6 text-xl font-black italic shadow-[0_5px_0_rgba(0,0,0,0.4)] active:translate-y-1 active:shadow-none"
                 >
                   SWING
                 </button>

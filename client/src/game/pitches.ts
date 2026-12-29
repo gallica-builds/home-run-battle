@@ -39,14 +39,16 @@ export function nextPitch(mode: ModeId, outs: number, streak: number, difficulty
   const targetX = rand(-spread, spread);
   const targetY = rand(gentle ? 0.32 : 0.12, gentle ? 0.68 : 0.88);
 
+  // Brisk, like the original: readable but no waiting around. The tap
+  // window is generous; the cadence is what makes it engaging.
   const base: Record<PitchType, number> = {
-    fastball: 1.08,
-    curveball: 1.28,
-    screwball: 1.2,
-    changeup: 1.44,
-    goldball: 1.12,
+    fastball: 0.84,
+    curveball: 0.99,
+    screwball: 0.93,
+    changeup: 1.1,
+    goldball: 0.87,
   };
-  const flightTime = (base[type] * (gentle ? 1.32 : 1)) / difficulty;
+  const flightTime = (base[type] * (gentle ? 1.3 : 1)) / difficulty;
 
   const breakX =
     type === "curveball" ? rand(0.35, 0.6) * (targetX > 0 ? -1 : 1)

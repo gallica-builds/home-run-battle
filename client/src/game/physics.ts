@@ -245,7 +245,7 @@ export function resolveSwing(input: SwingInput): SwingResult {
 
 /** Display pitch speed: arcade flight times mapped to believable mph. */
 export function pitchSpeedMph(pitch: Pitch): number {
-  return Math.round(clamp(92 * (1.02 / pitch.flightTime), 58, 102));
+  return Math.round(clamp(90 * (0.86 / pitch.flightTime), 62, 104));
 }
 
 /** Zone units -> metres at the plate, for the renderer. */

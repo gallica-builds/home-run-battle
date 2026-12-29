@@ -163,8 +163,8 @@ export function cpuAtBat(state: ModeState, cpuSkill = 0.52): ModeState {
 }
 
 export const MODE_INFO: Record<ModeId, { name: string; blurb: string }> = {
-  training: { name: "Training", blurb: "Gentle pitches, no outs. Learn the oval, find your timing." },
-  classic: { name: "Classic", blurb: "Fastballs only. 1 point per homer, 10 outs ends it. Gold balls at 9 outs." },
-  arcade: { name: "Arcade", blurb: "Curves, screwballs, changeups. Every hit scores, HR bonus climbs +100 a streak." },
-  duel: { name: "Duel vs CPU", blurb: `Race the CPU slugger to ${SCORING.duelTarget} points. Split-screen ticker, winner takes the Gold Balls.` },
+  training: { name: "Training", blurb: "Gentle pitches, no outs. Learn the oval." },
+  classic: { name: "Classic", blurb: "Fastballs only. 1 pt per homer, 10 outs." },
+  arcade: { name: "Arcade", blurb: "Breaking balls, every hit scores, streak bonuses." },
+  duel: { name: "Duel vs CPU", blurb: `Race the CPU to ${SCORING.duelTarget} points.` },
 };

@@ -37,6 +37,8 @@ export interface Look {
   tape: string; tapeAccent: string; tapePattern: string;
   jerseyNumber: string; nameplate: string;
   facialHair: string;
+  /** Item ids that pick distinct geometry, not just colour. */
+  helmetStyle: string; batShape: string;
   /** Body-type render scale (width, height multipliers). */
   bodyW: number; bodyH: number;
   /** Fictional sponsor brand id, or "" for none. */
@@ -96,6 +98,8 @@ export interface SceneState {
   combo: number;
   /** Elemental aura from gear sets / bat design. */
   element: "fire" | "lightning" | "ice" | "gold" | "none";
+  /** 0..1 how full the stands are (Training sparse, Arcade/Duel full). */
+  crowdDensity: number;
 }
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
@@ -105,8 +109,8 @@ const easeIn = (t: number) => t * t * t;
 const easeInOut = (t: number) => (t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2);
 const easeInQuart = (t: number) => t * t * t * t;
 const easeOutQuint = (t: number) => 1 - Math.pow(1 - t, 5);
-const easeOutBack = (t: number, s = 1.4) => 1 + (s + 1) * Math.pow(t - 1, 3) + s * Math.pow(t - 1, 2);
 const easeInOutCubic = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+const smootherstep = (t: number) => { const x = clamp(t, 0, 1); return x * x * x * (x * (x * 6 - 15) + 10); };
 const smoothstep = (a: number, b: number, x: number) => {
   const t = clamp((x - a) / (b - a), 0, 1);
   return t * t * (3 - 2 * t);
@@ -219,6 +223,9 @@ function markerTexture(text: string): THREE.CanvasTexture {
   return canvasTexture(192, 80, (c) => {
     c.fillStyle = "#0f3d22";
     c.fillRect(0, 0, 192, 80);
+    c.strokeStyle = "rgba(248,250,252,0.85)";
+    c.lineWidth = 5;
+    c.strokeRect(4, 4, 184, 72);
     c.fillStyle = "#f8fafc";
     c.font = "900 52px system-ui, sans-serif";
     c.textAlign = "center";
@@ -381,6 +388,121 @@ function patternTexture(pattern: string, base: string, accent: string): THREE.Ca
         c.fillRect(0, 196, 512, 120);
         c.globalAlpha = 0.6;
         c.fillRect(0, 340, 512, 30);
+        break;
+      case "polka":
+        for (let y = 0; y < 6; y++) for (let x = 0; x < 6; x++) {
+          c.beginPath(); c.arc(x * 92 + (y % 2 ? 70 : 28), y * 92 + 34, 21, 0, Math.PI * 2); c.fill();
+        }
+        break;
+      case "argyle":
+        for (let y = -1; y < 5; y++) for (let x = -1; x < 5; x++) {
+          c.save(); c.translate(x * 128 + (y % 2 ? 64 : 0), y * 128); c.rotate(Math.PI / 4);
+          c.globalAlpha = (x + y) % 2 === 0 ? 0.95 : 0.45; c.fillRect(-52, -52, 104, 104); c.restore();
+        }
+        c.globalAlpha = 1;
+        break;
+      case "plaid":
+        c.globalAlpha = 0.55;
+        for (let x = 0; x < 512; x += 86) c.fillRect(x, 0, 34, 512);
+        for (let y = 0; y < 512; y += 86) c.fillRect(0, y, 512, 34);
+        c.globalAlpha = 0.9;
+        for (let x = 42; x < 512; x += 86) c.fillRect(x, 0, 6, 512);
+        for (let y = 42; y < 512; y += 86) c.fillRect(0, y, 512, 6);
+        c.globalAlpha = 1;
+        break;
+      case "waves":
+        c.lineWidth = 26;
+        for (let y = 30; y < 560; y += 74) {
+          c.beginPath();
+          for (let x = 0; x <= 512; x += 16) c.lineTo(x, y + Math.sin((x / 512) * Math.PI * 4 + y) * 20);
+          c.stroke();
+        }
+        break;
+      case "circuit":
+        c.lineWidth = 7;
+        for (let i = 0; i < 26; i++) {
+          let x = rnd() * 512, y = rnd() * 512;
+          c.beginPath(); c.moveTo(x, y);
+          for (let k = 0; k < 4; k++) { if (k % 2) y += (rnd() - 0.5) * 190; else x += (rnd() - 0.5) * 190; c.lineTo(x, y); }
+          c.stroke();
+          c.beginPath(); c.arc(x, y, 11, 0, Math.PI * 2); c.fill();
+        }
+        break;
+      case "confetti":
+        for (let i = 0; i < 240; i++) {
+          c.save(); c.translate(rnd() * 512, rnd() * 512); c.rotate(rnd() * 3.2);
+          c.globalAlpha = 0.55 + rnd() * 0.45; c.fillRect(-16, -4, 32, 8); c.restore();
+        }
+        c.globalAlpha = 1;
+        break;
+      case "zebra":
+        for (let i = 0; i < 11; i++) {
+          c.beginPath();
+          const x = i * 52;
+          c.moveTo(x, 0);
+          c.bezierCurveTo(x + 34, 150, x - 26, 340, x + 16, 512);
+          c.lineTo(x + 42, 512);
+          c.bezierCurveTo(x + 4, 340, x + 58, 150, x + 30, 0);
+          c.closePath(); c.fill();
+        }
+        break;
+      case "galaxy":
+        for (let i = 0; i < 170; i++) {
+          c.globalAlpha = 0.35 + rnd() * 0.65;
+          c.beginPath(); c.arc(rnd() * 512, rnd() * 512, 1.5 + rnd() * 4.5, 0, Math.PI * 2); c.fill();
+        }
+        c.globalAlpha = 0.32;
+        for (let i = 0; i < 9; i++) {
+          const g = c.createRadialGradient(rnd() * 512, rnd() * 512, 4, rnd() * 512, rnd() * 512, 120);
+          g.addColorStop(0, accent); g.addColorStop(1, "transparent");
+          c.fillStyle = g; c.fillRect(0, 0, 512, 512);
+        }
+        c.globalAlpha = 1;
+        break;
+      case "tiedye":
+        for (let r = 360; r > 24; r -= 42) {
+          c.globalAlpha = 0.5;
+          c.beginPath();
+          for (let a = 0; a <= Math.PI * 2 + 0.1; a += 0.22) {
+            const rr = r + Math.sin(a * 5 + r) * 17;
+            const x = 256 + Math.cos(a) * rr, y = 256 + Math.sin(a) * rr * 0.92;
+            if (a === 0) c.moveTo(x, y); else c.lineTo(x, y);
+          }
+          c.closePath(); c.fill();
+        }
+        c.globalAlpha = 1;
+        break;
+      case "bricks":
+        c.lineWidth = 7;
+        for (let y = 0; y <= 512; y += 64) { c.beginPath(); c.moveTo(0, y); c.lineTo(512, y); c.stroke(); }
+        for (let row = 0; row < 8; row++)
+          for (let x = (row % 2 ? 64 : 0); x <= 512; x += 128) {
+            c.beginPath(); c.moveTo(x, row * 64); c.lineTo(x, row * 64 + 64); c.stroke();
+          }
+        break;
+      case "houndstooth":
+        for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) {
+          if ((x + y) % 2) continue;
+          c.save(); c.translate(x * 64 + 32, y * 64 + 32); c.rotate(Math.PI / 4);
+          c.fillRect(-24, -24, 48, 48); c.restore();
+          c.beginPath(); c.moveTo(x * 64 + 32, y * 64 + 8); c.lineTo(x * 64 + 58, y * 64 + 40); c.lineTo(x * 64 + 32, y * 64 + 34); c.closePath(); c.fill();
+        }
+        break;
+      case "mesh":
+        c.lineWidth = 4; c.globalAlpha = 0.75;
+        for (let x = -512; x < 512; x += 34) {
+          c.beginPath(); c.moveTo(x, 0); c.lineTo(x + 512, 512); c.stroke();
+          c.beginPath(); c.moveTo(x + 512, 0); c.lineTo(x, 512); c.stroke();
+        }
+        c.globalAlpha = 1;
+        break;
+      case "sunburst":
+        c.save(); c.translate(256, 560);
+        for (let i = 0; i < 13; i++) {
+          c.save(); c.rotate(-Math.PI / 2 + (i - 6) * 0.17);
+          c.globalAlpha = i % 2 ? 0.95 : 0.45; c.fillRect(-17, -640, 34, 640); c.restore();
+        }
+        c.restore(); c.globalAlpha = 1;
         break;
       default:
         break;
@@ -573,16 +695,31 @@ class GlbCharacter {
     };
     // Head bone origin sits at the skull base; face toward +Z.
     mk("hair-spiky", (g) => {
+      // A proper hair cap with short rounded tufts swept back — the
+      // old bare cones read as four spikes stabbing through the helmet.
+      const cap = new THREE.Mesh(
+        new THREE.SphereGeometry(0.128, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.58), hairMat);
+      cap.position.set(0, 0.138, -0.012);
+      cap.scale.set(1, 0.88, 1.04);
+      g.add(cap);
+      for (let i = -3; i <= 3; i++) {
+        const tuft = new THREE.Mesh(new THREE.CapsuleGeometry(0.021, 0.045, 4, 8), hairMat);
+        tuft.position.set(i * 0.032, 0.238 - Math.abs(i) * 0.008, -0.018 - Math.abs(i) * 0.006);
+        tuft.rotation.set(-0.5, 0, i * -0.16);
+        g.add(tuft);
+      }
       for (let i = -2; i <= 2; i++) {
-        const spike = new THREE.Mesh(new THREE.ConeGeometry(0.03, 0.13, 8), hairMat);
-        spike.position.set(i * 0.042, 0.24, -0.01 - Math.abs(i) * 0.01);
-        spike.rotation.z = i * -0.2;
-        g.add(spike);
+        const tuft = new THREE.Mesh(new THREE.CapsuleGeometry(0.019, 0.04, 4, 8), hairMat);
+        tuft.position.set(i * 0.04, 0.222, 0.045);
+        tuft.rotation.set(-0.25, 0, i * -0.12);
+        g.add(tuft);
       }
     });
     mk("hair-mohawk", (g) => {
-      const fin = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.17, 0.24), hairMat);
-      fin.position.set(0, 0.26, -0.01);
+      const fin = new THREE.Mesh(new THREE.CapsuleGeometry(0.085, 0.13, 6, 12), hairMat);
+      fin.position.set(0, 0.24, -0.01);
+      fin.rotation.x = Math.PI / 2;
+      fin.scale.set(0.24, 1, 1.15);
       g.add(fin);
     });
     mk("hair-long", (g) => {
@@ -642,11 +779,56 @@ class GlbCharacter {
       }
     });
     mk("hair-fauxhawk", (g) => {
+      const cap = new THREE.Mesh(
+        new THREE.SphereGeometry(0.126, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.55), hairMat);
+      cap.position.set(0, 0.14, -0.01);
+      cap.scale.set(1, 0.85, 1.02);
+      g.add(cap);
       for (let i = -2; i <= 2; i++) {
-        const spike = new THREE.Mesh(new THREE.ConeGeometry(0.035, 0.11, 8), hairMat);
-        spike.position.set(0, 0.25, i * 0.05);
-        spike.rotation.x = i * 0.16;
-        g.add(spike);
+        const tuft = new THREE.Mesh(new THREE.CapsuleGeometry(0.024, 0.05, 4, 8), hairMat);
+        tuft.position.set(0, 0.252 - Math.abs(i) * 0.01, i * 0.042);
+        tuft.rotation.x = i * 0.22;
+        tuft.scale.x = 0.72;
+        g.add(tuft);
+      }
+    });
+    mk("hair-curtains", (g) => {
+      const cap = new THREE.Mesh(
+        new THREE.SphereGeometry(0.13, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.6), hairMat);
+      cap.position.set(0, 0.132, -0.008);
+      cap.scale.set(1.02, 0.92, 1.05);
+      g.add(cap);
+      for (const side of [-1, 1]) {
+        const sweep = new THREE.Mesh(new THREE.CapsuleGeometry(0.032, 0.09, 4, 10), hairMat);
+        sweep.position.set(side * 0.062, 0.16, 0.082);
+        sweep.rotation.set(0.5, 0, side * 0.55);
+        g.add(sweep);
+      }
+    });
+    mk("hair-quiff", (g) => {
+      const cap = new THREE.Mesh(
+        new THREE.SphereGeometry(0.127, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.56), hairMat);
+      cap.position.set(0, 0.14, -0.012);
+      cap.scale.set(1, 0.86, 1.03);
+      const quiff = new THREE.Mesh(new THREE.CapsuleGeometry(0.045, 0.09, 6, 12), hairMat);
+      quiff.position.set(0, 0.255, 0.055);
+      quiff.rotation.x = -0.85;
+      quiff.scale.set(1.5, 1, 0.8);
+      g.add(cap, quiff);
+    });
+    mk("hair-dreads", (g) => {
+      const cap = new THREE.Mesh(
+        new THREE.SphereGeometry(0.132, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.58), hairMat);
+      cap.position.set(0, 0.136, -0.01);
+      cap.scale.set(1.03, 0.9, 1.05);
+      g.add(cap);
+      for (let i = 0; i < 11; i++) {
+        const a = (i / 11) * Math.PI * 2;
+        if (Math.sin(a) > 0.72) continue; // keep the face clear
+        const lock = new THREE.Mesh(new THREE.CapsuleGeometry(0.017, 0.2, 4, 8), hairMat);
+        lock.position.set(Math.cos(a) * 0.112, 0.02, Math.sin(a) * 0.112 - 0.01);
+        lock.rotation.set(Math.sin(a) * 0.16, 0, -Math.cos(a) * 0.16);
+        g.add(lock);
       }
     });
     // Facial hair (colour follows hair colour via __hairAcc)
@@ -693,24 +875,187 @@ class GlbCharacter {
         g.add(chop);
       }
     });
-    mk("glasses", (g) => {
+    // Eyewear: every item is its own shape (wrap, star, aviator,
+    // heart, monocle, visor), tinted per item in setLook.
+    const lensPair = (g: THREE.Group, w: number, h: number, y = 0.1, z = 0.105, tilt = 0) => {
       for (const side of [-1, 1]) {
-        const lens = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.05, 0.014), darkMat);
-        lens.position.set(side * 0.047, 0.1, 0.105);
+        const lens = new THREE.Mesh(new THREE.BoxGeometry(w, h, 0.014), darkMat);
+        lens.position.set(side * (w / 2 + 0.008), y, z);
+        lens.rotation.y = side * tilt;
         g.add(lens);
         const temple = new THREE.Mesh(new THREE.BoxGeometry(0.01, 0.01, 0.1), darkMat);
-        temple.position.set(side * 0.088, 0.115, 0.05);
+        temple.position.set(side * (w + 0.012), y + 0.015, z - 0.055);
         g.add(temple);
       }
       const bridge = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.01, 0.01), darkMat);
-      bridge.position.set(0, 0.11, 0.105);
+      bridge.position.set(0, y + 0.01, z);
       g.add(bridge);
+    };
+    mk("glasses-shades", (g) => lensPair(g, 0.075, 0.05));
+    mk("glasses-sport", (g) => {
+      const wrap = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.118, 0.118, 0.062, 20, 1, true, -0.95, 1.9), darkMat);
+      wrap.position.set(0, 0.1, 0.005);
+      wrap.rotation.y = Math.PI / 2 + Math.PI;
+      g.add(wrap);
+      const strap = new THREE.Mesh(new THREE.TorusGeometry(0.112, 0.012, 8, 24), darkMat);
+      strap.position.set(0, 0.115, -0.005);
+      strap.rotation.x = Math.PI / 2;
+      strap.scale.set(1, 1.05, 1);
+      g.add(strap);
     });
-    mk("patch", (g) => {
-      const disc = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.042, 0.014, 16), darkMat);
+    mk("glasses-star", (g) => {
+      for (const side of [-1, 1]) {
+        const shape = new THREE.Shape();
+        for (let k = 0; k < 10; k++) {
+          const r = k % 2 === 0 ? 0.052 : 0.024;
+          const a = (k / 10) * Math.PI * 2 - Math.PI / 2;
+          if (k === 0) shape.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+          else shape.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+        }
+        shape.closePath();
+        const star = new THREE.Mesh(new THREE.ExtrudeGeometry(shape, { depth: 0.012, bevelEnabled: false }), darkMat);
+        star.position.set(side * 0.05, 0.1, 0.1);
+        g.add(star);
+      }
+    });
+    mk("glasses-aviator", (g) => {
+      for (const side of [-1, 1]) {
+        const lens = new THREE.Mesh(new THREE.SphereGeometry(0.042, 14, 10), darkMat);
+        lens.position.set(side * 0.047, 0.092, 0.1);
+        lens.scale.set(1, 1.18, 0.32);
+        g.add(lens);
+      }
+      const bar = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.008, 0.008), darkMat);
+      bar.position.set(0, 0.132, 0.104);
+      g.add(bar);
+    });
+    mk("glasses-heart", (g) => {
+      for (const side of [-1, 1]) {
+        const shape = new THREE.Shape();
+        shape.moveTo(0, -0.04);
+        shape.bezierCurveTo(-0.055, 0.005, -0.038, 0.05, 0, 0.026);
+        shape.bezierCurveTo(0.038, 0.05, 0.055, 0.005, 0, -0.04);
+        const heart = new THREE.Mesh(new THREE.ExtrudeGeometry(shape, { depth: 0.012, bevelEnabled: false }), darkMat);
+        heart.position.set(side * 0.05, 0.098, 0.1);
+        g.add(heart);
+      }
+    });
+    mk("glasses-mono", (g) => {
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(0.04, 0.007, 8, 24), darkMat);
+      ring.position.set(0.048, 0.098, 0.106);
+      const chain = new THREE.Mesh(new THREE.CylinderGeometry(0.003, 0.003, 0.17, 6), darkMat);
+      chain.position.set(0.085, 0.0, 0.085);
+      chain.rotation.z = 0.24;
+      g.add(ring, chain);
+    });
+    mk("glasses-neon", (g) => {
+      const visor = new THREE.Mesh(new THREE.BoxGeometry(0.185, 0.045, 0.02), darkMat);
+      visor.position.set(0, 0.102, 0.102);
+      const glowBar = new THREE.Mesh(new THREE.BoxGeometry(0.185, 0.009, 0.022), darkMat);
+      glowBar.position.set(0, 0.128, 0.102);
+      g.add(visor, glowBar);
+    });
+    // Eye patches: disc + strap, skull, star, flame, gold medallion.
+    const patchBase = (g: THREE.Group, mat: THREE.Material = darkMat) => {
+      const strap = new THREE.Mesh(new THREE.TorusGeometry(0.115, 0.008, 8, 26), mat);
+      strap.position.set(0, 0.115, -0.005);
+      strap.rotation.set(Math.PI / 2 - 0.32, 0, 0.22);
+      strap.scale.set(1, 1.06, 1);
+      g.add(strap);
+    };
+    mk("patch-pirate", (g) => {
+      patchBase(g);
+      const disc = new THREE.Mesh(new THREE.CylinderGeometry(0.044, 0.044, 0.016, 18), darkMat);
       disc.rotation.x = Math.PI / 2;
       disc.position.set(0.047, 0.1, 0.102);
       g.add(disc);
+    });
+    mk("patch-skull", (g) => {
+      patchBase(g);
+      const skull = new THREE.Mesh(new THREE.SphereGeometry(0.046, 14, 10), darkMat);
+      skull.position.set(0.047, 0.1, 0.1);
+      skull.scale.set(1, 1.12, 0.45);
+      g.add(skull);
+    });
+    mk("patch-star", (g) => {
+      patchBase(g);
+      const shape = new THREE.Shape();
+      for (let k = 0; k < 10; k++) {
+        const r = k % 2 === 0 ? 0.052 : 0.024;
+        const a = (k / 10) * Math.PI * 2 - Math.PI / 2;
+        if (k === 0) shape.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+        else shape.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+      }
+      shape.closePath();
+      const star = new THREE.Mesh(new THREE.ExtrudeGeometry(shape, { depth: 0.014, bevelEnabled: false }), darkMat);
+      star.position.set(0.047, 0.1, 0.098);
+      g.add(star);
+    });
+    mk("patch-flame", (g) => {
+      patchBase(g);
+      const flame = new THREE.Mesh(new THREE.ConeGeometry(0.04, 0.11, 12), darkMat);
+      flame.position.set(0.047, 0.115, 0.1);
+      flame.scale.z = 0.4;
+      flame.rotation.z = -0.18;
+      g.add(flame);
+    });
+    mk("patch-gold", (g) => {
+      patchBase(g);
+      const disc = new THREE.Mesh(new THREE.CylinderGeometry(0.046, 0.046, 0.02, 22), darkMat);
+      disc.rotation.x = Math.PI / 2;
+      disc.position.set(0.047, 0.1, 0.1);
+      const gem = new THREE.Mesh(new THREE.OctahedronGeometry(0.02), darkMat);
+      gem.position.set(0.047, 0.1, 0.118);
+      g.add(disc, gem);
+    });
+    // Hat shape overlays: earflap guards, backwards brim, sun visor.
+    // (The model's own cap/helmet shell carries the design texture;
+    // these change the silhouette. "helmet-none" hides the shell so
+    // the hairstyle itself is the look.)
+    const hatMat = new THREE.MeshStandardMaterial({ color: "#1d4ed8", roughness: 0.6 });
+    this.mats.set("__hatAcc", hatMat);
+    mk("hat-earflap", (g) => {
+      for (const side of [-1, 1]) {
+        const flap = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.06, 0.018, 16), hatMat);
+        flap.rotation.z = Math.PI / 2;
+        flap.position.set(side * 0.118, 0.085, 0.005);
+        g.add(flap);
+      }
+      const guard = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.09, 0.1), hatMat);
+      guard.position.set(0.118, 0.03, 0.045);
+      guard.rotation.z = 0.1;
+      g.add(guard);
+    });
+    mk("hat-backwards", (g) => {
+      const brim = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.014, 0.13), hatMat);
+      brim.position.set(0, 0.155, -0.155);
+      brim.rotation.x = -0.14;
+      g.add(brim);
+      const strap = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.035, 0.02), hatMat);
+      strap.position.set(0, 0.155, 0.112);
+      g.add(strap);
+    });
+    mk("hat-visor", (g) => {
+      const band = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.124, 0.128, 0.055, 22, 1, true), hatMat);
+      band.position.set(0, 0.165, -0.008);
+      const brim = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.013, 0.14), hatMat);
+      brim.position.set(0, 0.148, 0.155);
+      brim.rotation.x = 0.1;
+      g.add(band, brim);
+    });
+    mk("hat-mascot", (g) => {
+      for (const side of [-1, 1]) {
+        const ear = new THREE.Mesh(new THREE.SphereGeometry(0.045, 12, 9), hatMat);
+        ear.position.set(side * 0.095, 0.27, -0.01);
+        ear.scale.set(1, 1.25, 0.55);
+        g.add(ear);
+      }
+      const tuft = new THREE.Mesh(new THREE.CapsuleGeometry(0.02, 0.07, 4, 8), hatMat);
+      tuft.position.set(0, 0.3, 0);
+      tuft.rotation.z = 0.35;
+      g.add(tuft);
     });
     // Back number, attached to the chest bone.
     const chest = this.bones.get("Chest");
@@ -848,18 +1193,43 @@ class GlbCharacter {
     // hand and the barrel follows batDir exactly.
     const batMat = this.mats.get("Bat_Wood");
     if (batMat) batMat.visible = false;
+    // Hair vs hat: a batting helmet covers the hairstyle completely
+    // (the old build drew spiky cones THROUGH the shell — four spikes
+    // on his head). Caps hide top styles but long/ponytail/mullet/
+    // braids/afro still show under them. No-hat and visor show the
+    // full hairstyle, which is how you preview hair in the shop.
+    const hat = this.isPitcher ? "helmet-blue" : look.helmetStyle;
+    const fullHelmet = hat.startsWith("helmet-") && hat !== "helmet-none";
+    const openHat = hat === "helmet-none" || hat === "cap-visor";
+    const underCap = ["hair-long", "hair-ponytail", "hair-mullet", "hair-braids", "hair-afro", "hair-dreads"].includes(look.hairStyle);
+    const hairShows = !this.isPitcher && look.hairStyle !== "hair-bald" &&
+      (openHat || (!fullHelmet && underCap));
     const hairMat = this.mats.get("Hair_Brown");
-    if (hairMat) hairMat.visible = look.hairStyle !== "hair-bald";
+    if (hairMat) hairMat.visible = look.hairStyle !== "hair-bald" && !fullHelmet;
+    const capMat = this.mats.get("Cap_Navy");
+    if (capMat) capMat.visible = !openHat;
+    set("__hatAcc", look.helmet);
+    const hatOverlay = hat === "cap-backwards" ? "hat-backwards"
+      : hat === "cap-visor" ? "hat-visor"
+      : hat === "helmet-earflap" ? "hat-earflap"
+      : hat === "helmet-mascot" ? "hat-mascot" : "";
     for (const [id, g] of this.accessories) {
-      if (id === "glasses") g.visible = look.glasses !== "glasses-none";
-      else if (id === "patch") g.visible = look.eyePatch !== "patch-none";
+      if (id.startsWith("glasses-")) g.visible = id === look.glasses && !this.isPitcher;
+      else if (id.startsWith("patch-")) g.visible = id === look.eyePatch && !this.isPitcher;
+      else if (id.startsWith("hat-")) g.visible = id === hatOverlay && !this.isPitcher;
       else if (id.startsWith("fh-")) g.visible = id === look.facialHair && !this.isPitcher;
-      else g.visible = id === look.hairStyle && !this.isPitcher && (front || id === "hair-long" || id === "hair-ponytail" || id === "hair-mullet" || id === "hair-braids");
+      else g.visible = id === look.hairStyle && hairShows &&
+        (front || openHat || underCap);
     }
-    if (look.glasses !== "glasses-none") {
-      set("__darkAcc", look.glasses === "glasses-sport" ? "#0ea5e9"
-        : look.glasses === "glasses-star" ? "#d97706" : "#111827");
-    }
+    const eyewearColor: Record<string, string> = {
+      "glasses-shades": "#111827", "glasses-sport": "#0ea5e9",
+      "glasses-star": "#d97706", "glasses-aviator": "#b45309",
+      "glasses-heart": "#ec4899", "glasses-mono": "#f59e0b",
+      "glasses-neon": "#22d3ee",
+      "patch-pirate": "#111827", "patch-skull": "#e2e8f0",
+      "patch-star": "#1e3a8a", "patch-flame": "#ea580c", "patch-gold": "#f59e0b",
+    };
+    set("__darkAcc", eyewearColor[look.eyePatch] ?? eyewearColor[look.glasses] ?? "#111827");
     if (this.numberMat) {
       this.numberMat.map?.dispose();
       const text = this.isPitcher ? "34" : look.jerseyNumber;
@@ -923,14 +1293,20 @@ class GlbCharacter {
     if (!root || !mid || !end || !lens) return;
     const [l1, l2] = lens;
     const scale = this.group.scale.x;
-    const targetWorld = this.group.localToWorld(targetLocal.clone());
     const rootWorld = new THREE.Vector3();
     root.getWorldPosition(rootWorld);
     // Elbow/knee position from law of cosines, in group-local space.
+    // The target is clamped INTO the reachable sphere first: aiming
+    // the forearm at an out-of-reach target left the hand bone
+    // floating short of the handle while the glove capsule rode the
+    // bat — the "random hands" detach. Now hand, glove and handle
+    // always agree on the same point.
     const rootLocal = this.group.worldToLocal(rootWorld.clone());
     tmpA.subVectors(targetLocal, rootLocal);
-    const dist = clamp(tmpA.length(), 0.05, l1 + l2 - 0.004);
+    const dist = clamp(tmpA.length(), 0.12, l1 + l2 - 0.006);
     const dir = tmpA.normalize();
+    const clampedTarget = rootLocal.clone().addScaledVector(dir, dist);
+    const targetWorld = this.group.localToWorld(clampedTarget);
     const a = (l1 * l1 - l2 * l2 + dist * dist) / (2 * dist);
     const h = Math.sqrt(Math.max(0, l1 * l1 - a * a));
     tmpB.copy(poleDirLocal).addScaledVector(dir, -poleDirLocal.dot(dir));
@@ -1064,16 +1440,19 @@ class GlbCharacter {
       const groupQ = new THREE.Quaternion();
       this.group.getWorldQuaternion(groupQ);
       const orient = (
-        boneName: BoneName, palm: THREE.Vector3, palmNormal: THREE.Vector3,
+        boneName: BoneName, _palm: THREE.Vector3, palmNormal: THREE.Vector3,
         localFinger: THREE.Vector3,
       ) => {
         const bone = this.bone(boneName);
         if (!bone) return;
-        // Finger direction: toward the chest, perpendicular to the bat.
-        const toBody = p.chest.clone().sub(palm);
-        toBody.addScaledVector(dir, -toBody.dot(dir));
-        if (toBody.lengthSq() < 1e-5) toBody.copy(facingVec).multiplyScalar(-1);
-        const finger = toBody.normalize();
+        // Finger direction from a STABLE reference (the facing frame,
+        // which rotates smoothly through the swing). The old
+        // palm-to-chest vector flipped sign as the hands crossed the
+        // chest plane mid-swing, twisting the hands randomly.
+        const fingerRef = facingVec.clone().multiplyScalar(-1).add(new THREE.Vector3(0, -0.4, 0));
+        fingerRef.addScaledVector(dir, -fingerRef.dot(dir));
+        if (fingerRef.lengthSq() < 1e-5) fingerRef.set(0, -1, 0).addScaledVector(dir, dir.y);
+        const finger = fingerRef.normalize();
         const localNormal = new THREE.Vector3(0, 0, -1);
         const localThird = new THREE.Vector3().crossVectors(localFinger, localNormal);
         const worldThird = new THREE.Vector3().crossVectors(finger, palmNormal);
@@ -1151,14 +1530,14 @@ function sanitizePose(p: JointPose): JointPose {
     const leadShoulder = p.lead === "L" ? shoulderL : shoulderR;
     const rearShoulder = p.lead === "L" ? shoulderR : shoulderL;
     const checks: [THREE.Vector3, THREE.Vector3, number][] = [
-      [grip.clone().addScaledVector(dir, 0.1).add(wristBack), leadShoulder, 0.3],
-      [grip.clone().addScaledVector(dir, 0.225).add(wristBack), rearShoulder, 0.19],
+      [grip.clone().addScaledVector(dir, 0.1).add(wristBack), leadShoulder, 0.22],
+      [grip.clone().addScaledVector(dir, 0.225).add(wristBack), rearShoulder, 0.16],
     ];
     for (const [wrist, shoulder, minDist] of checks) {
       const delta = wrist.sub(shoulder);
       const dist = delta.length();
-      if (dist > 0.575) {
-        grip.addScaledVector(delta.normalize(), -(dist - 0.575) * 0.85);
+      if (dist > 0.58) {
+        grip.addScaledVector(delta.normalize(), -(dist - 0.58) * 0.85);
         moved = true;
       } else if (dist < minDist && dist > 1e-4) {
         grip.addScaledVector(delta.normalize(), (minDist - dist) * 0.85);
@@ -1267,7 +1646,7 @@ const B_LAG = pose({
   pelvis: V(-0.95, 0.86, -0.03), chest: V(-0.85, 1.29, -0.03), facing: -0.45,
   footL: V(-1.0, 0, -0.52), footR: V(-0.91, 0.05, 0.34),
   footYawL: 1.72, footYawR: 2.0,
-  grip: V(-0.62, 1.1, 0.13), batDir: V(-0.55, 0.5, 0.52),
+  grip: V(-0.61, 1.09, 0.08), batDir: V(-0.42, 0.58, 0.44),
   headLook: V(0, 0, -1),
 });
 // Extension: arms long through the zone just after contact.
@@ -1275,7 +1654,7 @@ const B_EXTEND = pose({
   pelvis: V(-0.93, 0.89, -0.04), chest: V(-0.78, 1.32, -0.05), facing: -1.05,
   footL: V(-1.0, 0, -0.52), footR: V(-0.9, 0.1, 0.32),
   footYawL: 1.7, footYawR: 2.25,
-  grip: V(-0.45, 1.16, -0.22), batDir: V(0.3, 0.5, -0.78),
+  grip: V(-0.52, 1.14, -0.2), batDir: V(0.22, 0.48, -0.72),
   headLook: V(-0.2, 0.15, -1),
 });
 // Balanced follow-through: barrel wrapped behind the back, chest to the
@@ -1284,7 +1663,7 @@ const B_FOLLOW = pose({
   pelvis: V(-0.92, 0.9, -0.04), chest: V(-0.84, 1.35, -0.05), facing: -1.42,
   footL: V(-1.0, 0, -0.52), footR: V(-0.88, 0.14, 0.26),
   footYawL: 1.7, footYawR: 2.5,
-  grip: V(-0.98, 1.32, -0.24), batDir: V(-0.55, 0.35, -0.68),
+  grip: V(-0.88, 1.3, -0.2), batDir: V(-0.45, 0.42, -0.62),
   headLook: V(-0.45, 0.3, -1),
 });
 // Customize presentation: the same natural stance opened a touch
@@ -1298,6 +1677,17 @@ const B_PRESENT = pose({
   headLook: V(0.35, 0, 1),
 });
 
+// Slot: hands drop and drive toward the pitcher, barrel still
+// trailing behind them — the intermediate key that spreads the whip
+// over two spline spans instead of one 137-degree snap.
+const B_SLOT = pose({
+  pelvis: V(-0.92, 0.87, -0.05), chest: V(-0.75, 1.28, -0.1), facing: -0.8,
+  footL: V(-1.0, 0, -0.52), footR: V(-0.9, 0.07, 0.33),
+  footYawL: 1.7, footYawR: 2.1,
+  grip: V(-0.64, 1.04, -0.1), batDir: V(0.22, 0.92, -0.08),
+  headLook: V(0, -0.05, -1),
+});
+
 /** Contact pose derived from the aim oval: the barrel's sweet spot
  *  (72 cm up the bat) lands EXACTLY on the oval centre in the plate
  *  plane — the same point the ball crosses when the oval is on it —
@@ -1306,10 +1696,19 @@ const B_PRESENT = pose({
  *  barrel passes through the oval instead, missing where you aimed. */
 function contactPose(aimX: number, aimY: number): JointPose {
   const batDir = V(0.92, (aimY - 0.5) * 0.3, -0.2).normalize();
-  const sweet = V(aimX * 0.74, 0.55 + aimY * 0.8, -0.42);
+  // Barrel AXIS sits one ball-radius behind the ball centre (ball
+  // crosses at z=-0.40 in three.js space): the barrel surface meets
+  // the ball instead of the axis spearing through it.
+  const sweet = V(aimX * 0.74, 0.55 + aimY * 0.8, -0.5);
   const grip = sweet.clone().addScaledVector(batDir, -0.72);
   return pose({
-    pelvis: V(-0.94, 0.88, -0.03), chest: V(-0.80, 1.29, -0.04), facing: -0.82,
+    // Hips/chest open toward the pitcher and shift with the aim so
+    // both wrists stay inside arm reach at contact — with the old
+    // closed chest the rear wrist was 7 cm past full extension and
+    // the rear hand visibly detached from the handle.
+    pelvis: V(-0.9 + aimX * 0.07, 0.88, -0.08),
+    chest: V(-0.68 + aimX * 0.16, 1.27 + (aimY - 0.5) * 0.08, -0.16),
+    facing: -1.12,
     footL: V(-1.0, 0, -0.52), footR: V(-0.90, 0.09, 0.32),
     footYawL: 1.7, footYawR: 2.2,
     grip,
@@ -1327,49 +1726,114 @@ function pointPose(dir: -1 | 0 | 1): JointPose {
   return p;
 }
 
-/** Swing phases on separate body/bat clocks. Contact at 0.11 s: stride +
- *  hip fire -> lag -> whip to contact -> extension -> wrap -> short
- *  balanced hold -> quick eased return. The original is snappy: no floaty
- *  easing, no lingering mannequin hold. */
+/** Swing on a spline, not piecewise-linear lerps.
+ *
+ *  The grip point rides a centripetal Catmull-Rom curve through the
+ *  keyframe grips and the barrel direction rides the same spline
+ *  through the keyframe directions (renormalised), so hands lead on
+ *  one continuous arc and the barrel whips around them with smooth
+ *  velocity — no chord-cutting, no direction snaps at segment joins,
+ *  no hands teleporting between poses. Body keyframes interpolate on
+ *  a smootherstep clock that runs a touch ahead of the hands before
+ *  contact (hips fire first, kinetic chain); the spline parameter is
+ *  time-warped per segment so the barrel still LAGS early and whips
+ *  late into contact at exactly 0.11 s, then decelerates through
+ *  extension into the wrap. Hands derive from grip+batDir every
+ *  frame, so they stay stacked on the handle for the whole spline. */
 function swingPose(s: number, aimX: number, aimY: number, state: SceneState): JointPose {
   const contact = contactPose(aimX, aimY);
-  if (s < 0.04) {
-    const t = s / 0.04;
-    return mixPoseLag(B_LOAD, B_STRIDE, easeOut(t), easeIn(t) * 0.5);
+  const stance = stanceWithAim(state, 0);
+  // [time, pose, batWarp] — warp shapes spline speed inside the
+  // segment ENDING at that key (lag = power curve, whip = ease-out).
+  const keys: [number, JointPose, (t: number) => number][] = [
+    [0, B_LOAD, (t) => t],
+    [0.035, B_STRIDE, (t) => Math.pow(t, 1.35)],
+    [0.065, B_LAG, (t) => Math.pow(t, 1.45)],
+    [0.09, B_SLOT, (t) => Math.pow(t, 1.5)],
+    [0.11, contact, (t) => Math.pow(t, 1.6)],
+    [0.185, B_EXTEND, (t) => 1 - Math.pow(1 - t, 1.6)],
+    [0.34, B_FOLLOW, (t) => smootherstep(t)],
+    [0.44, B_FOLLOW, (t) => smootherstep(t)],
+    [0.54, B_FOLLOW, (t) => smootherstep(t)],
+    [0.88, stance, (t) => easeInOutCubic(t)],
+  ];
+  if (s >= 0.88) return stance;
+  let seg = 0;
+  while (seg < keys.length - 2 && s >= (keys[seg + 1]?.[0] ?? 0)) seg++;
+  const [t0, poseA] = keys[seg] as [number, JointPose, (t: number) => number];
+  const [t1, poseB, warp] = keys[seg + 1] as [number, JointPose, (t: number) => number];
+  const t = clamp((s - t0) / Math.max(1e-4, t1 - t0), 0, 1);
+
+  // Body: hips ahead of hands before contact, together after.
+  const tBody = s < 0.11 ? clamp(t * 1.18, 0, 1) : t;
+  const body = mixPose(poseA, poseB, smootherstep(tBody));
+  // Stride foot plants with a small lift arc, never slides through dirt.
+  if (seg === 0) {
+    body.footL = body.footL.clone();
+    body.footL.y += Math.sin(t * Math.PI) * 0.045;
   }
-  if (s < 0.075) {
-    const t = (s - 0.04) / 0.035;
-    return mixPoseLag(B_STRIDE, B_LAG, easeOut(t), easeInQuart(t) * 0.75);
-  }
-  if (s < 0.11) {
-    const t = (s - 0.075) / 0.035;
-    return mixPoseLag(B_LAG, contact, easeOutQuint(t), easeInQuart(t));
-  }
-  if (s < 0.185) {
-    const t = (s - 0.11) / 0.075;
-    return mixPoseLag(contact, B_EXTEND, easeOutQuint(t), easeOut(t));
-  }
-  if (s < 0.34) {
-    const t = (s - 0.185) / 0.155;
-    return mixPoseLag(B_EXTEND, B_FOLLOW, easeOutBack(t, 0.6), easeOutBack(t, 1.0));
-  }
-  if (s < 0.54) {
-    const p = mixPose(B_FOLLOW, B_FOLLOW, 0);
+
+  // Grip + barrel direction on Catmull-Rom splines through ALL keys
+  // (duplicated endpoints), sampled at the warped segment parameter.
+  const gripPts = keys.map(([, k]) => (k.grip ?? V(-0.62, 1.06, 0.14)).clone());
+  const dirPts = keys.map(([, k]) => (k.batDir ?? V(-0.28, 0.82, 0.42)).clone().normalize());
+  const gripCurve = new THREE.CatmullRomCurve3(
+    [gripPts[0] as THREE.Vector3, ...gripPts, gripPts[gripPts.length - 1] as THREE.Vector3],
+    false, "centripetal",
+  );
+  const dirCurve = new THREE.CatmullRomCurve3(
+    [dirPts[0] as THREE.Vector3, ...dirPts, dirPts[dirPts.length - 1] as THREE.Vector3],
+    false, "centripetal",
+  );
+  const spans = keys.length + 1; // curve segments incl. duplicated ends
+  const u = (seg + 1 + warp(t)) / spans;
+  body.grip = gripCurve.getPoint(clamp(u, 0, 1));
+  body.batDir = dirCurve.getPoint(clamp(u, 0, 1)).normalize();
+  // Balanced hold: tiny settle breathing on top of the spline.
+  if (s >= 0.34 && s < 0.54) {
     const settle = Math.exp(-(s - 0.34) * 7) * Math.sin((s - 0.34) * 20);
-    p.pelvis.y += Math.sin(s * 5) * 0.006;
-    p.chest.y += Math.sin(s * 5) * 0.008;
-    if (p.batDir) { p.batDir = p.batDir.clone(); p.batDir.y += settle * 0.045; p.batDir.normalize(); }
-    if (p.grip) { p.grip = p.grip.clone(); p.grip.y += settle * 0.01; }
-    return p;
+    body.pelvis.y += Math.sin(s * 5) * 0.006;
+    body.chest.y += Math.sin(s * 5) * 0.008;
+    body.batDir.y += settle * 0.03;
+    body.batDir.normalize();
+    body.grip.y += settle * 0.008;
   }
-  if (s < 0.88) {
-    const t = (s - 0.54) / 0.34;
-    const p = mixPoseLag(B_FOLLOW, stanceWithAim(state, 0), easeInOutCubic(t), easeInOut(t));
-    const over = Math.sin(t * Math.PI) * (1 - t) * 0.016;
-    p.pelvis.y -= over;
-    return p;
+  return body;
+}
+
+/** Numeric swing audit for playtest hooks: grip/barrel/palm samples
+ *  across the spline so hand stacking and reach can be asserted
+ *  without eyeballing frames. */
+export function sampleSwing(aimX = 0, aimY = 0.5): {
+  t: number; grip: number[]; batDir: number[]; palmLead: number[];
+  palmRear: number[]; sweet: number[]; leadReach: number; rearReach: number;
+}[] {
+  const state = {
+    time: 0, aimX, aimY, batterHand: "R", camera: "batting",
+    swingT: -1, pitcherT: -1, pitchT: 0, pointing: false, calledShot: null,
+  } as unknown as SceneState;
+  const out = [];
+  for (let i = 0; i <= 22; i++) {
+    const t = (i / 22) * 0.88;
+    const p = sanitizePose(swingPose(t, aimX, aimY, state));
+    const dir = (p.batDir ?? V(0, 1, 0)).clone().normalize();
+    const grip = p.grip ?? V(0, 1, 0);
+    const facingVec = V(Math.cos(p.facing), 0, Math.sin(p.facing));
+    const side = V(facingVec.z, 0, -facingVec.x);
+    const centre = p.chest.clone().add(V(0, 0.04, 0));
+    const wristBack = wristOffsetDir(dir).multiplyScalar(0.072);
+    const palmLead = grip.clone().addScaledVector(dir, 0.1);
+    const palmRear = grip.clone().addScaledVector(dir, 0.225);
+    out.push({
+      t: Math.round(t * 1000) / 1000,
+      grip: grip.toArray(), batDir: dir.toArray(),
+      palmLead: palmLead.toArray(), palmRear: palmRear.toArray(),
+      sweet: grip.clone().addScaledVector(dir, 0.72).toArray(),
+      leadReach: palmLead.clone().add(wristBack).distanceTo(centre.clone().addScaledVector(side, 0.189)),
+      rearReach: palmRear.clone().add(wristBack).distanceTo(centre.clone().addScaledVector(side, -0.189)),
+    });
   }
-  return stanceWithAim(state, 0);
+  return out;
 }
 
 function batterPoseRaw(state: SceneState): JointPose {
@@ -1398,6 +1862,7 @@ function batterPoseRaw(state: SceneState): JointPose {
     return p;
   }
   if (state.camera === "customize") {
+    if (state.swingT >= 0) return swingPose(state.swingT, 0, 0.5, state);
     const p = mixPose(B_PRESENT, B_PRESENT, 0);
     const breathe = Math.sin(t * 1.9);
     p.pelvis.y += breathe * 0.008;
@@ -1585,6 +2050,8 @@ interface Stadium {
   jumbotronCanvas: HTMLCanvasElement;
   jumbotronTexture: THREE.CanvasTexture;
   poleMats: THREE.MeshStandardMaterial[];
+  crowdMeshes: THREE.InstancedMesh[];
+  crowdTotal: number;
 }
 
 function flatShape(points: [number, number][], y: number, mat: THREE.Material): THREE.Mesh {
@@ -1878,16 +2345,16 @@ function buildStadium(cfg: StadiumConfig): Stadium {
   // Markers at the foul poles (±45°), the alleys (±22.5°) and centre,
   // reading the park's true radius in feet at that exact spot.
   for (const deg of MARKER_ANGLES) {
-    const rad = (deg * Math.PI) / 180;
-    const r = wallRadiusAt(deg, cfg) - 0.16;
-    const pos = vis(Math.sin(rad) * r, 0, Math.cos(rad) * r);
+    // Curved ribbon hugging the wall arc — a flat plane's edges sat
+    // BEHIND the curved wall surface and clipped into it. The ribbon
+    // follows wallRadiusAt at every sampled angle, offset just inside
+    // the padding, so it can never intersect the wall or the ads.
     const feet = markerFeet(deg, cfg);
-    const marker = new THREE.Mesh(
-      new THREE.PlaneGeometry(3.4, 1.05),
-      new THREE.MeshBasicMaterial({ map: markerTexture(String(feet)) }),
-    );
-    marker.position.set(pos.x, wallH - 0.62, pos.z);
-    marker.rotation.y = -rad;
+    const halfSpan = 1.9; // degrees of arc (~3.4 m at the wall)
+    const marker = curvedBand(deg - halfSpan, deg + halfSpan,
+      (d) => arcPt(d, wallRadiusAt(d, cfg) - 0.14, wallH - 1.18),
+      (d) => arcPt(d, wallRadiusAt(d, cfg) - 0.14, wallH - 0.22),
+      new THREE.MeshBasicMaterial({ map: markerTexture(String(feet)), side: THREE.DoubleSide }));
     group.add(marker);
   }
 
@@ -2145,7 +2612,7 @@ function buildStadium(cfg: StadiumConfig): Stadium {
     group.add(sprite);
   }
 
-  return { group, jumbotronCanvas: jCanvas, jumbotronTexture: jTexture, poleMats };
+  return { group, jumbotronCanvas: jCanvas, jumbotronTexture: jTexture, poleMats, crowdMeshes: [crowd, heads], crowdTotal: crowdCount };
 }
 
 
@@ -2165,8 +2632,45 @@ const PITCHER_LOOK: Look = {
   sleeves: "#a31f2d", sleevesAccent: "#f8fafc", sleevesPattern: "solid",
   tape: "#18181b", tapeAccent: "#f8fafc", tapePattern: "solid",
   jerseyNumber: "34", nameplate: "", facialHair: "fh-none",
+  helmetStyle: "helmet-blue", batShape: "bat-wood",
   bodyW: 1, bodyH: 1,
   sponsor: "",
+};
+
+/** Bat silhouettes — shape is a real design axis, not just colour:
+ *  standard, torpedo (mid-barrel bulge), axe-handle (flared knob),
+ *  fungo (long thin), bottle (fat short barrel), skinny (whippy). */
+const BAT_PROFILES: Record<string, [number, number][]> = {
+  standard: [
+    [0.001, 0], [0.027, 0.004], [0.027, 0.02], [0.015, 0.038],
+    [0.0145, 0.3], [0.017, 0.45], [0.024, 0.62], [0.031, 0.76],
+    [0.032, 0.82], [0.025, 0.855], [0.001, 0.865],
+  ],
+  torpedo: [
+    [0.001, 0], [0.026, 0.004], [0.026, 0.02], [0.0145, 0.038],
+    [0.014, 0.28], [0.02, 0.42], [0.033, 0.56], [0.035, 0.66],
+    [0.028, 0.78], [0.02, 0.84], [0.001, 0.855],
+  ],
+  axe: [
+    [0.001, 0], [0.02, 0.002], [0.034, 0.018], [0.036, 0.045],
+    [0.016, 0.07], [0.0145, 0.3], [0.017, 0.45], [0.024, 0.62],
+    [0.031, 0.76], [0.032, 0.82], [0.025, 0.855], [0.001, 0.865],
+  ],
+  fungo: [
+    [0.001, 0], [0.023, 0.004], [0.023, 0.018], [0.013, 0.034],
+    [0.0125, 0.42], [0.015, 0.62], [0.02, 0.82], [0.023, 0.94],
+    [0.02, 0.985], [0.001, 0.995],
+  ],
+  bottle: [
+    [0.001, 0], [0.028, 0.004], [0.028, 0.02], [0.016, 0.038],
+    [0.015, 0.24], [0.024, 0.38], [0.038, 0.52], [0.04, 0.66],
+    [0.036, 0.76], [0.026, 0.8], [0.001, 0.81],
+  ],
+  skinny: [
+    [0.001, 0], [0.024, 0.004], [0.024, 0.018], [0.0135, 0.034],
+    [0.013, 0.34], [0.015, 0.52], [0.02, 0.7], [0.024, 0.82],
+    [0.023, 0.87], [0.017, 0.895], [0.001, 0.905],
+  ],
 };
 
 const ELEMENT_COLORS = {
@@ -2195,6 +2699,8 @@ export class Renderer {
   private batFlames: THREE.Sprite[] = [];
   private batterBlob: THREE.Mesh;
   private batBarrelMat = std("#c98a4b", 0.42);
+  private batMesh: THREE.Mesh | null = null;
+  private batShapeKey = "";
   private batGripMat = std("#8a5a2b", 0.85);
   private gloveMat = new THREE.MeshStandardMaterial({ roughness: 0.8 });
   private contactFlashSprite: THREE.Sprite;
@@ -2325,9 +2831,9 @@ export class Renderer {
     });
     this.backdrop = new THREE.Mesh(
       new THREE.PlaneGeometry(17, 7.4),
-      new THREE.MeshBasicMaterial({ map: backdropTex, fog: false, toneMapped: false }),
+      new THREE.MeshBasicMaterial({ map: backdropTex, fog: false, toneMapped: false, color: "#b9c6dd" }),
     );
-    this.backdrop.position.set(-0.9, 3.1, -6.5);
+    this.backdrop.position.set(-0.9, 2.85, -7.6);
     this.backdrop.visible = false;
     this.scene.add(this.backdrop);
 
@@ -2380,16 +2886,12 @@ export class Renderer {
     // anchored to the pose grip point each frame, so the knob sits
     // under the bottom hand and both hands wrap the handle. Barrel
     // and grip-tape colours follow the equipped bat.
-    const profile: [number, number][] = [
-      [0.001, 0], [0.027, 0.004], [0.027, 0.02], [0.015, 0.038],
-      [0.0145, 0.3], [0.017, 0.45], [0.024, 0.62], [0.031, 0.76],
-      [0.032, 0.82], [0.025, 0.855], [0.001, 0.865],
-    ];
     const batMesh = new THREE.Mesh(
-      new THREE.LatheGeometry(profile.map(([r, y]) => new THREE.Vector2(r, y)), 20),
+      new THREE.LatheGeometry((BAT_PROFILES.standard as [number, number][]).map(([r, y]) => new THREE.Vector2(r, y)), 20),
       this.batBarrelMat,
     );
     batMesh.castShadow = true;
+    this.batMesh = batMesh;
     const tape = new THREE.Mesh(new THREE.CylinderGeometry(0.0168, 0.0168, 0.3, 14), this.batGripMat);
     tape.position.y = 0.175;
     const tapeRing = new THREE.Mesh(new THREE.TorusGeometry(0.0175, 0.004, 8, 18), this.batGripMat);
@@ -2401,13 +2903,23 @@ export class Renderer {
     // riding in bat space so the grip never detaches from the bat.
     // The model's own hands are posed underneath with neutral wrists.
     for (const y of [0.1, 0.225]) {
-      const glove = new THREE.Mesh(new THREE.CapsuleGeometry(0.054, 0.062, 6, 14), this.gloveMat);
+      // Palm capsule + two finger-wrap rings around the handle: the
+      // hands read as gripping fingers, not blobs, and neither ring
+      // nor palm intersects the barrel or the other hand.
+      const glove = new THREE.Mesh(new THREE.CapsuleGeometry(0.046, 0.055, 6, 14), this.gloveMat);
       glove.position.y = y;
-      glove.scale.set(1, 1, 0.88);
+      glove.scale.set(1, 1, 0.85);
       glove.castShadow = true;
       this.batGroup.add(glove);
-      const cuff = new THREE.Mesh(new THREE.CylinderGeometry(0.047, 0.05, 0.035, 14), this.batGripMat);
-      cuff.position.y = y - 0.075;
+      for (const dy of [-0.028, 0.012]) {
+        const fingers = new THREE.Mesh(new THREE.TorusGeometry(0.03, 0.0155, 8, 18), this.gloveMat);
+        fingers.rotation.x = Math.PI / 2;
+        fingers.position.y = y + dy;
+        fingers.scale.set(1, 0.88, 1);
+        this.batGroup.add(fingers);
+      }
+      const cuff = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.045, 0.032, 14), this.batGripMat);
+      cuff.position.y = y - 0.072;
       this.batGroup.add(cuff);
     }
     this.batGroup.scale.setScalar(1.04);
@@ -2555,6 +3067,13 @@ export class Renderer {
       this.batGripMat.color.set("#ffffff");
       this.batGripMat.needsUpdate = true;
       this.applyBatDesign(state.look);
+      if (state.look.batShape !== this.batShapeKey && this.batMesh) {
+        this.batShapeKey = state.look.batShape;
+        const profile = BAT_PROFILES[state.look.batShape] ?? BAT_PROFILES.standard as [number, number][];
+        this.batMesh.geometry.dispose();
+        this.batMesh.geometry = new THREE.LatheGeometry(
+          profile.map(([r, y]) => new THREE.Vector2(r, y)), 20);
+      }
       const gloveTex = patternTexture(
         state.look.glovesPattern, state.look.gloves, state.look.glovesAccent);
       gloveTex.repeat.set(2, 1);
@@ -2564,6 +3083,11 @@ export class Renderer {
       this.gloveMat.needsUpdate = true;
     }
 
+    // Crowd density by mode: Training is a sparse practice park,
+    // Classic moderate, Arcade/Duel a full house. Instances were
+    // scattered randomly, so showing a prefix thins evenly.
+    const crowdShown = Math.round(this.stadium.crowdTotal * clamp(state.crowdDensity, 0, 1));
+    for (const mesh of this.stadium.crowdMeshes) mesh.count = crowdShown;
     const sideSign = state.batterHand === "L" ? 1 : -1;
     this.podium.visible = front;
     this.podium.position.x = sideSign * 0.95;
@@ -2648,10 +3172,15 @@ export class Renderer {
       const spin = dt * (state.pitchType === "curveball" ? 26 : state.pitchType === "screwball" ? -24 : 34);
       this.ball.rotation.x += spin;
       this.ball.rotation.z += spin * 0.35;
-      const gold = state.pitchType === "goldball";
       const mat = this.ball.material as THREE.MeshStandardMaterial;
-      mat.emissive.set(gold ? "#b8860b" : "#000000");
-      mat.emissiveIntensity = gold ? 0.9 : 0;
+      const specialColor = state.pitchType === "goldball" ? "#b8860b"
+        : state.pitchType === "doubleball" ? "#7c3aed"
+        : state.pitchType === "lifeball" ? "#16a34a" : "#000000";
+      mat.emissive.set(specialColor);
+      mat.emissiveIntensity = specialColor === "#000000" ? 0 : 0.95;
+      mat.color.set(state.pitchType === "doubleball" ? "#ddd6fe"
+        : state.pitchType === "lifeball" ? "#bbf7d0"
+        : state.pitchType === "goldball" ? "#fde68a" : "#ffffff");
     } else {
       this.ball.visible = false;
     }
@@ -2895,14 +3424,17 @@ export class Renderer {
         const zoom = clamp(state.customizeZoom, 0.65, 1.9);
         const ang = state.customizeOrbit;
         const cx = bs * 0.92;
-        const ox = (-bs * 1.55) / zoom;
-        const oz = (portrait ? 5.9 : 5.2) / zoom;
+        const ox = (-bs * 1.35) / zoom;
+        const oz = (portrait ? 5.0 : 4.5) / zoom;
         targetPos = V(
           cx + ox * Math.cos(ang) + oz * Math.sin(ang),
-          1.5,
+          1.42,
           -ox * Math.sin(ang) + oz * Math.cos(ang),
         );
-        targetLook = V(cx, -0.28, 0);
+        // Look point high enough that head-to-cleats (plus bat tip)
+        // sits in the top ~58% of frame, clear of the shop panel.
+        // The old -0.28 look buried his legs behind the panel.
+        targetLook = V(cx, 0.02, 0);
         cut = modeChanged;
         break;
       }

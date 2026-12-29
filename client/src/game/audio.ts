@@ -16,6 +16,23 @@ let crowdBus: GainNode | null = null; // all discrete crowd events
 let muted = false;
 /** Ambient bed level the crowd settles back to (hushed mid-pitch). */
 let crowdBase = 0.016;
+/** How full the park is: Training sparse, Classic moderate,
+ *  Arcade/Duel full. Scales bed, chatter and eruption size. */
+let crowdDensity = 0.7;
+let hushed = false;
+/** Rotating variant counters so consecutive shots never reuse the
+ *  exact same crack / cheer / organ voicing. */
+let cheerVariant = 0;
+let crackVariant = 0;
+let organVariant = 0;
+
+export function setCrowdDensity(d: number) {
+  crowdDensity = Math.max(0.04, Math.min(1, d));
+  crowdBase = (hushed ? 0.006 : 0.016) * (0.25 + crowdDensity * 0.75);
+  if (ctx && crowdGain && !muted) {
+    crowdGain.gain.setTargetAtTime(crowdBase, ctx.currentTime, 0.6);
+  }
+}
 
 export function setMuted(m: boolean) {
   muted = m;
@@ -94,13 +111,13 @@ function startCrowd() {
   // Ambient chatter: sparse individual voices + the odd vendor call.
   setInterval(() => {
     if (!ctx || muted || document.hidden) return;
-    if (Math.random() < 0.75) {
+    if (Math.random() < 0.75 * crowdDensity) {
       voice({
         at: 0, dur: rnd(0.14, 0.4), gain: rnd(0.004, 0.011),
         f0: rnd(95, 240), f1: rnd(95, 240), vowel: pickVowel(), pan: rnd(-0.9, 0.9),
       });
     }
-    if (Math.random() < 0.1) vendorCall();
+    if (Math.random() < 0.1 * crowdDensity) vendorCall();
   }, 850);
 }
 
@@ -234,46 +251,81 @@ export function crowdSwell(big: boolean) {
 }
 
 /** Anticipation hush while the pitch is on its way; restore after. */
-export function crowdHush(hushed: boolean) {
-  crowdBase = hushed ? 0.006 : 0.016;
+export function crowdHush(h: boolean) {
+  hushed = h;
+  crowdBase = (h ? 0.006 : 0.016) * (0.25 + crowdDensity * 0.75);
   if (!ctx || !crowdGain || muted) return;
-  crowdGain.gain.setTargetAtTime(crowdBase, ctx.currentTime, hushed ? 0.3 : 0.6);
+  crowdGain.gain.setTargetAtTime(crowdBase, ctx.currentTime, h ? 0.3 : 0.6);
 }
 
 /** Crowd eruption scaled 0..1: a wall of individual shouting voices
  *  (formant swells, staggered entries), claps raining at random pans,
  *  whistles on top. Bigger level = more people, longer roar. */
-export function crowdCheer(level: number) {
+export function crowdCheer(level: number, sustainSec = 0) {
   if (!ctx || muted) return;
-  const voices = Math.round(6 + level * 24);
+  // Each eruption gets a different character: register, vowel mix
+  // and clap density rotate so no two shots sound identical.
+  const variant = cheerVariant++ % 4;
+  const register = [1, 1.12, 0.9, 1.05][variant] as number;
+  const leadVowel: Vowel = (["ah", "oh", "eh", "ah"] as Vowel[])[variant] as Vowel;
+  const density = 0.3 + crowdDensity * 0.7;
+  const voices = Math.round((6 + level * 24) * density);
+  const span = sustainSec > 0 ? sustainSec : 0.7 + level * 1.9;
   for (let i = 0; i < voices; i++) {
     const female = Math.random() < 0.42;
-    const f0 = female ? rnd(230, 380) : rnd(110, 210);
+    const f0 = (female ? rnd(230, 380) : rnd(110, 210)) * register;
+    // Sustained roar: voices enter in waves across the whole span,
+    // not one burst that dies while the ball is still flying.
+    const wave = sustainSec > 0
+      ? Math.pow(Math.random(), 0.72) * Math.max(0.2, span - 1.1)
+      : Math.random() * (0.06 + level * 0.22);
     voice({
-      at: Math.random() * (0.06 + level * 0.22),
-      dur: rnd(0.7, 1.3) + level * rnd(0.6, 1.6),
+      at: wave,
+      dur: rnd(0.8, 1.5) + level * rnd(0.7, 1.9) + (sustainSec > 0 ? rnd(0.4, 1.4) : 0),
       gain: (0.012 + level * 0.02) * rnd(0.6, 1.25),
       f0, f1: f0 * rnd(0.78, 0.95),
-      vowel: Math.random() < 0.6 ? "ah" : pickVowel(),
+      vowel: Math.random() < 0.55 ? leadVowel : pickVowel(),
       pan: rnd(-0.95, 0.95),
       arc: rnd(1.12, 1.35),
     });
   }
-  const clapCount = Math.round(8 + level * 46);
+  const clapCount = Math.round((8 + level * 46) * density * (sustainSec > 0 ? 1.7 : 1));
   for (let i = 0; i < clapCount; i++) {
-    clap(Math.pow(Math.random(), 1.4) * (0.7 + level * 1.9), (0.02 + level * 0.045) * rnd(0.5, 1.2), rnd(-0.95, 0.95));
+    clap(Math.pow(Math.random(), 1.25) * span, (0.02 + level * 0.045) * rnd(0.5, 1.2), rnd(-0.95, 0.95));
   }
   if (level > 0.55) {
-    const whistles = Math.round(level * 4);
-    for (let i = 0; i < whistles; i++) whistle(rnd(0.15, 1.1), 0.016, rnd(-0.9, 0.9));
+    const whistles = Math.round(level * 4 * density) + (sustainSec > 0 ? 3 : 0);
+    for (let i = 0; i < whistles; i++) whistle(rnd(0.15, Math.max(0.4, span - 0.4)), 0.016, rnd(-0.9, 0.9));
   }
-  // Bed lifts a touch under the eruption, then settles.
+  // Bed lifts under the eruption and holds for the sustain, then settles.
   if (crowdGain) {
     const t = ctx.currentTime;
     crowdGain.gain.cancelScheduledValues(t);
     crowdGain.gain.setValueAtTime(Math.max(crowdGain.gain.value, crowdBase), t);
-    crowdGain.gain.linearRampToValueAtTime(crowdBase + level * 0.03, t + 0.25);
-    crowdGain.gain.exponentialRampToValueAtTime(Math.max(0.005, crowdBase), t + 1.6 + level * 2.2);
+    crowdGain.gain.linearRampToValueAtTime(crowdBase + level * 0.032 * density, t + 0.25);
+    if (sustainSec > 0) {
+      crowdGain.gain.setValueAtTime(crowdBase + level * 0.03 * density, t + Math.max(0.3, sustainSec - 0.8));
+    }
+    crowdGain.gain.exponentialRampToValueAtTime(
+      Math.max(0.004, crowdBase), t + Math.max(1.6 + level * 2.2, sustainSec + 0.9));
+  }
+}
+
+/** The home-run roar: a big eruption that KEEPS GOING — first wave
+ *  off the bat, second swell as it clears, chant + rhythmic claps
+ *  riding over the top, organ riff underneath. Scaled by how far /
+ *  how big the moment is (distance, combo, perfect, monster). */
+export function crowdRoar(level: number, seconds = 5.2) {
+  if (!ctx || muted) return;
+  const lvl = Math.max(0.55, Math.min(1, level));
+  crowdCheer(lvl, seconds);
+  // Second swell timed to the ball clearing the wall.
+  setTimeout(() => { if (!muted) crowdCheer(Math.min(1, lvl + 0.08), Math.max(1.6, seconds - 2.1)); }, 1250);
+  // Third rolling wave while the banner / replay plays.
+  setTimeout(() => { if (!muted) crowdCheer(lvl * 0.82, Math.max(1.2, seconds - 3.4)); }, 2700);
+  if (lvl > 0.72) {
+    setTimeout(() => { if (!muted) crowdRhythm(3); }, 650);
+    setTimeout(() => { if (!muted) organSting(); }, 420);
   }
 }
 
@@ -304,7 +356,7 @@ export function crowdRhythm(combo: number) {
 /** Rising gasp as a deep drive carries — breath + "oooh" climbing. */
 export function crowdGasp() {
   if (!ctx || muted) return;
-  for (let i = 0; i < 12; i++) {
+  for (let i = 0; i < Math.round(12 * (0.3 + crowdDensity * 0.7)); i++) {
     const f0 = rnd(140, 320);
     voice({
       at: Math.random() * 0.12, dur: rnd(0.55, 0.9), gain: 0.013 * rnd(0.6, 1.2),
@@ -317,7 +369,7 @@ export function crowdGasp() {
  *  in pitch, a few disappointed claps dying out. */
 export function crowdGroan() {
   if (!ctx || muted) return;
-  for (let i = 0; i < 14; i++) {
+  for (let i = 0; i < Math.round(14 * (0.3 + crowdDensity * 0.7)); i++) {
     const f0 = rnd(150, 330);
     voice({
       at: Math.random() * 0.14, dur: rnd(0.7, 1.15), gain: 0.015 * rnd(0.6, 1.2),
@@ -331,11 +383,22 @@ export function crowdGroan() {
 /** Ballpark organ chord for board hits, combos and called shots. */
 export function organSting() {
   if (!ctx || muted) return;
-  for (const f of [523.25, 659.25, 783.99, 1046.5]) {
-    tone(f, 0.045, 0.85, "triangle");
-    tone(f * 2, 0.014, 0.6, "sine");
-  }
-  setTimeout(() => { for (const f of [587.33, 739.99, 880]) tone(f, 0.04, 0.7, "triangle"); }, 260);
+  // Rotating ballpark riffs — charge, fanfare, walk-up, rally.
+  const riffs: number[][][] = [
+    [[523.25, 659.25, 783.99, 1046.5], [587.33, 739.99, 880]],
+    [[392, 523.25, 659.25], [440, 587.33, 739.99], [523.25, 659.25, 783.99, 1046.5]],
+    [[659.25, 783.99, 1046.5], [783.99, 987.77, 1174.66]],
+    [[440, 554.37, 659.25, 880], [493.88, 622.25, 739.99, 987.77]],
+  ];
+  const riff = riffs[organVariant++ % riffs.length] as number[][];
+  riff.forEach((chord, i) => {
+    setTimeout(() => {
+      for (const f of chord) {
+        tone(f, 0.042, 0.8, "triangle");
+        tone(f * 2, 0.013, 0.55, "sine");
+      }
+    }, i * 270);
+  });
 }
 function burst(freq: number, q: number, gain: number, decay: number, type: BiquadFilterType = "bandpass") {
   if (!ctx || muted) return;
@@ -369,28 +432,47 @@ function tone(freq: number, gain: number, decay: number, type: OscillatorType = 
   osc.stop(t + decay + 0.02);
 }
 
-/** The crack — scaled by contact quality: weak contact thuds, a
- *  barrelled ball snaps with a bright transient and barrel ring. */
-export function batCrack(quality: number) {
+/** The crack — scaled by contact quality AND varied per shot:
+ *  rotating detune/body so consecutive hits never sound cloned,
+ *  foul tips tick, grounders thud, monsters boom. */
+export function batCrack(quality: number, kind = "") {
+  const variant = crackVariant++ % 5;
+  const detune = [1, 1.09, 0.92, 1.16, 0.97][variant] as number;
+  const jitter = rnd(0.94, 1.07);
+  if (kind === "foul") {
+    burst(2900 * detune, 2.2, 0.16, 0.07, "highpass");
+    tone(720 * detune, 0.08, 0.1, "triangle", 420);
+    return;
+  }
+  if (kind === "grounder") {
+    burst(900 * detune, 1.2, 0.3, 0.12);
+    tone(128 * detune, 0.3, 0.18, "triangle", 62);
+    return;
+  }
   // Transient snap
-  burst(2400 + quality * 2200, 0.9, 0.18 + quality * 0.5, 0.05 + quality * 0.05, "highpass");
+  burst((2400 + quality * 2200) * detune * jitter, 0.9, 0.18 + quality * 0.5, 0.05 + quality * 0.05, "highpass");
   // Wood body
-  burst(1500 + quality * 1300, 1.1, 0.22 + quality * 0.5, 0.13 + quality * 0.1);
-  tone(150 + quality * 110, 0.2 + quality * 0.32, 0.16, "triangle", 68);
+  burst((1500 + quality * 1300) * detune, 1.1, 0.22 + quality * 0.5, 0.13 + quality * 0.1);
+  tone((150 + quality * 110) * detune, 0.2 + quality * 0.32, 0.16, "triangle", 68);
   if (quality > 0.8) {
     // Barrel ring on perfect contact + the ball tearing away
-    tone(1180 + quality * 420, 0.07, 0.34, "sine", 900);
-    burst(3200, 2.4, 0.07, 0.42);
+    tone((1180 + quality * 420) * detune, 0.07, 0.34, "sine", 900 * detune);
+    burst(3200 * jitter, 2.4, 0.07, 0.42);
+  }
+  if (kind === "monster") {
+    burst(210, 0.8, 0.5, 0.55, "lowpass");
+    tone(82, 0.42, 0.5, "sine", 44);
   }
 }
 
 export function swingWhoosh() {
-  burst(760, 2.4, 0.11, 0.2);
-  burst(1500, 3, 0.05, 0.14);
+  const j = rnd(0.88, 1.14);
+  burst(760 * j, 2.4, 0.11, 0.2);
+  burst(1500 * j, 3, 0.05, 0.14);
 }
 
 export function mittPop() {
-  burst(420, 1.4, 0.22, 0.1, "lowpass");
+  burst(420 * rnd(0.9, 1.12), 1.4, 0.22, 0.1, "lowpass");
 }
 
 export function uiBlip() {
@@ -417,16 +499,17 @@ export function vibrate(pattern: number | number[]) {
 
 /** Ball thudding into the Jumbotron screen + electronic buzz. */
 export function boardThud() {
-  burst(190, 1.2, 0.55, 0.28, "lowpass");
+  burst(190 * rnd(0.92, 1.1), 1.2, 0.55, 0.28, "lowpass");
   tone(98, 0.4, 0.35, "sine", 55);
   tone(1240, 0.07, 0.18, "square", 880);
 }
 
 /** Metallic clang off a foul pole. */
 export function poleClang() {
-  tone(2093, 0.22, 0.7, "triangle");
-  tone(2960, 0.14, 0.5, "sine");
-  tone(1568, 0.16, 0.85, "triangle");
+  const j = rnd(0.96, 1.05);
+  tone(2093 * j, 0.22, 0.7, "triangle");
+  tone(2960 * j, 0.14, 0.5, "sine");
+  tone(1568 * j, 0.16, 0.85, "triangle");
   burst(3600, 2, 0.1, 0.12);
 }
 

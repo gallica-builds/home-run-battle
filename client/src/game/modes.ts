@@ -88,6 +88,8 @@ export function applySwing(state: ModeState, result: SwingResult | null): ModeSt
       if (result.hitsFoulPole) s.lastBonuses.push({ label: "OFF THE POLE!", detail: "fair ball", points: 0 });
       if (result.distanceFt >= SCORING.outOfParkFt) s.lastBonuses.push({ label: "OUT OF THE PARK!", detail: `${result.distanceFt} ft`, points: 0 });
       if (call !== null && call === zone) s.lastBonuses.push({ label: "CALLED SHOT!", detail: "you called it", points: 0 });
+      if (result.pitchType === "doubleball") s.lastBonuses.push({ label: "🟣 DOUBLE BALL!", detail: "would pay double in Arcade", points: 0 });
+      if (result.pitchType === "lifeball") s.lastBonuses.push({ label: "🟢 LIFE BALL!", detail: "would win an out back", points: 0 });
     } else if (result?.hitsWall) {
       s.lastBonuses.push({ label: "OFF THE WALL!", detail: `${result.distanceFt} ft`, points: 0 });
     }
@@ -187,6 +189,18 @@ export function applySwing(state: ModeState, result: SwingResult | null): ModeSt
         s.lastNote = "Off the wall · no out";
       } else {
         s.lastNote = "Fair hit — points banked, no out";
+      }
+    }
+    if (homer && result.pitchType === "doubleball" && points > 0) {
+      s.lastBonuses.push({ label: "🟣 DOUBLE BALL!", detail: `points doubled +${points}`, points });
+      points *= 2;
+    }
+    if (homer && result.pitchType === "lifeball") {
+      if (s.mode === "arcade" && s.outs > 0) {
+        s.outs -= 1;
+        s.lastBonuses.push({ label: "🟢 LIFE BALL!", detail: "out won back", points: 0 });
+      } else {
+        s.lastBonuses.push({ label: "🟢 LIFE BALL!", detail: "no out to win back", points: 0 });
       }
     }
     if (fx("gold") && points > 0) {

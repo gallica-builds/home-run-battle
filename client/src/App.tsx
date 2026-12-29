@@ -10,19 +10,19 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { OneScreen } from "@hatch/space-sdk/client";
 import { api, type ApiResponse } from "./api";
 import {
-  CATALOG, CATEGORIES, DEFAULT_SLUGGER, activeSets, elementFor, findItem, setOfItem,
-  type Category,
+  CATALOG, CATEGORIES, DEFAULT_SLUGGER, activeSets, batShapeFor, elementFor, findItem, setOfItem,
+  sluggerStats, type Category, type Item,
 } from "../../server/src/catalog";
-import { FIELD, FEEL, SCORING, SWING, type ModeId } from "./game/tuning";
-import { nextPitch, pitchPosition, type Pitch } from "./game/pitches";
+import { FIELD, FEEL, PITCH_LABEL, SCORING, SWING, type ModeId } from "./game/tuning";
+import { nextPitch, pitchPosition, type Pitch, type TrainingOptions } from "./game/pitches";
 import {
   isHomer, launchFlight, pitchSpeedMph, resolveSwing, stepFlight,
   type FlightState, type SwingResult,
 } from "./game/physics";
 import { MODE_INFO, applySwing, cpuAtBat, newModeState, setCalledShot, type Bonus, type ModeState } from "./game/modes";
-import { Renderer, type Look, type Particle, type SceneState } from "./game/renderer";
+import { Renderer, sampleSwing, type Look, type Particle, type SceneState } from "./game/renderer";
 import { STADIUMS, stadiumById } from "./game/stadiums";
-import { BRANDS, brandById } from "./game/brands";
+import { brandById } from "./game/brands";
 import * as sfx from "./game/audio";
 
 type Profile = ApiResponse<typeof api, "getProfile">;
@@ -75,6 +75,8 @@ function lookFromSlugger(slugger: Record<string, string>): Look {
     jerseyNumber: get("jerseyNumber")?.text ?? "7",
     nameplate: get("nameplate")?.text ?? "SLUGGER",
     facialHair: slugger.facialHair ?? DEFAULT_SLUGGER.facialHair,
+    helmetStyle: slugger.helmet ?? DEFAULT_SLUGGER.helmet,
+    batShape: batShapeFor(slugger.bat),
     bodyW: BODY_SCALE[slugger.body ?? ""]?.[0] ?? 1,
     bodyH: BODY_SCALE[slugger.body ?? ""]?.[1] ?? 1,
     sponsor: get("sponsor")?.brand ?? "",
@@ -140,6 +142,32 @@ function swatchStyle(item: { color: string; accent?: string; pattern?: string; b
       return { background: `linear-gradient(115deg, transparent 42%, ${acc} 42% 52%, transparent 52% 58%, ${acc} 58% 66%, transparent 66%), ${base}` };
     case "stripe":
       return { background: `linear-gradient(180deg, ${base} 36%, ${acc} 36% 64%, ${base} 64%)` };
+    case "polka":
+      return { background: `radial-gradient(circle at 25% 35%, ${acc} 0 18%, transparent 19%), radial-gradient(circle at 72% 70%, ${acc} 0 18%, transparent 19%), ${base}` };
+    case "argyle":
+      return { background: `repeating-linear-gradient(45deg, ${acc} 0 14px, transparent 14px 28px), repeating-linear-gradient(-45deg, ${acc} 0 14px, transparent 14px 28px), ${base}` };
+    case "plaid":
+      return { background: `repeating-linear-gradient(90deg, ${acc}99 0 12px, transparent 12px 30px), repeating-linear-gradient(0deg, ${acc}99 0 12px, transparent 12px 30px), ${base}` };
+    case "waves":
+      return { background: `repeating-radial-gradient(circle at 50% 130%, ${acc} 0 10px, transparent 11px 24px), ${base}` };
+    case "circuit":
+      return { background: `repeating-linear-gradient(90deg, transparent 0 16px, ${acc} 16px 19px), repeating-linear-gradient(0deg, transparent 0 16px, ${acc} 16px 19px), ${base}` };
+    case "confetti":
+      return { background: `radial-gradient(circle at 20% 30%, ${acc} 0 8%, transparent 9%), radial-gradient(circle at 75% 60%, ${acc} 0 10%, transparent 11%), radial-gradient(circle at 45% 85%, ${acc} 0 7%, transparent 8%), ${base}` };
+    case "zebra":
+      return { background: `repeating-linear-gradient(100deg, ${base} 0 14px, ${acc} 14px 26px, ${base} 26px 34px)` };
+    case "galaxy":
+      return { background: `radial-gradient(circle at 30% 35%, #ffffff 0 3%, transparent 4%), radial-gradient(circle at 70% 65%, ${acc} 0 22%, transparent 42%), radial-gradient(circle at 82% 22%, #ffffff 0 2%, transparent 3%), ${base}` };
+    case "tiedye":
+      return { background: `repeating-radial-gradient(circle at 50% 50%, ${acc} 0 12px, ${base} 12px 26px)` };
+    case "bricks":
+      return { background: `repeating-linear-gradient(0deg, transparent 0 14px, ${acc} 14px 17px), repeating-linear-gradient(90deg, transparent 0 24px, ${acc} 24px 27px), ${base}` };
+    case "houndstooth":
+      return { background: `repeating-conic-gradient(${acc} 0% 25%, ${base} 0% 50%) 0 0/14px 14px` };
+    case "mesh":
+      return { background: `repeating-linear-gradient(45deg, ${acc}66 0 3px, transparent 3px 12px), repeating-linear-gradient(-45deg, ${acc}66 0 3px, transparent 3px 12px), ${base}` };
+    case "sunburst":
+      return { background: `repeating-conic-gradient(from -90deg at 50% 115%, ${acc} 0 10deg, ${base} 10deg 22deg)` };
     default:
       return { background: `linear-gradient(135deg, ${base} 55%, ${acc} 55%)` };
   }
@@ -152,6 +180,15 @@ export function App() {
 
   const [screen, setScreen] = useState<Screen>("menu");
   const [category, setCategory] = useState<Category>("bat");
+  /** Item being previewed on the slugger — NOT bought/equipped yet. */
+  const [preview, setPreview] = useState<Item | null>(null);
+  const previewRef = useRef<Item | null>(null);
+  previewRef.current = preview;
+  /** Stadium being previewed on the menu before unlock/select. */
+  const [previewStadiumId, setPreviewStadiumId] = useState<string | null>(null);
+  const [trainingOpts, setTrainingOpts] = useState<TrainingOptions>({ pitch: "mixed", speed: 0.8 });
+  const trainingRef = useRef(trainingOpts);
+  trainingRef.current = trainingOpts;
   const [hud, setHud] = useState<ModeState | null>(null);
   const [banner, setBanner] = useState<Banner | null>(null);
   const [pitchLabel, setPitchLabel] = useState("");
@@ -178,7 +215,7 @@ export function App() {
   screenRef.current = screen;
   const profileRef = useRef<Profile | undefined>(undefined);
   profileRef.current = profile;
-  const stadium = stadiumById(profile?.slugger.stadium);
+  const stadium = stadiumById(previewStadiumId ?? profile?.slugger.stadium);
   const stadiumRef = useRef(stadium);
   stadiumRef.current = stadium;
 
@@ -215,6 +252,7 @@ export function App() {
     pointUntil: 0,
     customizeOrbit: 0,
     customizeZoom: 1,
+    customizeSwingT: -1,
     pendingBonuses: [] as Bonus[],
     replayFinalePlayed: false,
     tiltBase: null as { gamma: number; beta: number } | null,
@@ -227,12 +265,13 @@ export function App() {
 
   const buy = useMutation({
     mutationFn: (itemId: string) => api.buyItem({ itemId }),
-    onSuccess: () => { sfx.coinChime(); setNotice(""); },
+    onSuccess: () => { sfx.coinChime(); setNotice(""); setPreview(null); setPreviewStadiumId(null); },
     onError: (e) => setNotice(e instanceof Error ? e.message : "Couldn't buy that."),
     onSettled: invalidate,
   });
   const equip = useMutation({
     mutationFn: (itemId: string) => api.equipItem({ itemId }),
+    onSuccess: () => { setPreview(null); setPreviewStadiumId(null); },
     onError: (e) => setNotice(e instanceof Error ? e.message : "Couldn't equip that."),
     onSettled: invalidate,
   });
@@ -290,7 +329,7 @@ export function App() {
     const e = engine.current;
     if (!e.state) return;
     const difficulty = e.mode === "duel" ? 1.06 : e.mode === "arcade" ? 1 + e.state.outs * 0.012 : 1;
-    e.pitch = nextPitch(e.mode, e.state.outs, e.state.streak, difficulty);
+    e.pitch = nextPitch(e.mode, e.state.outs, e.state.streak, difficulty, trainingRef.current);
     e.phase = "windup";
     e.phaseT = 0;
     e.windupT = 0;
@@ -302,8 +341,13 @@ export function App() {
     e.replayDone = false;
     e.replayShot = -1;
     e.replayLaunched = false;
-    setPitchLabel("");
-    setBanner(null);
+    const special = e.pitch.type === "goldball" || e.pitch.type === "doubleball" || e.pitch.type === "lifeball";
+    setPitchLabel(special ? PITCH_LABEL[e.pitch.type] : "");
+    setBanner(special ? {
+      title: PITCH_LABEL[e.pitch.type].split(" — ")[0] as string,
+      sub: PITCH_LABEL[e.pitch.type].split(" — ")[1] ?? "Hunt it!",
+      tone: "gold",
+    } : null);
     // The crowd hushes as the pitcher comes set — anticipation.
     sfx.crowdHush(true);
   }, []);
@@ -362,7 +406,15 @@ export function App() {
       // wall/board/pole hit, groan for a foul.
       sfx.crowdHush(false);
       if (homer) {
-        sfx.crowdCheer(clamp(0.75 + e.state.streak * 0.12, 0, 1));
+        // Sustained roar that keeps going through the flight and
+        // banner — bigger for distance, combo, perfect, monster,
+        // board/pole. Training stays a sparse practice park.
+        const roarLevel = clamp(
+          0.68 + (result.distanceFt - 380) / 420 + e.state.streak * 0.07 +
+          (perfect ? 0.12 : 0) + (result.kind === "monster" ? 0.14 : 0) +
+          (result.hitsJumbotron || result.hitsFoulPole ? 0.08 : 0), 0.55, 1);
+        if (e.mode === "training") sfx.crowdCheer(0.4, 2.2);
+        else sfx.crowdRoar(roarLevel, 4.6 + roarLevel * 1.8);
         burst(0, 24, 118, ELEMENT_BURST[elementFor(profileRef.current?.slugger ?? DEFAULT_SLUGGER)] ?? ["#ffc61a"], 70, 14);
         sfx.fireworksPop();
         if (result.hitsJumbotron || result.hitsFoulPole || e.state.streak >= 2) sfx.organSting();
@@ -452,6 +504,10 @@ export function App() {
   const startMode = useCallback((mode: ModeId) => {
     sfx.ensureAudio();
     sfx.uiBlip();
+    setPreview(null);
+    // Stands fill by mode: sparse practice park for Training,
+    // moderate Classic, full house Arcade/Duel.
+    sfx.setCrowdDensity(mode === "training" ? 0.1 : mode === "classic" ? 0.55 : 1);
     const e = engine.current;
     e.mode = mode;
     const slugger = profileRef.current?.slugger ?? DEFAULT_SLUGGER;
@@ -483,6 +539,7 @@ export function App() {
       finishGame();
     } else {
       e.phase = "idle";
+      sfx.setCrowdDensity(0.35);
       setScreen("menu");
     }
   }, [finishGame]);
@@ -526,6 +583,10 @@ export function App() {
           e.pitcherT += rawDt;
           if (e.pitcherT > 1.7) e.pitcherT = -1;
         }
+        if (e.customizeSwingT >= 0) {
+          e.customizeSwingT += rawDt;
+          if (e.customizeSwingT > 0.95) e.customizeSwingT = -1;
+        }
         e.boardFlash = Math.max(0, e.boardFlash - rawDt * 1.7);
         e.poleFlash = Math.max(0, e.poleFlash - rawDt * 1.4);
         e.contactFlash = Math.max(0, e.contactFlash - rawDt * 3.4);
@@ -543,7 +604,7 @@ export function App() {
                 e.phaseT = 0;
                 e.windupT = -1;
                 e.pitchStartAt = now;
-                if (e.pitch) setPitchLabel(`${pitchSpeedMph(e.pitch)} mph`);
+                if (e.pitch) setPitchLabel(e.pitch.type === "goldball" || e.pitch.type === "doubleball" || e.pitch.type === "lifeball" ? `${PITCH_LABEL[e.pitch.type].split(" — ")[0]} · ${pitchSpeedMph(e.pitch)} mph` : `${pitchSpeedMph(e.pitch)} mph`);
               }
               break;
             case "pitch": {
@@ -551,7 +612,7 @@ export function App() {
               if (pending && e.swingT >= 0.11 && (pending.kind !== "whiff" || e.swingT >= 0.32 || (e.pitch !== null && e.phaseT >= e.pitch.flightTime * 0.98))) {
                 e.pending = null;
                 if (pending.kind !== "whiff") {
-                  sfx.batCrack(Math.max(0.12, pending.quality));
+                  sfx.batCrack(Math.max(0.12, pending.quality), pending.kind);
                   e.shake = pending.quality > 0.72 ? FEEL.shakeOnBarrel : FEEL.shakeOnHit;
                   // Contact flash + hit-stop + haptic thump, all scaled
                   // by how well it was barrelled.
@@ -591,7 +652,7 @@ export function App() {
                   e.replayLaunched = true;
                   e.flight = launchFlight(e.lastResult);
                   e.trail = [];
-                  sfx.batCrack(1);
+                  sfx.batCrack(1, e.lastResult?.kind ?? "homer");
                   sfx.crowdGasp();
                   e.shake = Math.max(e.shake, 4);
                   setFx({ id: Date.now(), kind: "perfect" });
@@ -605,8 +666,7 @@ export function App() {
                   if (nextShot === 1) sfx.swingWhoosh();
                   if (nextShot === 3 && !e.replayFinalePlayed) {
                     e.replayFinalePlayed = true;
-                    sfx.crowdCheer(1);
-                    sfx.organSting();
+                    sfx.crowdRoar(0.95, 3.6);
                   }
                 }
                 // Speed ramps: slow-mo orbit at contact, whip-fast
@@ -659,8 +719,8 @@ export function App() {
                   burst(e.flight.x, e.flight.y, e.flight.z, ["#a7f3d0", "#f8fafc"], 16, 5);
                 } else if (ev === "stands") {
                   if (e.phase === "flight") { showPopups(e.pendingBonuses); e.pendingBonuses = []; }
-                  // Ball dies in the seats: roar + slow confetti rain.
-                  sfx.crowdCheer(0.85);
+                  // Ball dies in the seats: second swell + confetti.
+                  if (e.phase === "flight") sfx.crowdCheer(0.85, 2.6);
                   burst(e.flight.x, e.flight.y + 3, e.flight.z,
                     ["#ffc61a", "#e63946", "#60a5fa", "#a3e635", "#f8fafc"], 55, 8, 1.6);
                 }
@@ -720,7 +780,20 @@ export function App() {
         }
 
         const p = profileRef.current;
-        const look = lookFromSlugger(p?.slugger ?? DEFAULT_SLUGGER);
+        // Preview override: the tapped item shows on the slugger
+        // live, before any Gold Balls move. Hair/face previews hide
+        // a full helmet so the hairstyle itself is visible.
+        const baseSlugger = p?.slugger ?? DEFAULT_SLUGGER;
+        const pv = screenRef.current === "customize" ? previewRef.current : null;
+        const effectiveSlugger: Record<string, string> = pv
+          ? { ...baseSlugger, [pv.category]: pv.id }
+          : baseSlugger;
+        if (pv && ["hairStyle", "hairColor", "face", "facialHair", "glasses", "eyePatch"].includes(pv.category)
+            && (effectiveSlugger.helmet ?? "").startsWith("helmet-")
+            && effectiveSlugger.helmet !== "helmet-none") {
+          effectiveSlugger.helmet = "helmet-none";
+        }
+        const look = lookFromSlugger(effectiveSlugger);
         const inGame = screenRef.current === "game" || screenRef.current === "result";
         let pitchBall: SceneState["pitchBall"] = null;
         if (inGame && e.phase === "pitch" && e.pitch) {
@@ -757,7 +830,7 @@ export function App() {
             ? { x: e.flight.x, y: e.flight.y, z: e.flight.z }
             : null,
           trail: e.trail,
-          swingT: e.swingT,
+          swingT: screenRef.current === "customize" ? e.customizeSwingT : e.swingT,
           pitcherT: e.pitcherT,
           boardFlash: e.boardFlash,
           poleFlash: e.poleFlash,
@@ -772,9 +845,12 @@ export function App() {
           replayT: e.replayT,
           customizeOrbit: e.customizeOrbit,
           customizeZoom: e.customizeZoom,
-          batterHand: (p?.slugger.handedness === "hand-left" ? "L" : "R") as "R" | "L",
+          batterHand: (effectiveSlugger.handedness === "hand-left" ? "L" : "R") as "R" | "L",
           combo: s?.streak ?? 0,
-          element: elementFor(p?.slugger ?? DEFAULT_SLUGGER),
+          element: elementFor(effectiveSlugger),
+          crowdDensity: screenRef.current === "game" || screenRef.current === "result"
+            ? e.mode === "training" ? 0.1 : e.mode === "classic" ? 0.55 : 1
+            : screenRef.current === "customize" ? 0.16 : 0.38,
         };
         renderer.draw(scene, rawDt);
       } catch (err) {
@@ -875,6 +951,9 @@ export function App() {
         e.aimY = e.pitch.targetY + dy;
         swing(e.pitchStartAt + (e.pitch.flightTime - 0.07 + ms / 1000) * 1000);
       },
+      swingSamples: (aimX = 0, aimY = 0.5) => sampleSwing(aimX, aimY),
+      previewItem: (id: string) => { const it = findItem(id); if (it) { setCategory(it.category); setPreview(it); setScreen("customize"); } },
+      customize: () => setScreen("customize"),
       state: () => ({
         screen: screenRef.current,
         phase: engine.current.phase,
@@ -945,8 +1024,11 @@ export function App() {
             const p = pointer.current;
             pointer.current = null;
             if (screen !== "game" || !p || ev.pointerType === "mouse") return;
-            const quickTap = performance.now() - p.downAt < 320 &&
-              Math.hypot(ev.clientX - p.sx, ev.clientY - p.sy) < 18;
+            // Tap anywhere to swing: generous window so a near-miss
+            // tap above the SWING button (or anywhere) still swings,
+            // while a deliberate aim-drag (longer/further) doesn't.
+            const quickTap = performance.now() - p.downAt < 500 &&
+              Math.hypot(ev.clientX - p.sx, ev.clientY - p.sy) < 38;
             if (quickTap) swing(p.downAt);
           }}
         />
@@ -1022,6 +1104,27 @@ export function App() {
               {pitchLabel && (
                 <span className="text-[10px] font-black tabular-nums text-white/90">{pitchLabel}</span>
               )}
+            </div>
+          </div>
+        )}
+
+        {screen === "game" && hud?.mode === "duel" && (
+          <div className="pointer-events-none relative z-10 px-2 pt-1" aria-label={`Duel race: you ${hud.score}, CPU ${hud.cpuScore}, first to ${SCORING.duelTarget}`}>
+            <div className="mx-auto max-w-xl rounded-xl bg-black/60 px-2.5 py-1.5 backdrop-blur">
+              <div className="flex items-center gap-2 text-[10px] font-black">
+                <span className="w-8 text-[#7dd3fc]">YOU</span>
+                <span className="h-2 flex-1 rounded bg-white/15">
+                  <span className="block h-2 rounded bg-[#38bdf8] transition-all" style={{ width: `${clamp((hud.score / SCORING.duelTarget) * 100, 0, 100)}%` }} />
+                </span>
+                <span className="tabular-nums">{hud.score}</span>
+              </div>
+              <div className="mt-1 flex items-center gap-2 text-[10px] font-black">
+                <span className="w-8 text-[#ff6b6b]">CPU</span>
+                <span className="h-2 flex-1 rounded bg-white/15">
+                  <span className="block h-2 rounded bg-[#e63946] transition-all" style={{ width: `${clamp((hud.cpuScore / SCORING.duelTarget) * 100, 0, 100)}%` }} />
+                </span>
+                <span className="tabular-nums">{hud.cpuScore}</span>
+              </div>
             </div>
           </div>
         )}
@@ -1132,25 +1235,23 @@ export function App() {
                     {STADIUMS.map((park) => {
                       const price = findItem(park.id)?.price ?? 0;
                       const owned = price === 0 || (profile?.unlocks.includes(park.id) ?? false);
+                      const equippedPark = (profile?.slugger.stadium ?? "stadium-slugger") === park.id;
                       const selected = stadium.id === park.id;
+                      const previewing = previewStadiumId === park.id && !equippedPark;
                       return (
                         <button
                           key={park.id}
                           type="button"
-                          disabled={buy.isPending || equip.isPending}
                           aria-label={
-                            selected
+                            equippedPark
                               ? `${park.name}, selected stadium`
-                              : owned
-                                ? `Play at ${park.name}`
-                                : `Unlock ${park.name} for ${price} Gold Balls`
+                              : `Preview ${park.name}${owned ? "" : `, unlock for ${price} Gold Balls`}`
                           }
                           aria-pressed={selected}
                           onClick={() => {
                             sfx.ensureAudio();
-                            if (selected) return;
-                            if (owned) equip.mutate(park.id);
-                            else buy.mutate(park.id);
+                            sfx.uiBlip();
+                            setPreviewStadiumId(equippedPark ? null : park.id);
                           }}
                           className={`rounded-2xl px-2 py-1.5 text-left shadow-lg backdrop-blur active:scale-[0.98] ${
                             selected
@@ -1162,11 +1263,13 @@ export function App() {
                             {park.name}
                           </span>
                           <span className="mt-0.5 block text-[10px] font-bold leading-tight opacity-85">
-                            {selected
+                            {equippedPark
                               ? "Selected ✓"
-                              : owned
-                                ? "Tap to play here"
-                                : `● ${price.toLocaleString()} to unlock`}
+                              : previewing
+                                ? "👀 Previewing"
+                                : owned
+                                  ? "Tap to preview"
+                                  : `● ${price.toLocaleString()} · tap to preview`}
                           </span>
                         </button>
                       );
@@ -1175,6 +1278,37 @@ export function App() {
                   <p className="mt-1 text-center text-[11px] font-bold text-white/85 drop-shadow">
                     {stadium.blurb} · poles {Math.round(stadium.wallPoleM * 3.281)} ft
                   </p>
+                  {previewStadiumId && previewStadiumId !== (profile?.slugger.stadium ?? "stadium-slugger") && (() => {
+                    const park = STADIUMS.find((x) => x.id === previewStadiumId);
+                    if (!park) return null;
+                    const price = findItem(park.id)?.price ?? 0;
+                    const owned = price === 0 || (profile?.unlocks.includes(park.id) ?? false);
+                    const afford = (profile?.goldBalls ?? 0) >= price;
+                    return (
+                      <div className="mt-1.5 flex items-center gap-2 rounded-2xl bg-black/65 px-3 py-2 backdrop-blur" aria-live="polite">
+                        <p className="min-w-0 flex-1 truncate text-[12px] font-black">
+                          👀 Previewing {park.name}
+                        </p>
+                        <button
+                          type="button"
+                          aria-label="Cancel stadium preview"
+                          onClick={() => setPreviewStadiumId(null)}
+                          className="min-h-9 rounded-xl bg-white/15 px-2.5 text-[12px] font-black active:scale-95"
+                        >
+                          ✕
+                        </button>
+                        <button
+                          type="button"
+                          disabled={buy.isPending || equip.isPending || (!owned && !afford)}
+                          aria-label={owned ? `Play at ${park.name}` : afford ? `Unlock ${park.name} for ${price} Gold Balls` : `Not enough Gold Balls for ${park.name}`}
+                          onClick={() => { if (owned) equip.mutate(park.id); else buy.mutate(park.id); }}
+                          className="min-h-9 whitespace-nowrap rounded-xl bg-[#ffc61a] px-3 text-[12px] font-black text-[#451a03] active:scale-[0.98] disabled:opacity-50"
+                        >
+                          {owned ? "Play here" : afford ? `Unlock ● ${price.toLocaleString()}` : `Need ● ${price.toLocaleString()}`}
+                        </button>
+                      </div>
+                    );
+                  })()}
                 </div>
                 <div className="grid grid-cols-2 gap-2">
                   {(Object.keys(MODE_INFO) as ModeId[]).map((mode) => (
@@ -1238,12 +1372,53 @@ export function App() {
             <section aria-label="Game controls" className="px-3 pb-safe">
               <div className="mx-auto flex max-w-xl items-end justify-between gap-3 pb-3">
                 <div className="min-w-0">
-                  {(replaying || hud?.mode === "training") && (
+                  {replaying && (
                     <p className="text-xs font-bold text-white/90 drop-shadow">
-                      {replaying
-                        ? "Replay — tap anywhere to skip"
-                        : "Oval on the ball, tap as it crosses. Early drives right, perfect goes centre, late pushes left."}
+                      Replay — tap anywhere to skip
                     </p>
+                  )}
+                  {hud?.mode === "training" && !replaying && (
+                    <div className="rounded-2xl bg-black/55 px-2.5 py-2 backdrop-blur">
+                      <p className="text-[11px] font-bold leading-tight text-white/90">
+                        Practice park — sparse crowd, no outs. Pick your pitch:
+                      </p>
+                      <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                        <label className="text-[10px] font-black tracking-wider text-[#ffc61a]">
+                          PITCH
+                          <select
+                            aria-label="Training pitch type"
+                            value={trainingOpts.pitch}
+                            onChange={(ev) => setTrainingOpts((o) => ({ ...o, pitch: ev.target.value as TrainingOptions["pitch"] }))}
+                            className="ml-1 min-h-9 rounded-lg bg-white/15 px-1.5 text-[12px] font-black text-white"
+                          >
+                            <option value="mixed">Mixed</option>
+                            <option value="fastball">Fastball</option>
+                            <option value="curveball">Curveball</option>
+                            <option value="screwball">Screwball</option>
+                            <option value="changeup">Changeup</option>
+                            <option value="goldball">Gold ball</option>
+                            <option value="doubleball">Double ball</option>
+                            <option value="lifeball">Life ball</option>
+                          </select>
+                        </label>
+                        <div className="flex gap-1" role="group" aria-label="Training pitch speed">
+                          {([[0.8, "Gentle"], [1, "Game"], [1.18, "Pro"]] as const).map(([speed, label]) => (
+                            <button
+                              key={label}
+                              type="button"
+                              aria-label={`Training speed ${label}`}
+                              aria-pressed={trainingOpts.speed === speed}
+                              onClick={() => setTrainingOpts((o) => ({ ...o, speed }))}
+                              className={`min-h-9 rounded-full px-2 text-[11px] font-black active:scale-95 ${
+                                trainingOpts.speed === speed ? "bg-[#ffc61a] text-[#451a03]" : "bg-white/15 text-white"
+                              }`}
+                            >
+                              {label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
                   )}
                   {hud?.mode !== "classic" && (
                   <div className="mt-2 flex items-center gap-1" role="group" aria-label="Called shot">
@@ -1280,7 +1455,7 @@ export function App() {
                   type="button"
                   aria-label="Swing the bat"
                   onPointerDown={(ev) => { ev.preventDefault(); swing(); }}
-                  className="min-h-14 shrink-0 whitespace-nowrap rounded-full bg-[#e63946] px-6 text-xl font-black italic shadow-[0_5px_0_rgba(0,0,0,0.4)] active:translate-y-1 active:shadow-none"
+                  className="relative min-h-[76px] shrink-0 whitespace-nowrap rounded-full bg-[#e63946] px-9 text-2xl font-black italic shadow-[0_6px_0_rgba(0,0,0,0.4)] before:absolute before:-inset-x-5 before:-bottom-4 before:-top-14 before:content-[''] active:translate-y-1 active:shadow-none"
                 >
                   SWING
                 </button>
@@ -1288,167 +1463,252 @@ export function App() {
             </section>
           )}
 
-          {screen === "customize" && (
+          {screen === "customize" && (() => {
+            const equippedId = profile?.slugger[category];
+            const selected = preview && preview.category === category
+              ? preview
+              : categoryItems.find((i) => i.id === equippedId) ?? categoryItems[0];
+            const selOwned = selected ? selected.price === 0 || (profile?.unlocks.includes(selected.id) ?? false) : false;
+            const selEquipped = selected?.id === equippedId;
+            const selAfford = selected ? (profile?.goldBalls ?? 0) >= selected.price : false;
+            const equippedItem = findItem(equippedId ?? "");
+            const dPower = selected ? selected.power - (equippedItem?.power ?? 0) : 0;
+            const dContact = selected ? selected.contact - (equippedItem?.contact ?? 0) : 0;
+            const previewStats = preview && profile
+              ? sluggerStats({ ...profile.slugger, [preview.category]: preview.id })
+              : null;
+            const designLabel = selected
+              ? selected.brand
+                ? `${brandById(selected.brand)?.name ?? "Sponsor"} patch + barrel branding`
+                : selected.shape
+                  ? `${selected.shape} silhouette${selected.pattern ? ` · ${selected.pattern} design` : ""}`
+                  : selected.pattern && selected.pattern !== "solid"
+                    ? `${selected.pattern} design`
+                    : selected.category === "hairStyle" || selected.category === "glasses" || selected.category === "eyePatch" || selected.category === "helmet"
+                      ? "distinct shape"
+                      : "classic finish"
+              : "";
+            return (
             <section aria-label="Customize your slugger" className="px-3 pb-safe">
-              <div className="mx-auto max-w-xl rounded-3xl bg-[#0b1e3a]/92 p-2.5 shadow-2xl backdrop-blur">
-                <div className="flex items-center justify-between">
-                  <h2 className="text-lg font-black italic">YOUR SLUGGER</h2>
+              <div className="mx-auto max-w-xl rounded-3xl bg-[#0b1e3a]/94 p-2.5 shadow-2xl backdrop-blur">
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="text-base font-black italic leading-none">
+                    YOUR SLUGGER
+                    <span className="ml-2 align-middle text-[10px] font-bold not-italic text-white/60">
+                      {CATEGORIES.length} categories · {CATALOG.length - 3} designs
+                    </span>
+                  </h2>
                   <span className="text-sm font-black text-[#ffc61a]">
                     ● {profile?.goldBalls.toLocaleString() ?? "…"}
                   </span>
                 </div>
-                {/* Fictional stadium sponsors, same brands as the boards */}
-                <div className="mt-2 flex gap-1.5" aria-label="Stadium sponsors">
-                  {[0, 1, 2].map((i) => {
-                    const brand = BRANDS[(i + category.length) % BRANDS.length] as (typeof BRANDS)[number];
-                    return (
-                      <div
-                        key={brand.id}
-                        className="min-w-0 flex-1 rounded-lg px-2 py-1"
-                        style={{ background: brand.bg, color: brand.fg }}
-                      >
-                        <span className="block truncate text-[10px] font-black leading-tight">
-                          {brand.name} <span className="font-bold opacity-60">AD</span>
-                        </span>
-                        <span className="block truncate text-[9px] font-semibold leading-tight opacity-85">
-                          {brand.tagline}
-                        </span>
-                      </div>
-                    );
-                  })}
-                </div>
-                <p className="mt-1.5 text-center text-[11px] font-bold text-white/60">
-                  Drag to rotate your slugger · scroll to zoom · sign a sponsor to wear its patch
-                </p>
                 {profile && (
-                  <div className="mt-2 grid grid-cols-2 gap-3 text-xs font-bold">
-                    <div>
-                      POWER {profile.power}
-                      <div className="mt-1 h-2.5 rounded bg-white/15">
-                        <div className="h-2.5 rounded bg-[#e63946]" style={{ width: `${clamp(profile.power * 3.4, 0, 100)}%` }} />
-                      </div>
-                    </div>
-                    <div>
-                      CONTACT {profile.contact}
-                      <div className="mt-1 h-2.5 rounded bg-white/15">
-                        <div className="h-2.5 rounded bg-[#2e9e4f]" style={{ width: `${clamp(profile.contact * 3.4, 0, 100)}%` }} />
-                      </div>
-                    </div>
+                  <div className="mt-1.5 flex items-center gap-3 text-[11px] font-black">
+                    <span className="flex flex-1 items-center gap-1.5">
+                      PWR {previewStats ? previewStats.power : profile.power}
+                      {previewStats && previewStats.power !== profile.power && (
+                        <span className={previewStats.power > profile.power ? "text-[#7dff8a]" : "text-[#ff6b6b]"}>
+                          ({previewStats.power > profile.power ? "+" : ""}{previewStats.power - profile.power})
+                        </span>
+                      )}
+                      <span className="h-2 flex-1 rounded bg-white/15">
+                        <span className="block h-2 rounded bg-[#e63946]" style={{ width: `${clamp((previewStats?.power ?? profile.power) * 3.4, 0, 100)}%` }} />
+                      </span>
+                    </span>
+                    <span className="flex flex-1 items-center gap-1.5">
+                      CON {previewStats ? previewStats.contact : profile.contact}
+                      {previewStats && previewStats.contact !== profile.contact && (
+                        <span className={previewStats.contact > profile.contact ? "text-[#7dff8a]" : "text-[#ff6b6b]"}>
+                          ({previewStats.contact > profile.contact ? "+" : ""}{previewStats.contact - profile.contact})
+                        </span>
+                      )}
+                      <span className="h-2 flex-1 rounded bg-white/15">
+                        <span className="block h-2 rounded bg-[#2e9e4f]" style={{ width: `${clamp((previewStats?.contact ?? profile.contact) * 3.4, 0, 100)}%` }} />
+                      </span>
+                    </span>
                   </div>
                 )}
-                {profile && activeSets(profile.slugger).length > 0 && (
-                  <div className="mt-2 flex gap-1.5 overflow-x-auto pb-0.5" aria-label="Gear set progress">
-                    {activeSets(profile.slugger).map(({ set, pieces, active, full }) => (
+                {profile && activeSets(preview ? { ...profile.slugger, [preview.category]: preview.id } : profile.slugger).length > 0 && (
+                  <div className="mt-1.5 flex gap-1.5 overflow-x-auto pb-0.5" aria-label="Gear set progress">
+                    {activeSets(preview ? { ...profile.slugger, [preview.category]: preview.id } : profile.slugger).map(({ set, pieces, active, full }) => (
                       <div
                         key={set.id}
-                        className={`min-w-[132px] shrink-0 rounded-xl px-2 py-1.5 ${
+                        className={`shrink-0 rounded-lg px-2 py-1 text-[10px] font-black leading-tight ${
                           active ? "bg-[#ffc61a] text-[#451a03]" : "bg-white/10 text-white"
                         }`}
                       >
-                        <span className="block text-[11px] font-black leading-tight">
-                          {set.icon} {set.name} {pieces}/{set.items.length}
-                          {full ? " · FULL +2/+2" : active ? " · ACTIVE" : ` · ${set.need - pieces} to activate`}
-                        </span>
-                        <span className="mt-0.5 block text-[10px] font-bold leading-tight opacity-85">
-                          +{set.power} PWR +{set.contact} CON · {set.effect}
-                        </span>
-                        <span className="mt-1 block h-1.5 rounded bg-black/25">
-                          <span
-                            className={`block h-1.5 rounded ${active ? "bg-[#451a03]" : "bg-[#ffc61a]"}`}
-                            style={{ width: `${Math.round((pieces / set.items.length) * 100)}%` }}
-                          />
-                        </span>
+                        {set.icon} {set.name} {pieces}/{set.items.length}
+                        {full ? " FULL" : active ? " ACTIVE" : ` · ${set.need - pieces} to go`}
+                        <span className="font-bold opacity-80"> · {set.effect}</span>
                       </div>
                     ))}
                   </div>
                 )}
-                <div className="mt-2 flex gap-1.5 overflow-x-auto pb-1" role="tablist" aria-label="Customization categories">
-                  {CATEGORIES.map((c) => (
-                    <button
-                      key={c.id}
-                      type="button"
-                      role="tab"
-                      aria-selected={category === c.id}
-                      aria-label={`Show ${c.label} options`}
-                      onClick={() => setCategory(c.id)}
-                      className={`min-h-10 shrink-0 rounded-full px-3 text-sm font-black ${
-                        category === c.id ? "bg-[#ffc61a] text-[#451a03]" : "bg-white/12 text-white"
-                      }`}
-                    >
-                      {c.label}
-                    </button>
-                  ))}
+                <div className="mt-1.5 flex gap-1.5 overflow-x-auto pb-1" role="tablist" aria-label="Customization categories">
+                  {CATEGORIES.map((c) => {
+                    const count = CATALOG.filter((i) => i.category === c.id).length;
+                    return (
+                      <button
+                        key={c.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={category === c.id}
+                        aria-label={`Show ${c.label} options, ${count} designs`}
+                        onClick={() => { setCategory(c.id); setPreview(null); }}
+                        className={`min-h-9 shrink-0 whitespace-nowrap rounded-full px-2.5 text-[13px] font-black ${
+                          category === c.id ? "bg-[#ffc61a] text-[#451a03]" : "bg-white/12 text-white"
+                        }`}
+                      >
+                        {c.label} <span className="text-[10px] opacity-70">{count}</span>
+                      </button>
+                    );
+                  })}
                 </div>
-                <div className="mt-2 grid max-h-[17vh] grid-cols-2 gap-2 overflow-y-auto pr-1 sm:grid-cols-3">
+                <div className="mt-1 grid max-h-[16.5vh] grid-cols-3 gap-1.5 overflow-y-auto pr-1" aria-label={`${category} designs, tap to preview`}>
                   {categoryItems.map((item) => {
                     const owned = item.price === 0 || (profile?.unlocks.includes(item.id) ?? false);
                     const equipped = profile?.slugger[item.category] === item.id;
-                    const afford = (profile?.goldBalls ?? 0) >= item.price;
-                    const equippedItem = findItem(profile?.slugger[item.category] ?? "");
-                    const dPower = item.power - (equippedItem?.power ?? 0);
-                    const dContact = item.contact - (equippedItem?.contact ?? 0);
+                    const isPreview = preview?.id === item.id;
                     return (
                       <button
                         key={item.id}
                         type="button"
-                        disabled={buy.isPending || equip.isPending}
-                        aria-label={
-                          equipped
-                            ? `${item.name}, equipped`
-                            : owned
-                              ? `Equip ${item.name}`
-                              : `Buy ${item.name} for ${item.price} Gold Balls`
-                        }
-                        onClick={() => {
-                          sfx.ensureAudio();
-                          if (equipped) return;
-                          if (owned) equip.mutate(item.id);
-                          else buy.mutate(item.id);
-                        }}
-                        className={`rounded-2xl border-2 p-2.5 text-left active:scale-[0.98] ${
-                          equipped ? "border-[#ffc61a] bg-[#ffc61a]/18" : "border-white/15 bg-white/8"
-                        } ${!owned && !afford ? "opacity-55" : ""}`}
+                        aria-label={`Preview ${item.name}${equipped ? ", equipped" : owned ? ", owned" : `, ${item.price} Gold Balls`}`}
+                        aria-pressed={isPreview}
+                        onClick={() => { sfx.ensureAudio(); sfx.uiBlip(); setPreview(item); }}
+                        className={`rounded-xl border-2 p-1.5 text-left active:scale-[0.98] ${
+                          isPreview
+                            ? "border-[#7dd3fc] bg-[#7dd3fc]/20"
+                            : equipped
+                              ? "border-[#ffc61a] bg-[#ffc61a]/18"
+                              : "border-white/15 bg-white/8"
+                        }`}
                       >
-                        <span
-                          aria-hidden
-                          className="block h-9 rounded-xl border border-black/30"
-                          style={swatchStyle(item)}
-                        />
-                        <span className="mt-1.5 block text-sm font-black leading-tight">{item.name}</span>
-                        {setOfItem(item.id) && (
-                          <span className="mt-0.5 inline-block rounded-full bg-[#ffc61a]/20 px-1.5 py-px text-[10px] font-black text-[#ffc61a]">
-                            {setOfItem(item.id)?.icon} {setOfItem(item.id)?.name}
-                          </span>
-                        )}
-                        <span className="block text-xs font-bold text-white/75">
-                          {equipped
-                            ? "Equipped ✓"
-                            : owned
-                              ? "Tap to equip"
-                              : `● ${item.price.toLocaleString()} Gold Balls`}
-                          {(item.power > 0 || item.contact > 0) &&
-                            ` · ${item.power ? `PWR +${item.power} ` : ""}${item.contact ? `CON +${item.contact}` : ""}`}
-                          {!equipped && (dPower !== 0 || dContact !== 0) &&
-                            ` (${dPower > 0 ? "+" : ""}${dPower} PWR, ${dContact > 0 ? "+" : ""}${dContact} CON vs equipped)`}
+                        <span aria-hidden className="relative block h-7 overflow-hidden rounded-lg border border-black/30" style={swatchStyle(item)}>
+                          {item.text && (
+                            <span className="absolute inset-0 flex items-center justify-center text-[11px] font-black text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]">
+                              {item.text}
+                            </span>
+                          )}
+                          {item.shape && (
+                            <span className="absolute bottom-0 right-0 rounded-tl bg-black/65 px-1 text-[8px] font-black uppercase text-[#7dd3fc]">
+                              {item.shape}
+                            </span>
+                          )}
+                        </span>
+                        <span className="mt-1 block truncate text-[11px] font-black leading-tight">{item.name}</span>
+                        <span className="block truncate text-[10px] font-bold leading-tight text-white/75">
+                          {equipped ? "Equipped ✓" : owned ? "Owned" : `● ${item.price.toLocaleString()}`}
+                          {(item.power !== 0 || item.contact !== 0) &&
+                            ` · ${item.power ? `P${item.power > 0 ? "+" : ""}${item.power} ` : ""}${item.contact ? `C${item.contact > 0 ? "+" : ""}${item.contact}` : ""}`}
+                          {setOfItem(item.id) ? ` · ${setOfItem(item.id)?.icon}` : ""}
                         </span>
                       </button>
                     );
                   })}
                 </div>
-                <p className="mt-1.5 text-center text-[11px] font-semibold text-white/65">
-                  Gear changes Power &amp; Contact — match 3 set pieces for special bonuses. Gold Balls only, earned by playing.
+                {/* Preview footer: tap = preview on the slugger.
+                    Buying / equipping is a separate, explicit tap. */}
+                {selected && (
+                  <div className="mt-1.5 flex items-center gap-2 rounded-2xl bg-white/10 px-2.5 py-2" aria-live="polite">
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-[13px] font-black leading-tight">
+                        {preview && !selEquipped ? "👀 Previewing: " : ""}{selected.name}
+                      </p>
+                      <p className="truncate text-[11px] font-bold leading-tight text-white/75">
+                        {designLabel}
+                        {(dPower !== 0 || dContact !== 0) && !selEquipped &&
+                          ` · ${dPower > 0 ? "+" : ""}${dPower} PWR ${dContact > 0 ? "+" : ""}${dContact} CON vs equipped`}
+                        {preview && ["hairStyle", "hairColor", "face", "facialHair", "glasses", "eyePatch"].includes(selected.category) &&
+                          " · hat hidden for preview"}
+                      </p>
+                    </div>
+                    {preview && !selEquipped && (
+                      <button
+                        type="button"
+                        aria-label="Clear preview"
+                        onClick={() => setPreview(null)}
+                        className="min-h-10 shrink-0 rounded-xl bg-white/15 px-2.5 text-[12px] font-black active:scale-95"
+                      >
+                        ✕
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={selEquipped || buy.isPending || equip.isPending || (!selOwned && !selAfford)}
+                      aria-label={
+                        selEquipped
+                          ? `${selected.name} is equipped`
+                          : selOwned
+                            ? `Equip ${selected.name}`
+                            : selAfford
+                              ? `Buy and equip ${selected.name} for ${selected.price} Gold Balls`
+                              : `Not enough Gold Balls for ${selected.name}`
+                      }
+                      onClick={() => {
+                        sfx.ensureAudio();
+                        if (selOwned) equip.mutate(selected.id);
+                        else buy.mutate(selected.id);
+                      }}
+                      className={`min-h-11 shrink-0 whitespace-nowrap rounded-xl px-3 text-[13px] font-black active:scale-[0.98] ${
+                        selEquipped
+                          ? "bg-white/15 text-white/70"
+                          : !selOwned && !selAfford
+                            ? "bg-white/15 text-white/50"
+                            : "bg-[#ffc61a] text-[#451a03]"
+                      }`}
+                    >
+                      {selEquipped
+                        ? "Equipped ✓"
+                        : selOwned
+                          ? "Equip"
+                          : selAfford
+                            ? `Buy ● ${selected.price.toLocaleString()}`
+                            : `Need ● ${selected.price.toLocaleString()}`}
+                    </button>
+                  </div>
+                )}
+                <div className="mt-1.5 flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    aria-label="Rotate slugger left"
+                    onClick={() => { engine.current.customizeOrbit = clamp(engine.current.customizeOrbit - 0.45, -2.4, 2.4); }}
+                    className="min-h-10 rounded-xl bg-white/12 px-2.5 text-sm font-black active:scale-95"
+                  >
+                    ⟲
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Rotate slugger right"
+                    onClick={() => { engine.current.customizeOrbit = clamp(engine.current.customizeOrbit + 0.45, -2.4, 2.4); }}
+                    className="min-h-10 rounded-xl bg-white/12 px-2.5 text-sm font-black active:scale-95"
+                  >
+                    ⟳
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Test swing with previewed gear"
+                    onClick={() => { sfx.ensureAudio(); sfx.swingWhoosh(); engine.current.customizeSwingT = 0; }}
+                    className="min-h-10 flex-1 rounded-xl bg-[#e63946] text-[13px] font-black italic active:scale-[0.98]"
+                  >
+                    ⚾ Test swing
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Back to main menu"
+                    onClick={() => { setPreview(null); sfx.setCrowdDensity(0.35); setScreen("menu"); }}
+                    className="min-h-10 flex-1 rounded-xl bg-[#ffc61a] text-[13px] font-black text-[#451a03] active:scale-[0.98]"
+                  >
+                    Done — to the plate
+                  </button>
+                </div>
+                <p className="mt-1 text-center text-[10px] font-semibold leading-tight text-white/55">
+                  Tap a design to preview it on your slugger · drag to rotate · Gold Balls only, earned by playing
                 </p>
-                <button
-                  type="button"
-                  aria-label="Back to main menu"
-                  onClick={() => setScreen("menu")}
-                  className="mt-2 min-h-12 w-full rounded-2xl bg-[#ffc61a] text-lg font-black text-[#451a03] active:scale-[0.99]"
-                >
-                  Done — back to the plate
-                </button>
               </div>
             </section>
-          )}
+            );
+          })()}
 
           {screen === "stats" && (
             <section aria-label="Your stats" className="px-3 pb-safe">
@@ -1478,6 +1738,26 @@ export function App() {
                         </div>
                       ))}
                     </dl>
+                    <h3 className="mt-4 text-sm font-black italic">ACHIEVEMENTS</h3>
+                    <ul className="mt-1.5 grid grid-cols-2 gap-1.5 text-left">
+                      {([
+                        ["First homer", stats.homeRuns >= 1, `${Math.min(stats.homeRuns, 1)}/1 HR`],
+                        ["10 homers", stats.homeRuns >= 10, `${Math.min(stats.homeRuns, 10)}/10 HR`],
+                        ["50 homers", stats.homeRuns >= 50, `${Math.min(stats.homeRuns, 50)}/50 HR`],
+                        ["400 ft club", stats.longestFt >= 400, stats.longestFt ? `${stats.longestFt} ft best` : "no drive yet"],
+                        ["Monster 500 ft", stats.longestFt >= 500, stats.longestFt ? `${stats.longestFt} ft best` : "no drive yet"],
+                        ["Arcade 3,000", stats.bestArcade >= 3000, `${stats.bestArcade.toLocaleString()} best`],
+                        ["Classic 10 HR", stats.bestClassic >= 10, `${stats.bestClassic} best`],
+                        ["Duel winner", stats.duelWins >= 1, `${stats.duelWins} wins`],
+                        ["Gold hoard 5,000", stats.goldEarned >= 5000, `${stats.goldEarned.toLocaleString()} earned`],
+                        ["Century of swings", stats.swings >= 100, `${Math.min(stats.swings, 100)}/100 swings`],
+                      ] as [string, boolean, string][]).map(([label, done, progress]) => (
+                        <li key={label} className={`rounded-xl px-2.5 py-2 ${done ? "bg-[#ffc61a] text-[#451a03]" : "bg-white/8 text-white/75"}`}>
+                          <span className="block text-[12px] font-black leading-tight">{done ? "🏆 " : "🔒 "}{label}</span>
+                          <span className="block text-[10px] font-bold leading-tight opacity-80">{progress}</span>
+                        </li>
+                      ))}
+                    </ul>
                     {stats.games === 0 && (
                       <p className="mt-3 text-center text-sm font-semibold text-white/75">
                         No games banked yet — Arcade is the fastest way to fill this page.

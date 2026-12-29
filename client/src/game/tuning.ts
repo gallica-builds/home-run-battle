@@ -55,7 +55,7 @@ export const FEEL = {
 } as const;
 
 export type ModeId = "training" | "classic" | "arcade" | "duel";
-export type PitchType = "fastball" | "curveball" | "screwball" | "changeup" | "goldball";
+export type PitchType = "fastball" | "curveball" | "screwball" | "changeup" | "goldball" | "doubleball" | "lifeball";
 
 export const PITCH_LABEL: Record<PitchType, string> = {
   fastball: "Fastball",
@@ -63,4 +63,6 @@ export const PITCH_LABEL: Record<PitchType, string> = {
   screwball: "Screwball",
   changeup: "Changeup",
   goldball: "Gold ball!",
+  doubleball: "Double ball — HR pays double!",
+  lifeball: "Life ball — HR wins an out back!",
 };

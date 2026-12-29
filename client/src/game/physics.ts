@@ -51,6 +51,8 @@ export interface SwingResult {
   timingMs: number;
   timingLabel: string;
   label: string;
+  /** Item-ball type this swing was taken on (double/life/gold). */
+  pitchType: PitchType;
 }
 
 export interface SwingInput {
@@ -153,7 +155,7 @@ export function resolveSwing(input: SwingInput): SwingResult {
   const aimError = Math.hypot(dx, dy * 0.92);
 
   // Contact stat widens both windows; gold balls are easier to square up.
-  const windowScale = 1 + (contact - 10) * 0.03 + (pitch.type === "goldball" ? 0.35 : 0);
+  const windowScale = 1 + (contact - 10) * 0.03 + (pitch.type === "goldball" ? 0.35 : pitch.type === "doubleball" || pitch.type === "lifeball" ? 0.18 : 0);
   const contactRadius = SWING.contactRadius * windowScale;
   const timingWindow = SWING.timingWindowSec * windowScale;
   const timingMs = Math.round(timingSec * 1000);
@@ -162,7 +164,7 @@ export function resolveSwing(input: SwingInput): SwingResult {
   const whiff = (label: string): SwingResult => ({
     kind: "whiff", quality: 0, distanceFt: 0, sprayDeg: 0, launchDeg: 0,
     exitMph: 0, hitsJumbotron: false, hitsFoulPole: false, hitsWall: false,
-    timingMs, timingLabel, label,
+    timingMs, timingLabel, label, pitchType: pitch.type,
   });
 
   if (Math.abs(timingSec) > timingWindow) {
@@ -181,7 +183,7 @@ export function resolveSwing(input: SwingInput): SwingResult {
       kind: "foul", quality: 0.08, distanceFt: 95,
       sprayDeg: side * (52 + Math.random() * 10), launchDeg: 18,
       exitMph: 58, hitsJumbotron: false, hitsFoulPole: false,
-      hitsWall: false, timingMs, timingLabel,
+      hitsWall: false, timingMs, timingLabel, pitchType: pitch.type,
       label: "Foul — clipped it out of bounds",
     };
   }
@@ -216,7 +218,7 @@ export function resolveSwing(input: SwingInput): SwingResult {
   // quality is the multiplier that matters. Gold ball = livelier.
   const pitchMph = pitchSpeedMph(pitch);
   const batSpeedMph = 69.5 + (power - 10) * 0.55;
-  const maxExit = batSpeedMph * 1.29 + pitchMph * 0.16 + (pitch.type === "goldball" ? 7 : 0);
+  const maxExit = batSpeedMph * 1.29 + pitchMph * 0.16 + (pitch.type === "goldball" ? 7 : pitch.type === "doubleball" || pitch.type === "lifeball" ? 3 : 0);
   const exitMph = clamp(48 + Math.pow(quality, 1.05) * (maxExit - 48), 30, 120);
 
   const sim = simulate(exitMph, launchDeg, sprayDeg, stadium);
@@ -264,7 +266,7 @@ export function resolveSwing(input: SwingInput): SwingResult {
     hitsJumbotron: sim.hitsJumbotron,
     hitsFoulPole: sim.hitsFoulPole,
     hitsWall: sim.hitsWall,
-    timingMs, timingLabel, label,
+    timingMs, timingLabel, label, pitchType: pitch.type,
   };
 }
 

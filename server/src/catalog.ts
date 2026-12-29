@@ -28,6 +28,8 @@ export interface Item {
   brand?: string;
   /** Printed text (jersey number / nameplate categories). */
   text?: string;
+  /** Distinct silhouette (bat profile / hat overlay), not just colour. */
+  shape?: string;
   power: number; // stat modifiers (equipment only, else 0)
   contact: number;
 }
@@ -35,8 +37,8 @@ export interface Item {
 const item = (
   id: string, category: Category, name: string, price: number,
   color: string, accent?: string, power = 0, contact = 0,
-  pattern?: string, brand?: string,
-): Item => ({ id, category, name, price, color, accent, power, contact, pattern, brand });
+  pattern?: string, brand?: string, shape?: string,
+): Item => ({ id, category, name, price, color, accent, power, contact, pattern, brand, shape });
 
 // Equipment first — bat / hat / top / bottom / shoes / gloves /
 // wristbands / sponsor carry the stat boosts; appearance categories
@@ -325,6 +327,81 @@ export const CATALOG: Item[] = [
   item("patch-flame", "eyePatch", "Flame patch", 850, "#7f1d1d", "#fb923c", 2, 2),
   item("patch-gold", "eyePatch", "Gold patch", 1400, "#f59e0b", "#78350f", 3, 2),
 
+
+  // ---- Design expansion: distinct patterns + silhouettes per slot.
+  // Every entry below is a different DESIGN (polka, argyle, plaid,
+  // waves, circuit, confetti, zebra, galaxy, tie-dye, bricks,
+  // houndstooth, mesh, sunburst) or a different SHAPE (bat profile,
+  // hat overlay, no-hat hairstyle look) — never a bare recolour.
+  item("helmet-none", "helmet", "No hat — show the hair", 0, "transparent", undefined, 0, 1, "solid"),
+  item("cap-visor", "helmet", "Sun visor", 500, "#f8fafc", "#c81e3a", 1, 2, "stripe"),
+  item("helmet-earflap", "helmet", "Earflap pro helmet", 900, "#1e3a8a", "#fbbf24", 2, 3, "stripe"),
+  item("helmet-mascot", "helmet", "Mascot ears helmet", 1400, "#ec4899", "#fdf2f8", 3, 2, "polka"),
+  item("helmet-polka", "helmet", "Polka dome", 850, "#f8fafc", "#c81e3a", 2, 2, "polka"),
+  item("helmet-galaxy", "helmet", "Galaxy dome", 1700, "#1e1b4b", "#a5b4fc", 3, 3, "galaxy"),
+  item("cap-argyle", "helmet", "Argyle cap", 700, "#065f46", "#fde68a", 1, 3, "argyle"),
+  item("cap-plaid", "helmet", "Plaid cap", 650, "#7f1d1d", "#f8fafc", 1, 2, "plaid"),
+  // Bat silhouettes
+  item("bat-torpedo", "bat", "Torpedo barrel", 2400, "#7c2d12", "#fbbf24", 7, 4, "stripe", undefined, "torpedo"),
+  item("bat-axe", "bat", "Axe-handle pro", 2000, "#334155", "#a3e635", 6, 5, "carbon", undefined, "axe"),
+  item("bat-fungo", "bat", "Fungo trainer", 800, "#d6a35c", "#8a5a2b", 2, 6, "woodgrain", undefined, "fungo"),
+  item("bat-bottle", "bat", "Bottle bat", 2600, "#581c87", "#f0abfc", 8, 3, "gradient", undefined, "bottle"),
+  item("bat-skinny", "bat", "Skinny whip", 1500, "#0f766e", "#99f6e4", 4, 6, "waves", undefined, "skinny"),
+  item("bat-galaxy", "bat", "Galaxy barrel", 3600, "#1e1b4b", "#c4b5fd", 8, 6, "galaxy"),
+  item("bat-zebra", "bat", "Zebra barrel", 2300, "#f8fafc", "#18181b", 6, 4, "zebra"),
+  item("bat-circuit", "bat", "Circuit barrel", 3100, "#052e16", "#4ade80", 7, 6, "circuit"),
+  // Jersey designs
+  item("jersey-polka", "jersey", "Polka party", 800, "#fdf2f8", "#db2777", 2, 2, "polka"),
+  item("jersey-argyle", "jersey", "Argyle club", 950, "#14532d", "#fde68a", 2, 3, "argyle"),
+  item("jersey-plaid", "jersey", "Lumber plaid", 900, "#7f1d1d", "#f8fafc", 3, 1, "plaid"),
+  item("jersey-waves", "jersey", "Ocean waves", 1050, "#0c4a6e", "#7dd3fc", 2, 3, "waves"),
+  item("jersey-circuit", "jersey", "Circuit board", 1450, "#052e16", "#4ade80", 3, 3, "circuit"),
+  item("jersey-confetti", "jersey", "Confetti cannon", 1150, "#312e81", "#fbbf24", 3, 2, "confetti"),
+  item("jersey-zebra", "jersey", "Zebra crossing", 1250, "#f8fafc", "#18181b", 3, 3, "zebra"),
+  item("jersey-galaxy", "jersey", "Galaxy slugger", 1900, "#1e1b4b", "#c4b5fd", 4, 4, "galaxy"),
+  item("jersey-tiedye", "jersey", "Tie-dye trip", 1100, "#7c3aed", "#fbbf24", 3, 2, "tiedye"),
+  item("jersey-bricks", "jersey", "Brick wall", 1000, "#991b1b", "#fecaca", 3, 2, "bricks"),
+  item("jersey-sunburst", "jersey", "Sunburst", 1350, "#7c2d12", "#fde047", 4, 2, "sunburst"),
+  item("jersey-mesh", "jersey", "Mesh training top", 700, "#164e63", "#a5f3fc", 1, 3, "mesh"),
+  // Pants designs
+  item("pants-polka", "pants", "Polka legs", 850, "#1e3a8a", "#f8fafc", 2, 2, "polka"),
+  item("pants-plaid", "pants", "Plaid legs", 950, "#14532d", "#fde68a", 2, 3, "plaid"),
+  item("pants-waves", "pants", "Wave legs", 1050, "#0c4a6e", "#7dd3fc", 3, 2, "waves"),
+  item("pants-zebra", "pants", "Zebra legs", 1200, "#f8fafc", "#18181b", 3, 2, "zebra"),
+  item("pants-galaxy", "pants", "Galaxy legs", 1700, "#1e1b4b", "#a5b4fc", 3, 3, "galaxy"),
+  item("pants-houndstooth", "pants", "Houndstooth legs", 1300, "#f8fafc", "#18181b", 3, 3, "houndstooth"),
+  item("pants-confetti", "pants", "Confetti legs", 1100, "#312e81", "#f472b6", 2, 3, "confetti"),
+  // Shoes designs
+  item("cleats-polka", "cleats", "Polka kicks", 800, "#fdf2f8", "#db2777", 2, 2, "polka"),
+  item("cleats-waves", "cleats", "Wave runners", 1050, "#0c4a6e", "#38bdf8", 3, 2, "waves"),
+  item("cleats-galaxy", "cleats", "Galaxy racers", 1750, "#1e1b4b", "#c4b5fd", 4, 3, "galaxy"),
+  item("cleats-zebra", "cleats", "Zebra sprinters", 1150, "#f8fafc", "#18181b", 3, 2, "zebra"),
+  item("cleats-circuit", "cleats", "Circuit shoes", 1500, "#052e16", "#4ade80", 3, 3, "circuit"),
+  item("cleats-sunburst", "cleats", "Sunburst shoes", 1300, "#7c2d12", "#fde047", 4, 2, "sunburst"),
+  // Gloves / bands / sleeves / tape designs
+  item("gloves-polka", "gloves", "Polka grip", 750, "#fdf2f8", "#db2777", 1, 2, "polka"),
+  item("gloves-galaxy", "gloves", "Galaxy grip", 1500, "#1e1b4b", "#c4b5fd", 2, 3, "galaxy"),
+  item("gloves-circuit", "gloves", "Circuit grip", 1250, "#052e16", "#4ade80", 2, 3, "circuit"),
+  item("bands-polka", "wristbands", "Polka bands", 650, "#f8fafc", "#c81e3a", 1, 2, "polka"),
+  item("bands-galaxy", "wristbands", "Galaxy bands", 1200, "#1e1b4b", "#a5b4fc", 2, 3, "galaxy"),
+  item("bands-waves", "wristbands", "Wave bands", 800, "#0c4a6e", "#7dd3fc", 2, 2, "waves"),
+  item("sleeves-polka", "sleeves", "Polka sleeves", 800, "#fdf2f8", "#db2777", 2, 2, "polka"),
+  item("sleeves-galaxy", "sleeves", "Galaxy sleeves", 1500, "#1e1b4b", "#c4b5fd", 3, 3, "galaxy"),
+  item("sleeves-circuit", "sleeves", "Circuit sleeves", 1300, "#052e16", "#4ade80", 3, 3, "circuit"),
+  item("sleeves-tiedye", "sleeves", "Tie-dye sleeves", 1000, "#7c3aed", "#fbbf24", 2, 2, "tiedye"),
+  item("tape-polka", "tape", "Polka tape", 600, "#f8fafc", "#c81e3a", 1, 2, "polka"),
+  item("tape-galaxy", "tape", "Galaxy tape", 1100, "#1e1b4b", "#a5b4fc", 2, 2, "galaxy"),
+  item("tape-zebra", "tape", "Zebra tape", 800, "#f8fafc", "#18181b", 1, 3, "zebra"),
+  item("tape-circuit", "tape", "Circuit tape", 950, "#052e16", "#4ade80", 2, 3, "circuit"),
+  // Hair / face / body variety
+  item("hair-curtains", "hairStyle", "Curtains", 300, "#222222"),
+  item("hair-quiff", "hairStyle", "Quiff", 350, "#222222"),
+  item("hair-dreads", "hairStyle", "Dreadlocks", 600, "#222222"),
+  item("face-cheeky", "face", "Cheeky tongue-out", 400, "#f2c79b"),
+  item("face-sleepy", "face", "Sleepy calm", 250, "#f2c79b"),
+  item("body-lanky", "body", "Lanky reach", 450, "#0f766e", "#fde68a", 1, 2),
+  item("body-round", "body", "Round powerhouse", 700, "#7c2d12", "#fbbf24", 4, 0),
+
   // Stadiums — unlocked with Gold Balls, selected from the main menu.
   // Geometry/palette live in client/src/game/stadiums.ts (ids must match).
   item("stadium-slugger", "stadium", "Slugger Park", 0, "#14532d", "#e8c832"),
@@ -486,4 +563,17 @@ export function elementFor(slugger: Record<string, string>): Element {
   if (bat?.pattern === "gradient") return "ice";
   if (bat?.id === "bat-gold") return "gold";
   return "none";
+}
+
+/** Bat silhouette for an equipped bat item (shape axis). */
+export function batShapeFor(itemId: string | undefined): string {
+  const it = itemId ? findItem(itemId) : undefined;
+  if (it?.shape) return it.shape;
+  switch (itemId) {
+    case "bat-carbon": case "bat-neon": return "skinny";
+    case "bat-gold": case "bat-leopard": return "bottle";
+    case "bat-flame": case "bat-lightning": return "torpedo";
+    case "bat-maple": case "bat-flag": return "axe";
+    default: return "standard";
+  }
 }

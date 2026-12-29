@@ -5,10 +5,12 @@
 let ctx: AudioContext | null = null;
 let crowdGain: GainNode | null = null;
 let muted = false;
+/** Ambient murmur level the crowd settles back to (hushed mid-pitch). */
+let crowdBase = 0.035;
 
 export function setMuted(m: boolean) {
   muted = m;
-  if (crowdGain && ctx) crowdGain.gain.setTargetAtTime(m ? 0 : 0.035, ctx.currentTime, 0.2);
+  if (crowdGain && ctx) crowdGain.gain.setTargetAtTime(m ? 0 : crowdBase, ctx.currentTime, 0.2);
 }
 export const isMuted = () => muted;
 
@@ -53,12 +55,64 @@ function startCrowd() {
 }
 
 export function crowdSwell(big: boolean) {
+  crowdCheer(big ? 1 : 0.45);
+}
+
+/** Anticipation hush while the pitch is on its way; restore after. */
+export function crowdHush(hushed: boolean) {
+  crowdBase = hushed ? 0.011 : 0.035;
+  if (!ctx || !crowdGain || muted) return;
+  crowdGain.gain.setTargetAtTime(crowdBase, ctx.currentTime, hushed ? 0.35 : 0.6);
+}
+
+function claps(count: number, spreadSec: number, gain: number) {
+  if (!ctx || muted) return;
+  for (let i = 0; i < count; i++) {
+    const at = Math.random() * spreadSec;
+    setTimeout(() => burst(1500 + Math.random() * 900, 1.6, gain * (0.5 + Math.random() * 0.7), 0.045), at * 1000);
+  }
+}
+
+/** Crowd reaction scaled 0..1: swell + clapping, longer for big moments. */
+export function crowdCheer(level: number) {
   if (!ctx || !crowdGain || muted) return;
   const t = ctx.currentTime;
+  const peak = 0.055 + level * 0.13;
   crowdGain.gain.cancelScheduledValues(t);
-  crowdGain.gain.setValueAtTime(crowdGain.gain.value, t);
-  crowdGain.gain.linearRampToValueAtTime(big ? 0.16 : 0.08, t + 0.25);
-  crowdGain.gain.exponentialRampToValueAtTime(0.035, t + (big ? 3.2 : 1.6));
+  crowdGain.gain.setValueAtTime(Math.max(crowdGain.gain.value, crowdBase), t);
+  crowdGain.gain.linearRampToValueAtTime(peak, t + 0.18 + level * 0.15);
+  crowdGain.gain.exponentialRampToValueAtTime(Math.max(0.012, crowdBase), t + 1.4 + level * 2.4);
+  claps(Math.round(4 + level * 26), 0.5 + level * 1.6, 0.05 + level * 0.06);
+  if (level > 0.8) {
+    // A couple of whistles riding the roar.
+    setTimeout(() => tone(2350, 0.035, 0.5, "sine", 2900), 300);
+    setTimeout(() => tone(2650, 0.03, 0.4, "sine", 2200), 700);
+  }
+}
+
+/** Collective "oooh" for a whiff, foul or taken pitch. */
+export function crowdGroan() {
+  if (!ctx || muted) return;
+  burst(420, 0.7, 0.09, 0.85, "lowpass");
+  tone(196, 0.05, 0.8, "sawtooth", 130);
+  tone(147, 0.04, 0.9, "triangle", 98);
+  if (crowdGain) {
+    const t = ctx.currentTime;
+    crowdGain.gain.cancelScheduledValues(t);
+    crowdGain.gain.setValueAtTime(crowdGain.gain.value, t);
+    crowdGain.gain.linearRampToValueAtTime(0.055, t + 0.22);
+    crowdGain.gain.exponentialRampToValueAtTime(Math.max(0.012, crowdBase), t + 1.5);
+  }
+}
+
+/** Ballpark organ chord for board hits, combos and called shots. */
+export function organSting() {
+  if (!ctx || muted) return;
+  for (const f of [523.25, 659.25, 783.99, 1046.5]) {
+    tone(f, 0.045, 0.85, "triangle");
+    tone(f * 2, 0.014, 0.6, "sine");
+  }
+  setTimeout(() => { for (const f of [587.33, 739.99, 880]) tone(f, 0.04, 0.7, "triangle"); }, 260);
 }
 
 function burst(freq: number, q: number, gain: number, decay: number, type: BiquadFilterType = "bandpass") {
@@ -93,14 +147,24 @@ function tone(freq: number, gain: number, decay: number, type: OscillatorType = 
   osc.stop(t + decay + 0.02);
 }
 
-/** The crack — scaled by contact quality. */
+/** The crack — scaled by contact quality: weak contact thuds, a
+ *  barrelled ball snaps with a bright transient and barrel ring. */
 export function batCrack(quality: number) {
-  burst(1800 + quality * 1400, 1.1, 0.25 + quality * 0.55, 0.14 + quality * 0.1);
-  tone(160 + quality * 90, 0.22 + quality * 0.3, 0.16, "triangle", 70);
+  // Transient snap
+  burst(2400 + quality * 2200, 0.9, 0.18 + quality * 0.5, 0.05 + quality * 0.05, "highpass");
+  // Wood body
+  burst(1500 + quality * 1300, 1.1, 0.22 + quality * 0.5, 0.13 + quality * 0.1);
+  tone(150 + quality * 110, 0.2 + quality * 0.32, 0.16, "triangle", 68);
+  if (quality > 0.8) {
+    // Barrel ring on perfect contact + the ball tearing away
+    tone(1180 + quality * 420, 0.07, 0.34, "sine", 900);
+    burst(3200, 2.4, 0.07, 0.42);
+  }
 }
 
 export function swingWhoosh() {
-  burst(900, 2.2, 0.10, 0.18);
+  burst(760, 2.4, 0.11, 0.2);
+  burst(1500, 3, 0.05, 0.14);
 }
 
 export function mittPop() {

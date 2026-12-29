@@ -30,6 +30,7 @@ export const SCORING = {
   hrBonusBase: 100, // +100 per consecutive HR, like the original
   jumbotronBonus: 500,
   foulPoleBonus: 300,
+  wallBonus: 150, // smacking the outfield wall on the fly
   monsterFt: 500,
   monsterBonus: 500,
   calledShotBonus: 300,

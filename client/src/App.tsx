@@ -106,6 +106,7 @@ export function App() {
     pitcherT: -1,
     boardFlash: 0,
     poleFlash: 0,
+    contactFlash: 0,
     pending: null as SwingResult | null,
     pitchStartAt: 0,
     pointUntil: 0,
@@ -143,7 +144,7 @@ export function App() {
     setHud(s ? { ...s } : null);
   }, []);
 
-  const burst = useCallback((x: number, y: number, z: number, colors: string[], n: number, spread = 6) => {
+  const burst = useCallback((x: number, y: number, z: number, colors: string[], n: number, spread = 6, gravity = 5.5) => {
     const e = engine.current;
     for (let i = 0; i < n; i++) {
       e.particles.push({
@@ -153,7 +154,7 @@ export function App() {
         vz: (Math.random() - 0.5) * spread,
         life: 1.4 + Math.random(), maxLife: 2.2,
         color: colors[i % colors.length] ?? "#ffc61a",
-        size: 1 + Math.random() * 1.6, gravity: 5.5,
+        size: 1 + Math.random() * 1.6, gravity,
       });
     }
   }, []);
@@ -196,6 +197,8 @@ export function App() {
     e.replayLaunched = false;
     setPitchLabel("");
     setBanner(null);
+    // The crowd hushes as the pitcher comes set — anticipation.
+    sfx.crowdHush(true);
   }, []);
 
   const afterPlay = useCallback(() => {
@@ -243,18 +246,29 @@ export function App() {
         sub: `${result.distanceFt} ft · ${Math.round(result.exitMph)} mph · ${grade} (${result.timingMs > 0 ? "+" : ""}${result.timingMs} ms)${e.state.lastPoints ? ` · +${e.state.lastPoints}` : ""}${combo ? `\n${combo}` : ""}${e.state.lastNote ? `\n${e.state.lastNote}` : ""}${outReason ? `\n${outReason}` : ""}`,
         tone: homer ? "gold" : result.kind === "foul" ? "red" : "white",
       });
+      // Crowd reacts to what actually happened: roar for a homer
+      // (bigger with the combo), rising cheer for a deep drive or a
+      // wall/board/pole hit, groan for a foul.
+      sfx.crowdHush(false);
       if (homer) {
-        sfx.crowdSwell(true);
+        sfx.crowdCheer(clamp(0.75 + e.state.streak * 0.12, 0, 1));
         burst(0, 24, 118, ["#ffc61a", "#e63946", "#60a5fa", "#f8fafc"], 70, 14);
         sfx.fireworksPop();
+        if (result.hitsJumbotron || result.hitsFoulPole || e.state.streak >= 2) sfx.organSting();
         if (e.state.streak >= 3) {
           burst(-30, 30, 118, ["#ffc61a", "#ec4899", "#a3e635"], 60, 12);
           setTimeout(() => sfx.fireworksPop(), 350);
         }
+      } else if (result.kind === "foul") {
+        sfx.crowdGroan();
+      } else if (result.hitsWall) {
+        sfx.crowdCheer(0.65);
       } else {
-        sfx.crowdSwell(false);
+        sfx.crowdCheer(clamp(0.2 + result.distanceFt / 700, 0.2, 0.65));
       }
     } else {
+      sfx.crowdHush(false);
+      sfx.crowdGroan();
       const countsOut = e.state.mode === "classic" || e.state.mode === "arcade";
       const outLimit = e.state.mode === "classic" ? SCORING.classicOuts : SCORING.arcadeOuts;
       setBanner({
@@ -399,6 +413,7 @@ export function App() {
         }
         e.boardFlash = Math.max(0, e.boardFlash - rawDt * 1.7);
         e.poleFlash = Math.max(0, e.poleFlash - rawDt * 1.4);
+        e.contactFlash = Math.max(0, e.contactFlash - rawDt * 3.4);
 
         if (screenRef.current === "game" && e.state && dt > 0) {
           e.phaseT += dt;
@@ -423,13 +438,17 @@ export function App() {
                 if (pending.kind !== "whiff") {
                   sfx.batCrack(Math.max(0.12, pending.quality));
                   e.shake = pending.quality > 0.72 ? FEEL.shakeOnBarrel : FEEL.shakeOnHit;
+                  // Contact flash + hit-stop + haptic thump, all scaled
+                  // by how well it was barrelled.
+                  e.contactFlash = 0.35 + pending.quality * 0.65;
                   if (pending.quality > 0.72) {
                     e.hitStopUntil = performance.now() + SWING.hitStopMs;
                     sfx.vibrate(FEEL.vibrateBarrelMs);
                   } else {
                     sfx.vibrate(FEEL.vibrateHitMs);
                   }
-                  burst(0, 1.05, 0.3, ["#f8fafc", "#ffc61a"], Math.round(6 + pending.quality * 16), 3.5);
+                  burst(0, 1.05, 0.3, ["#f8fafc", "#ffc61a", "#ffe9a8"],
+                    Math.round(8 + pending.quality * 26), 2.5 + pending.quality * 3.5, 3.2);
                 } else {
                   sfx.mittPop();
                 }
@@ -482,6 +501,8 @@ export function App() {
                   e.boardFlash = 1;
                   e.shake = Math.max(e.shake, 5);
                   sfx.boardThud();
+                  sfx.crowdCheer(1);
+                  sfx.organSting();
                   sfx.vibrate([40, 30, 60]);
                   burst(e.flight.x, e.flight.y, e.flight.z, ["#ffc61a", "#f8fafc", "#60a5fa"], 46, 9);
                   if (e.phase === "flight") {
@@ -490,6 +511,7 @@ export function App() {
                 } else if (ev === "pole") {
                   e.poleFlash = 1;
                   sfx.poleClang();
+                  sfx.crowdCheer(0.9);
                   sfx.vibrate([30, 20, 50]);
                   burst(e.flight.x, e.flight.y, e.flight.z, ["#facc15", "#f8fafc"], 30, 7);
                   if (e.phase === "flight") {
@@ -497,9 +519,13 @@ export function App() {
                   }
                 } else if (ev === "wall") {
                   sfx.wallThud();
+                  sfx.crowdCheer(0.55);
                   burst(e.flight.x, e.flight.y, e.flight.z, ["#a7f3d0", "#f8fafc"], 16, 5);
                 } else if (ev === "stands") {
-                  sfx.crowdSwell(true);
+                  // Ball dies in the seats: roar + slow confetti rain.
+                  sfx.crowdCheer(0.85);
+                  burst(e.flight.x, e.flight.y + 3, e.flight.z,
+                    ["#ffc61a", "#e63946", "#60a5fa", "#a3e635", "#f8fafc"], 55, 8, 1.6);
                 }
               }
               if (e.phase === "flight") {
@@ -592,6 +618,7 @@ export function App() {
           pitcherT: e.pitcherT,
           boardFlash: e.boardFlash,
           poleFlash: e.poleFlash,
+          contactFlash: e.contactFlash,
           jumbotronText: s && inGame
             ? `${MODE_INFO[s.mode].name.toUpperCase()}\n${s.mode === "duel" ? `${s.score} — ${s.cpuScore}` : s.score}`
             : "HOME RUN\nBATTLE",

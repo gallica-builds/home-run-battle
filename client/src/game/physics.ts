@@ -225,10 +225,12 @@ export function resolveSwing(input: SwingInput): SwingResult {
     label = quality < 0.3 ? "Dribbler" : "Chopped grounder";
   } else if (launchDeg > 42 && distanceFt < 240) {
     kind = "liner";
-    label = "Popped up";
+    label = "Sky-high pop-up";
   } else if (distanceFt > 300) {
+    // No fielders, no catches: a deep drive simply scores on its
+    // distance (and on whatever it hits on the way).
     kind = "deep";
-    label = "Deep drive — caught at the track";
+    label = "Deep drive!";
   } else {
     kind = "liner";
     label = "Base hit!";

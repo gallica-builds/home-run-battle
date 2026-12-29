@@ -133,8 +133,15 @@ export function applySwing(state: ModeState, result: SwingResult | null): ModeSt
       // Arcade/Duel: a fair hit scores and is NOT an out — only whiffs,
       // fouls and taken pitches cost an out in Arcade. (Classic keeps
       // derby rules: anything that isn't a homer is an out, labelled.)
+      // No fielders, no catches: points come from distance plus what
+      // the ball hit — the wall pays a bonus on top.
       s.streak = 0;
-      s.lastNote = "Fair hit — points banked, no out";
+      if (result.hitsWall) {
+        points += SCORING.wallBonus;
+        s.lastNote = `Off the wall +${SCORING.wallBonus} · no out`;
+      } else {
+        s.lastNote = "Fair hit — points banked, no out";
+      }
     }
   } else {
     s.streak = 0;

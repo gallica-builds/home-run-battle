@@ -64,6 +64,8 @@ export interface SceneState {
   /** 0..1 impact flashes for board / pole hits. */
   boardFlash: number;
   poleFlash: number;
+  /** 0..1 contact flash at the plate, scaled by contact quality. */
+  contactFlash: number;
   /** Which park to dress (geometry + palette). */
   stadium: StadiumConfig;
   /** Replay director shot: 0 close-up contact, 1 side fast-pan,
@@ -422,8 +424,11 @@ class GlbCharacter {
     set("Cleat_Black", look.cleats);
     set("Cap_Navy", look.helmet);
     set("Bat_Wood", look.bat);
+    // The model's skinned bat is hidden: the renderer draws its own bat
+    // anchored to the grip point, so the knob sits under the bottom
+    // hand and the barrel follows batDir exactly.
     const batMat = this.mats.get("Bat_Wood");
-    if (batMat) batMat.visible = !this.isPitcher;
+    if (batMat) batMat.visible = false;
     const hairMat = this.mats.get("Hair_Brown");
     if (hairMat) hairMat.visible = look.hairStyle !== "hair-bald";
     for (const [id, g] of this.accessories) {
@@ -575,37 +580,47 @@ class GlbCharacter {
       this.setWorldQuat(foot, groupQ.multiply(q));
     }
 
-    // Arms: hands on the bat handle (batter) or explicit targets (pitcher).
+    // Arms: hands stacked on the handle the way a right-handed hitter
+    // actually holds a bat — LEFT (front) hand at the bottom by the
+    // knob, RIGHT (rear) hand directly on top of it, knuckles aligned,
+    // no gap and no crossed wrists. (This was reversed before, which
+    // twisted both arms into the "who holds like that" pose.)
     let handL = p.handL.clone();
     let handR = p.handR.clone();
     if (p.grip && p.batDir) {
       const dir = p.batDir.clone().normalize();
-      handR = p.grip.clone().addScaledVector(dir, 0.07);
-      handL = p.grip.clone().addScaledVector(dir, 0.2);
+      handL = p.grip.clone().addScaledVector(dir, 0.065);
+      handR = p.grip.clone().addScaledVector(dir, 0.18);
     }
-    const elbowPoleL = new THREE.Vector3(0.25, -1, 0).addScaledVector(facingVec, -0.55);
-    const elbowPoleR = new THREE.Vector3(-0.25, -1, 0).addScaledVector(facingVec, -0.55);
-    // Side-outward component relative to facing, so elbows don't chicken-wing.
-    const side = new THREE.Vector3(facingVec.z, 0, -facingVec.x);
-    elbowPoleL.addScaledVector(side, 0.25);
-    elbowPoleR.addScaledVector(side, -0.25);
+    // Elbows relaxed and down: front elbow tucked toward the ribs,
+    // rear elbow hanging naturally behind — never jammed up by the ear
+    // or chicken-winged out. Poles are in the facing frame so they
+    // stay anatomical through the swing.
+    const side = new THREE.Vector3(facingVec.z, 0, -facingVec.x); // toward pitcher side
+    const elbowPoleL = new THREE.Vector3(0, -1, 0)
+      .addScaledVector(side, 0.4)
+      .addScaledVector(facingVec, -0.3);
+    const elbowPoleR = new THREE.Vector3(0, -1, 0)
+      .addScaledVector(side, -0.35)
+      .addScaledVector(facingVec, -0.5);
     this.solveLimb("UpperArm_L", "LowerArm_L", "Hand_L", handL, elbowPoleL, "armL");
     this.solveLimb("UpperArm_R", "LowerArm_R", "Hand_R", handR, elbowPoleR, "armR");
 
     if (p.grip && p.batDir) {
-      // Orient the right hand so the skinned bat lies along batDir; the
-      // left hand wraps the handle just above it with the same roll.
+      // Wrap both hands around the handle: same roll, palms facing
+      // each other across the grip, fingers curled over the top.
       const dir = p.batDir.clone().normalize();
       const align = new THREE.Quaternion().setFromUnitVectors(BAT_LOCAL_DIR, dir);
       const groupQ = new THREE.Quaternion();
       this.group.getWorldQuaternion(groupQ);
-      const worldQ = groupQ.clone().multiply(align);
       const handRBone = this.bone("Hand_R");
       const handLBone = this.bone("Hand_L");
-      if (handRBone) this.setWorldQuat(handRBone, worldQ);
+      if (handRBone) {
+        const twist = new THREE.Quaternion().setFromAxisAngle(dir, Math.PI * 0.9);
+        this.setWorldQuat(handRBone, groupQ.clone().multiply(twist).multiply(align));
+      }
       if (handLBone) {
-        const twist = new THREE.Quaternion().setFromAxisAngle(dir, Math.PI * 0.85);
-        this.setWorldQuat(handLBone, groupQ.clone().multiply(twist).multiply(align));
+        this.setWorldQuat(handLBone, groupQ.clone().multiply(align));
       }
     }
     this.group.updateMatrixWorld(true);
@@ -688,36 +703,39 @@ function mixPoseLag(a: JointPose, b: JointPose, tBody: number, tBat: number): Jo
 // the barrel angled ~45° up and back over the rear shoulder — not
 // upright like a flagpole, not a lunge, legs never crossed.
 const B_STANCE = pose({
-  pelvis: V(-0.98, 0.83, 0.02), chest: V(-0.86, 1.27, 0.0), facing: -0.08,
+  pelvis: V(-0.98, 0.82, 0.02), chest: V(-0.87, 1.25, -0.01), facing: 0.0,
   footL: V(-1.0, 0, -0.31), footR: V(-0.93, 0, 0.33),
   footYawL: 1.78, footYawR: 1.62,
-  grip: V(-1.02, 1.20, 0.30), batDir: V(-0.34, 0.58, 0.62),
+  // Hands together at rear-shoulder height, just behind the shoulder
+  // and clear of the face; barrel angled back over the rear shoulder
+  // at ~40° — the classic ready position, not hands-by-the-ear.
+  grip: V(-1.03, 1.13, 0.30), batDir: V(-0.32, 0.60, 0.66),
   headLook: V(0.05, 0, -1),
 });
 // Load/coil: hips and shoulders turn in a touch, hands drift back and
 // up slightly, front heel lifts, weight sinks into the back leg.
 const B_LOAD = pose({
-  pelvis: V(-0.99, 0.81, 0.06), chest: V(-0.88, 1.25, 0.04), facing: 0.16,
+  pelvis: V(-0.99, 0.80, 0.06), chest: V(-0.89, 1.23, 0.04), facing: 0.18,
   footL: V(-1.0, 0.04, -0.31), footR: V(-0.92, 0, 0.35),
   footYawL: 1.78, footYawR: 1.62,
-  grip: V(-1.08, 1.33, 0.36), batDir: V(-0.40, 0.62, 0.60),
+  grip: V(-1.08, 1.22, 0.35), batDir: V(-0.38, 0.62, 0.62),
   headLook: V(0.05, 0, -1),
 });
 // Stride + hip fire: front foot plants toward the pitcher, hips start
 // opening while hands and barrel stay back (bat drag).
 const B_STRIDE = pose({
-  pelvis: V(-0.96, 0.86, -0.02), chest: V(-0.87, 1.30, -0.02), facing: -0.12,
+  pelvis: V(-0.96, 0.85, -0.02), chest: V(-0.88, 1.28, -0.02), facing: -0.10,
   footL: V(-1.0, 0, -0.52), footR: V(-0.92, 0.01, 0.36),
   footYawL: 1.72, footYawR: 1.78,
-  grip: V(-1.06, 1.34, 0.34), batDir: V(-0.48, 0.55, 0.62),
+  grip: V(-1.07, 1.24, 0.33), batDir: V(-0.46, 0.55, 0.64),
   headLook: V(0.03, 0, -1),
 });
 // Lag: hips nearly open, torso unwinding, barrel still behind the hands.
 const B_LAG = pose({
-  pelvis: V(-0.95, 0.87, -0.03), chest: V(-0.84, 1.31, -0.03), facing: -0.45,
+  pelvis: V(-0.95, 0.86, -0.03), chest: V(-0.85, 1.29, -0.03), facing: -0.45,
   footL: V(-1.0, 0, -0.52), footR: V(-0.91, 0.05, 0.34),
   footYawL: 1.72, footYawR: 2.0,
-  grip: V(-1.0, 1.28, 0.28), batDir: V(-0.55, 0.38, 0.74),
+  grip: V(-1.01, 1.20, 0.27), batDir: V(-0.55, 0.38, 0.74),
   headLook: V(0, 0, -1),
 });
 // Extension: arms long through the zone just after contact.
@@ -741,10 +759,10 @@ const B_FOLLOW = pose({
 // camera so the kit reads — feet shoulder-width along the stance line,
 // hands at the rear shoulder, barrel up and back at ~45°.
 const B_PRESENT = pose({
-  pelvis: V(-0.95, 0.86, 0.05), chest: V(-0.91, 1.30, 0.11), facing: 0.92,
+  pelvis: V(-0.95, 0.84, 0.05), chest: V(-0.91, 1.28, 0.11), facing: 0.92,
   footL: V(-0.69, 0, -0.15), footR: V(-1.21, 0, 0.25),
   footYawL: 0.8, footYawR: 0.65,
-  grip: V(-1.15, 1.32, 0.29), batDir: V(-0.46, 0.68, 0.35),
+  grip: V(-1.16, 1.20, 0.28), batDir: V(-0.42, 0.62, 0.40),
   headLook: V(0.45, 0, 1),
 });
 
@@ -1549,6 +1567,10 @@ export class Renderer {
   private reticleMats: THREE.MeshBasicMaterial[] = [];
   private calledMarker: THREE.Group;
   private ghostBats: THREE.Mesh[] = [];
+  private batGroup = new THREE.Group();
+  private batBarrelMat = std("#c98a4b", 0.42);
+  private batGripMat = std("#8a5a2b", 0.85);
+  private contactFlashSprite: THREE.Sprite;
   private podium: THREE.Group;
   private trailRibbon: THREE.Mesh;
   private trailPositions = new Float32Array(64 * 2 * 3);
@@ -1690,6 +1712,39 @@ export class Renderer {
     this.reticle.add(zoneFrame, outer, inner, discFill, dot, halo);
     this.scene.add(this.reticle);
 
+    // The bat: a lathed profile (knob, slim handle, swelling barrel)
+    // anchored to the pose grip point each frame, so the knob sits
+    // under the bottom hand and both hands wrap the handle. Barrel
+    // and grip-tape colours follow the equipped bat.
+    const profile: [number, number][] = [
+      [0.001, 0], [0.027, 0.004], [0.027, 0.02], [0.015, 0.038],
+      [0.0145, 0.3], [0.017, 0.45], [0.024, 0.62], [0.031, 0.76],
+      [0.032, 0.82], [0.025, 0.855], [0.001, 0.865],
+    ];
+    const batMesh = new THREE.Mesh(
+      new THREE.LatheGeometry(profile.map(([r, y]) => new THREE.Vector2(r, y)), 20),
+      this.batBarrelMat,
+    );
+    batMesh.castShadow = true;
+    const tape = new THREE.Mesh(new THREE.CylinderGeometry(0.0168, 0.0168, 0.3, 14), this.batGripMat);
+    tape.position.y = 0.175;
+    const tapeRing = new THREE.Mesh(new THREE.TorusGeometry(0.0175, 0.004, 8, 18), this.batGripMat);
+    tapeRing.rotation.x = Math.PI / 2;
+    tapeRing.position.y = 0.33;
+    this.batGroup.add(batMesh, tape, tapeRing);
+    this.batGroup.scale.setScalar(1.04);
+    this.scene.add(this.batGroup);
+
+    // Contact flash: a hot burst sprite at the plate on bat-ball
+    // contact, sized by quality — the visual half of the crack.
+    this.contactFlashSprite = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: glowTexture(), color: "#fff3c4", transparent: true, opacity: 0,
+      depthWrite: false, blending: THREE.AdditiveBlending,
+    }));
+    this.contactFlashSprite.position.copy(vis(0, 1.05, 0.35));
+    this.contactFlashSprite.visible = false;
+    this.scene.add(this.contactFlashSprite);
+
     // Swing motion ghosts: translucent barrel echoes that make the whip
     // read as speed instead of a slow rotating prop.
     for (let i = 0; i < 4; i++) {
@@ -1803,12 +1858,35 @@ export class Renderer {
     if (key !== this.lookKey) {
       this.lookKey = key;
       this.batter.setLook(state.look, front);
+      this.batBarrelMat.color.set(state.look.bat);
+      this.batGripMat.color.set(state.look.batAccent);
     }
 
     this.podium.visible = front;
     this.batter.group.position.y = front ? 0.14 : 0;
-    applyJointPose(this.batter, batterPose(state));
+    const bPose = batterPose(state);
+    applyJointPose(this.batter, bPose);
     applyJointPose(this.pitcher, pitcherPose(state));
+    // Anchor the bat to the grip: knob at the grip point, barrel along
+    // batDir, hands stacked on the tape above it.
+    if (bPose.grip && bPose.batDir) {
+      this.batGroup.visible = true;
+      this.batGroup.position.copy(bPose.grip).multiplyScalar(1.04);
+      this.batGroup.position.y += front ? 0.14 : 0;
+      this.batGroup.quaternion.setFromUnitVectors(UP, bPose.batDir.clone().normalize());
+    } else {
+      this.batGroup.visible = false;
+    }
+    // Contact flash burst at the plate.
+    if (state.contactFlash > 0.02) {
+      const f = state.contactFlash;
+      this.contactFlashSprite.visible = true;
+      const s = 0.7 + (1 - f) * 2.1;
+      this.contactFlashSprite.scale.set(s, s, 1);
+      (this.contactFlashSprite.material as THREE.SpriteMaterial).opacity = f * 0.95;
+    } else {
+      this.contactFlashSprite.visible = false;
+    }
     // Barrel ghosts trailing the whip (only through the fast phase)
     this.ghostBats.forEach((ghost, i) => {
       const gt = state.swingT - 0.016 * (i + 1);
@@ -1818,6 +1896,7 @@ export class Renderer {
       const gp = swingPose(gt, state.aimX, state.aimY, state);
       if (gp.grip && gp.batDir) {
         ghost.position.copy(gp.grip).multiplyScalar(1.04);
+        ghost.position.y += front ? 0.14 : 0;
         ghost.quaternion.setFromUnitVectors(UP, gp.batDir.clone().normalize());
       }
       (ghost.material as THREE.MeshBasicMaterial).opacity = 0.34 - i * 0.075;

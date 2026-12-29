@@ -1,0 +1,143 @@
+// Mode rules & scoring — pure logic, no renderer imports.
+// Mirrors the original: Classic 1pt/HR 10 outs, Arcade escalating HR bonus
+// with Jumbotron/foul-pole bonuses, Duel race to a points target vs CPU,
+// Training endless gentle pitches.
+
+import { SCORING, type ModeId } from "./tuning";
+import { isHomer, type SwingResult } from "./physics";
+
+export interface ModeState {
+  mode: ModeId;
+  score: number;
+  outs: number;
+  streak: number;
+  homeRuns: number;
+  swings: number;
+  hits: number;
+  longestFt: number;
+  /** Duel only. */
+  cpuScore: number;
+  cpuStreak: number;
+  finished: boolean;
+  won: boolean;
+  lastPoints: number;
+  lastNote: string;
+}
+
+export function newModeState(mode: ModeId): ModeState {
+  return {
+    mode, score: 0, outs: 0, streak: 0, homeRuns: 0, swings: 0, hits: 0,
+    longestFt: 0, cpuScore: 0, cpuStreak: 0, finished: false, won: false,
+    lastPoints: 0, lastNote: "",
+  };
+}
+
+const outLimit = (mode: ModeId) =>
+  mode === "classic" ? SCORING.classicOuts : SCORING.arcadeOuts;
+
+/** Apply one resolved swing (or a taken pitch: result = null). */
+export function applySwing(state: ModeState, result: SwingResult | null): ModeState {
+  const s = { ...state, lastPoints: 0, lastNote: "" };
+  if (s.finished) return s;
+  if (result) {
+    s.swings += 1;
+    s.longestFt = Math.max(s.longestFt, result.distanceFt);
+  }
+
+  const homer = result !== null && isHomer(result.kind);
+  const hit = result !== null && result.kind !== "whiff" && result.kind !== "foul";
+
+  if (s.mode === "training") {
+    if (homer) { s.homeRuns += 1; s.streak += 1; s.hits += 1; }
+    else if (hit) { s.hits += 1; s.streak = 0; }
+    else s.streak = 0;
+    s.lastNote = result?.label ?? "Taken pitch";
+    return s;
+  }
+
+  if (s.mode === "classic") {
+    if (homer) {
+      s.score += 1;
+      s.homeRuns += 1;
+      s.hits += 1;
+      s.streak += 1;
+      s.lastPoints = 1;
+    } else {
+      s.outs += 1;
+      s.streak = 0;
+      if (hit) s.hits += 1;
+    }
+    if (s.outs >= outLimit(s.mode)) s.finished = true;
+    return s;
+  }
+
+  // Arcade & Duel share the points model.
+  let points = 0;
+  if (result && hit) {
+    s.hits += 1;
+    points = Math.round(result.distanceFt / 2);
+    if (homer) {
+      s.homeRuns += 1;
+      s.streak += 1;
+      const bonus = SCORING.hrBonusBase * s.streak;
+      points += bonus;
+      s.lastNote = `HR bonus +${bonus}`;
+      if (result.kind === "monster") {
+        points += SCORING.monsterBonus;
+        s.lastNote += ` · Monster +${SCORING.monsterBonus}`;
+      }
+      if (result.hitsJumbotron) {
+        points += SCORING.jumbotronBonus;
+        s.lastNote += ` · Jumbotron +${SCORING.jumbotronBonus}!`;
+      }
+      if (result.hitsFoulPole) {
+        points += SCORING.foulPoleBonus;
+        s.lastNote += ` · Foul pole +${SCORING.foulPoleBonus}!`;
+      }
+    } else {
+      s.streak = 0;
+      s.outs += s.mode === "arcade" ? 1 : 0;
+    }
+  } else {
+    s.streak = 0;
+    if (s.mode === "arcade") s.outs += 1;
+  }
+  s.score += points;
+  s.lastPoints = points;
+
+  if (s.mode === "arcade" && s.outs >= outLimit(s.mode)) s.finished = true;
+  if (s.mode === "duel" && s.score >= SCORING.duelTarget) {
+    s.finished = true;
+    s.won = true;
+  }
+  return s;
+}
+
+/** One CPU at-bat in Duel, resolved on a ticker while you hit. */
+export function cpuAtBat(state: ModeState, cpuSkill = 0.52): ModeState {
+  const s = { ...state };
+  if (s.finished || s.mode !== "duel") return s;
+  const roll = Math.random();
+  if (roll < cpuSkill * 0.55) {
+    s.cpuStreak += 1;
+    const dist = 380 + Math.random() * 110;
+    s.cpuScore += Math.round(dist / 2) + SCORING.hrBonusBase * s.cpuStreak;
+  } else if (roll < cpuSkill + 0.2) {
+    s.cpuStreak = 0;
+    s.cpuScore += Math.round(60 + Math.random() * 140);
+  } else {
+    s.cpuStreak = 0;
+  }
+  if (s.cpuScore >= SCORING.duelTarget) {
+    s.finished = true;
+    s.won = false;
+  }
+  return s;
+}
+
+export const MODE_INFO: Record<ModeId, { name: string; blurb: string }> = {
+  training: { name: "Training", blurb: "Gentle pitches, no outs. Learn the oval, find your timing." },
+  classic: { name: "Classic", blurb: "Fastballs only. 1 point per homer, 10 outs ends it. Gold balls at 9 outs." },
+  arcade: { name: "Arcade", blurb: "Curves, screwballs, changeups. Every hit scores, HR bonus climbs +100 a streak." },
+  duel: { name: "Duel vs CPU", blurb: `Race the CPU slugger to ${SCORING.duelTarget} points. Split-screen ticker, winner takes the Gold Balls.` },
+};

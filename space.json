@@ -1,0 +1,8 @@
+{
+  "description": "A home run derby baseball game inspired by Homerun Battle 3D, with a customizable slugger, multiple modes, and slow-motion replays.",
+  "entry": "client/dist/index.html",
+  "name": "Home Run Battle",
+  "platformVersion": 33,
+  "runtime": "typescript",
+  "slug": "home-run-battle"
+}

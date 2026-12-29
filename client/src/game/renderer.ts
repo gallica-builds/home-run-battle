@@ -388,9 +388,9 @@ function buildRig(): Rig {
   number.rotation.y = Math.PI;
   torso.add(number);
   for (const side of [-1, 1]) {
-    const pad = new THREE.Mesh(new THREE.SphereGeometry(0.105, 16, 12), mats.jersey);
-    pad.scale.set(1.15, 0.9, 1.05);
-    pad.position.set(side * 0.225, 0.52, 0);
+    const pad = new THREE.Mesh(new THREE.SphereGeometry(0.09, 16, 12), mats.jersey);
+    pad.scale.set(1.1, 0.82, 1.0);
+    pad.position.set(side * 0.215, 0.50, 0);
     pad.castShadow = true;
     torso.add(pad);
     const sleeveBand = new THREE.Mesh(new THREE.TorusGeometry(0.082, 0.02, 8, 18), mats.jerseyAccent);
@@ -782,19 +782,19 @@ function mixPoseLag(a: JointPose, b: JointPose, tBody: number, tBat: number): Jo
 // Athletic stance: knees bent, weight centred, hands back at shoulder
 // height, barrel angled back over the rear shoulder.
 const B_STANCE = pose({
-  pelvis: V(-0.98, 0.88, 0.10), chest: V(-0.93, 1.34, 0.05), facing: 0.52,
-  footL: V(-1.08, 0, -0.52), footR: V(-0.84, 0, 0.66),
+  pelvis: V(-0.98, 0.81, 0.08), chest: V(-0.92, 1.29, 0.02), facing: 0.52,
+  footL: V(-1.12, 0, -0.50), footR: V(-0.80, 0, 0.62),
   footYawL: Math.PI - 0.2, footYawR: Math.PI + 0.45,
-  grip: V(-0.86, 1.52, 0.40), batDir: V(-0.34, 0.82, 0.42),
+  grip: V(-0.86, 1.47, 0.40), batDir: V(-0.34, 0.82, 0.42),
   headLook: V(0.15, 0, -1),
 });
 // Load/coil: hips and shoulders turn in, hands drift back, front heel
 // lifts, weight sinks into the back leg.
 const B_LOAD = pose({
-  pelvis: V(-1.0, 0.85, 0.20), chest: V(-0.96, 1.31, 0.14), facing: 0.78,
-  footL: V(-1.08, 0.07, -0.52), footR: V(-0.83, 0, 0.70),
+  pelvis: V(-1.0, 0.79, 0.18), chest: V(-0.95, 1.27, 0.12), facing: 0.78,
+  footL: V(-1.12, 0.07, -0.50), footR: V(-0.79, 0, 0.66),
   footYawL: Math.PI - 0.2, footYawR: Math.PI + 0.45,
-  grip: V(-0.92, 1.58, 0.50), batDir: V(-0.44, 0.78, 0.40),
+  grip: V(-0.92, 1.53, 0.50), batDir: V(-0.44, 0.78, 0.40),
   headLook: V(0.15, 0, -1),
 });
 // Stride + hip fire: front foot plants toward the pitcher, hips start
@@ -1255,13 +1255,13 @@ function buildStadium(): Stadium {
   sun.position.set(-150, 42, -260);
   sun.scale.set(150, 150, 1);
   group.add(sun);
-  const cloudMat = new THREE.MeshBasicMaterial({ color: "#ffffff", transparent: true, opacity: 0.55 });
+  const cloudMat = new THREE.MeshBasicMaterial({ color: "#ffffff", transparent: true, opacity: 0.7 });
   let seed = 99;
   const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
   for (let i = 0; i < 9; i++) {
     const cloud = new THREE.Mesh(new THREE.SphereGeometry(16 + rnd() * 18, 14, 10), cloudMat);
     const ang = (-70 + rnd() * 140) * (Math.PI / 180);
-    cloud.position.set(Math.sin(ang) * 320, 78 + rnd() * 55, -Math.cos(ang) * 320);
+    cloud.position.set(Math.sin(ang) * 320, 46 + rnd() * 42, -Math.cos(ang) * 320);
     cloud.scale.y = 0.28;
     group.add(cloud);
   }
@@ -1279,7 +1279,7 @@ function buildStadium(): Stadium {
   for (const [r0, r1] of [[34, 46], [58, 70], [82, 94]] as [number, number][]) {
     group.add(arcBand(r0, r1, -48, 48, 0.012, mowLight));
   }
-  const mowDark = new THREE.MeshStandardMaterial({ color: "#256b31", roughness: 1, transparent: true, opacity: 0.5 });
+  const mowDark = new THREE.MeshStandardMaterial({ color: "#256b31", roughness: 1, transparent: true, opacity: 0.62 });
   for (let deg = -48; deg < 48; deg += 12) {
     if (Math.round((deg + 48) / 12) % 2 === 0) group.add(arcBand(16, 112, deg, deg + 12, 0.008, mowDark));
   }
@@ -1296,7 +1296,7 @@ function buildStadium(): Stadium {
   const rubber = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.05, 0.16), std("#f8fafc", 0.8));
   rubber.position.copy(vis(0, 0.35, FIELD.moundZ));
   group.add(rubber);
-  const homeCircle = new THREE.Mesh(new THREE.CircleGeometry(1.25, 28), dirtMat);
+  const homeCircle = new THREE.Mesh(new THREE.CircleGeometry(1.05, 28), dirtMat);
   homeCircle.rotation.x = -Math.PI / 2;
   homeCircle.position.y = 0.03;
   homeCircle.receiveShadow = true;
@@ -1446,10 +1446,10 @@ function buildStadium(): Stadium {
     const tier = Math.floor(rnd() * 4);
     const r = 118 + tier * 8.5 + rnd() * 6;
     const pos = vis(Math.sin(rad) * r, 0, Math.cos(rad) * r);
-    const y = 8.4 + tier * 5.4 + rnd() * 1.7;
+    const y = 7.9 + tier * 5.4 + rnd() * 3.1;
     dummy.position.set(pos.x, y, pos.z);
     dummy.rotation.y = -rad + (rnd() - 0.5) * 0.4;
-    const s = 0.9 + rnd() * 0.35;
+    const s = 1.0 + rnd() * 0.4;
     dummy.scale.set(s, s, s);
     dummy.updateMatrix();
     crowd.setMatrixAt(i, dummy.matrix);
@@ -1591,14 +1591,14 @@ function buildStadium(): Stadium {
     group.add(headBox);
     const lamps = new THREE.Mesh(
       new THREE.PlaneGeometry(8, 2.5),
-      new THREE.MeshBasicMaterial({ color: "#fff6d8" }),
+      new THREE.MeshBasicMaterial({ color: "#ffe9b8" }),
     );
     const normal = V(Math.sin(-rad), 0, Math.cos(-rad));
     lamps.position.set(pos.x, 37, pos.z).addScaledVector(normal, 0.46);
     lamps.rotation.y = -rad;
     group.add(lamps);
     const sprite = new THREE.Sprite(new THREE.SpriteMaterial({
-      map: glow, color: "#fff2c8", transparent: true, opacity: 0.5, depthWrite: false,
+      map: glow, color: "#fff2c8", transparent: true, opacity: 0.38, depthWrite: false,
     }));
     sprite.position.set(pos.x, 37, pos.z);
     sprite.scale.set(30, 30, 1);
@@ -2011,8 +2011,8 @@ export class Renderer {
         break;
       }
       case "customize": {
-        targetPos = V(0.35, 1.42, portrait ? 4.5 : 4.4);
-        targetLook = V(-0.92, 0.92, 0);
+        targetPos = V(0.35, 1.55, portrait ? 5.3 : 4.8);
+        targetLook = V(-0.92, 0.42, 0);
         cut = modeChanged;
         break;
       }

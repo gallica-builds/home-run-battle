@@ -53,6 +53,10 @@ export interface SwingResult {
   label: string;
   /** Item-ball type this swing was taken on (double/life/gold). */
   pitchType: PitchType;
+  /** Multi ball: how many of the three were barrelled (1 otherwise). */
+  multiCount: number;
+  /** Target ball struck dead centre. */
+  bullseye: boolean;
 }
 
 export interface SwingInput {
@@ -150,12 +154,36 @@ function poleHit(f: FlightState, stadium: StadiumConfig): boolean {
 export function resolveSwing(input: SwingInput): SwingResult {
   const { aimX, aimY, timingSec, power, contact, pitch } = input;
   const stadium = input.stadium ?? DEFAULT_STADIUM;
-  const dx = aimX - pitch.targetX; // oval vs ball, horizontal
-  const dy = aimY - pitch.targetY; // oval vs ball, vertical
+  const rawDx = aimX - pitch.targetX; // oval vs ball, horizontal
+  const rawDy = aimY - pitch.targetY; // oval vs ball, vertical
+  // Magnet ball bends to the bat: aim error is forgiven by nearly half.
+  const pull = pitch.type === "magnetball" ? 0.55 : 1;
+  const dx = rawDx * pull;
+  const dy = rawDy * pull;
   const aimError = Math.hypot(dx, dy * 0.92);
+  const bullseye = pitch.type === "targetball" &&
+    Math.hypot(rawDx, rawDy * 0.92) <= 0.2;
 
-  // Contact stat widens both windows; gold balls are easier to square up.
-  const windowScale = 1 + (contact - 10) * 0.03 + (pitch.type === "goldball" ? 0.35 : pitch.type === "doubleball" || pitch.type === "lifeball" ? 0.18 : 0);
+  // Contact stat widens both windows; special balls bend the window:
+  // assists (giant/moon/gold) are easy to square up, risk balls
+  // (tiny/rocket/heavy/ghost) shrink it.
+  const itemWindow =
+    pitch.type === "giantball" ? 0.42
+    : pitch.type === "goldball" ? 0.35
+    : pitch.type === "moonball" ? 0.28
+    : pitch.type === "freezeball" ? 0.24
+    : pitch.type === "doubleball" || pitch.type === "lifeball" ||
+      pitch.type === "fireball" || pitch.type === "bombball" ? 0.18
+    : pitch.type === "multiball" ? 0.12
+    : pitch.type === "magnetball" ? 0.1
+    : pitch.type === "targetball" ? 0.08
+    : pitch.type === "ghostball" ? -0.04
+    : pitch.type === "heavyball" ? -0.06
+    : pitch.type === "twisterball" ? -0.1
+    : pitch.type === "rocketball" ? -0.14
+    : pitch.type === "tinyball" ? -0.24
+    : 0;
+  const windowScale = 1 + (contact - 10) * 0.03 + itemWindow;
   const contactRadius = SWING.contactRadius * windowScale;
   const timingWindow = SWING.timingWindowSec * windowScale;
   const timingMs = Math.round(timingSec * 1000);
@@ -165,6 +193,7 @@ export function resolveSwing(input: SwingInput): SwingResult {
     kind: "whiff", quality: 0, distanceFt: 0, sprayDeg: 0, launchDeg: 0,
     exitMph: 0, hitsJumbotron: false, hitsFoulPole: false, hitsWall: false,
     timingMs, timingLabel, label, pitchType: pitch.type,
+    multiCount: 1, bullseye: false,
   });
 
   if (Math.abs(timingSec) > timingWindow) {
@@ -184,6 +213,7 @@ export function resolveSwing(input: SwingInput): SwingResult {
       sprayDeg: side * (52 + Math.random() * 10), launchDeg: 18,
       exitMph: 58, hitsJumbotron: false, hitsFoulPole: false,
       hitsWall: false, timingMs, timingLabel, pitchType: pitch.type,
+      multiCount: 1, bullseye: false,
       label: "Foul — clipped it out of bounds",
     };
   }
@@ -218,7 +248,30 @@ export function resolveSwing(input: SwingInput): SwingResult {
   // quality is the multiplier that matters. Gold ball = livelier.
   const pitchMph = pitchSpeedMph(pitch);
   const batSpeedMph = 69.5 + (power - 10) * 0.55;
-  const maxExit = batSpeedMph * 1.29 + pitchMph * 0.16 + (pitch.type === "goldball" ? 7 : pitch.type === "doubleball" || pitch.type === "lifeball" ? 3 : 0);
+  const itemExit =
+    pitch.type === "heavyball"
+      // Iron: only near-perfect contact carries it — then it flies
+      // forever. Anything less and it dies off the bat.
+      ? (quality >= 0.8 ? 13 : quality >= 0.62 ? 2 : -11)
+    : pitch.type === "tinyball" ? (quality >= 0.75 ? 10 : 2)
+    : pitch.type === "rocketball" ? (quality >= 0.7 ? 9 : 3)
+    : pitch.type === "goldball" ? 7
+    : pitch.type === "ghostball" ? 6
+    : pitch.type === "targetball" ? (bullseye ? 6 : 2)
+    : pitch.type === "fireball" ? 5
+    : pitch.type === "bombball" ? 4
+    : pitch.type === "twisterball" ? 4
+    : pitch.type === "doubleball" || pitch.type === "lifeball" ||
+      pitch.type === "freezeball" || pitch.type === "multiball" ||
+      pitch.type === "giantball" ? 3
+    : pitch.type === "magnetball" ? 2
+    : pitch.type === "moonball" ? -2 // floaty, but you had all day
+    : 0;
+  // Multi ball: barrel quality decides how many of the three you crush.
+  const multiCount = pitch.type === "multiball"
+    ? (quality >= 0.88 ? 3 : quality >= 0.68 ? 2 : 1)
+    : 1;
+  const maxExit = batSpeedMph * 1.29 + pitchMph * 0.16 + itemExit;
   const exitMph = clamp(48 + Math.pow(quality, 1.05) * (maxExit - 48), 30, 120);
 
   const sim = simulate(exitMph, launchDeg, sprayDeg, stadium);
@@ -258,6 +311,13 @@ export function resolveSwing(input: SwingInput): SwingResult {
     label = "Base hit!";
   }
 
+  if (bullseye && (kind === "homer" || kind === "monster")) label = "🎯 BULLSEYE!";
+  else if (pitch.type === "multiball" && multiCount === 3 &&
+    (kind === "homer" || kind === "monster")) label = "🔱 TRIPLE CRUSH!";
+  else if (pitch.type === "heavyball" && (kind === "homer" || kind === "monster")) {
+    label = "🪨 HEAVY — CRUSHED!";
+  }
+
   return {
     kind, quality, distanceFt, sprayDeg, launchDeg,
     // Exact (unrounded) so the animated flight retraces the scored
@@ -267,6 +327,7 @@ export function resolveSwing(input: SwingInput): SwingResult {
     hitsFoulPole: sim.hitsFoulPole,
     hitsWall: sim.hitsWall,
     timingMs, timingLabel, label, pitchType: pitch.type,
+    multiCount, bullseye,
   };
 }
 

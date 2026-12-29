@@ -518,3 +518,138 @@ export function wallThud() {
   burst(240, 1, 0.4, 0.22, "lowpass");
   tone(120, 0.28, 0.25, "sine", 70);
 }
+
+/** Critical-shot sting — rising synth sweep + sparkle, bigger by tier.
+ *  Fires at contact the moment a critical trigger is met, so the
+ *  player hears WHY the replay is coming before it starts. */
+export function criticalSting(tier: number) {
+  if (!ctx || muted) return;
+  const base = 660 + tier * 110;
+  tone(base, 0.09, 0.5, "sawtooth", base * 2);
+  tone(base * 1.5, 0.06, 0.55, "triangle", base * 3);
+  setTimeout(() => tone(base * 2, 0.08, 0.4, "square", base * 2.5), 90);
+  if (tier >= 2) setTimeout(() => organSting(), 140);
+  if (tier >= 3) {
+    setTimeout(() => fireworksPop(), 220);
+    setTimeout(() => fireworksPop(), 480);
+  }
+  burst(5200, 1.2, 0.05 + tier * 0.02, 0.5, "highpass");
+}
+
+/** Item-ball homer effects — each ball sounds like what it does. */
+export function itemBallFx(kind: string) {
+  if (!ctx || muted) return;
+  switch (kind) {
+    case "fireball":
+      burst(700, 0.7, 0.32, 0.7, "lowpass"); // whoosh of flame
+      tone(220, 0.14, 0.6, "sawtooth", 880);
+      break;
+    case "bombball":
+      burst(120, 0.6, 0.65, 0.9, "lowpass"); // deep boom
+      tone(64, 0.5, 0.9, "sine", 32);
+      setTimeout(() => burst(2800, 1, 0.12, 0.5, "highpass"), 60);
+      break;
+    case "freezeball":
+      tone(1568, 0.08, 0.7, "sine", 2349); // ice shimmer up
+      tone(2093, 0.06, 0.8, "triangle", 3136);
+      burst(6400, 2, 0.05, 0.6, "highpass");
+      break;
+    case "twisterball":
+      burst(480, 3, 0.2, 0.8); // swirling wind band
+      tone(392, 0.07, 0.7, "triangle", 1175);
+      break;
+    case "doubleball":
+      coinChime();
+      setTimeout(() => coinChime(), 130);
+      break;
+    case "lifeball":
+      tone(523.25, 0.08, 0.4, "triangle");
+      setTimeout(() => tone(783.99, 0.08, 0.5, "triangle"), 120);
+      break;
+    case "heavyball":
+      burst(90, 0.6, 0.7, 0.95, "lowpass"); // iron clang-boom
+      tone(58, 0.6, 0.95, "sine", 30);
+      tone(1244, 0.18, 0.4, "triangle", 932);
+      break;
+    case "ghostball":
+      tone(1174, 0.1, 0.7, "sine", 587); // spooky slide down…
+      setTimeout(() => tone(1568, 0.08, 0.8, "sine", 2349), 110); // …and back
+      break;
+    case "multiball":
+      coinChime();
+      setTimeout(() => coinChime(), 100);
+      setTimeout(() => coinChime(), 200);
+      break;
+    case "magnetball":
+      tone(330, 0.12, 0.6, "sawtooth", 990); // zap pull
+      burst(2400, 2, 0.08, 0.4, "highpass");
+      break;
+    case "rocketball":
+      burst(900, 0.8, 0.4, 0.85, "lowpass"); // launch roar
+      tone(196, 0.16, 0.7, "sawtooth", 1568);
+      break;
+    case "moonball":
+      tone(784, 0.1, 0.9, "sine", 1046); // dreamy float
+      setTimeout(() => tone(1046, 0.08, 1, "triangle", 1318), 140);
+      break;
+    case "giantball":
+      burst(300, 1, 0.3, 0.7, "lowpass"); // beach-ball boing
+      tone(262, 0.14, 0.5, "triangle", 523);
+      break;
+    case "tinyball":
+      tone(2093, 0.06, 0.35, "square", 3136); // pinpoint ping
+      setTimeout(() => coinChime(), 90);
+      break;
+    case "targetball":
+      tone(1568, 0.07, 0.5, "square"); // bullseye ding-ding
+      setTimeout(() => tone(2093, 0.07, 0.65, "square"), 90);
+      setTimeout(() => tone(2637, 0.07, 0.8, "square"), 180);
+      break;
+    default:
+      break;
+  }
+}
+
+/** Release cue for a special ball — a short signature sound as it
+ *  leaves the hand, paired with the hint chip, so ears learn the
+ *  roster too. Quiet: it must not mask the pitch read. */
+export function specialCue(kind: string) {
+  if (!ctx || muted) return;
+  switch (kind) {
+    case "heavyball": tone(82, 0.14, 0.45, "sine", 55); break;
+    case "ghostball": tone(1318, 0.08, 0.55, "sine", 880); break;
+    case "multiball":
+      tone(988, 0.06, 0.3, "triangle");
+      setTimeout(() => tone(1318, 0.06, 0.3, "triangle"), 70);
+      setTimeout(() => tone(1760, 0.06, 0.35, "triangle"), 140);
+      break;
+    case "magnetball": tone(440, 0.1, 0.4, "sawtooth", 880); break;
+    case "rocketball": burst(1400, 1.2, 0.16, 0.5); break;
+    case "moonball": tone(659, 0.09, 0.8, "sine", 784); break;
+    case "giantball": tone(196, 0.12, 0.5, "triangle", 262); break;
+    case "tinyball": tone(2637, 0.05, 0.25, "square"); break;
+    case "targetball":
+      tone(1568, 0.06, 0.3, "square");
+      setTimeout(() => tone(1568, 0.06, 0.3, "square"), 110);
+      break;
+    case "goldball": coinChime(); break;
+    case "bombball": tone(98, 0.12, 0.4, "sine", 65); break;
+    case "freezeball": tone(2093, 0.06, 0.5, "sine", 2637); break;
+    case "fireball": burst(800, 0.8, 0.18, 0.45, "lowpass"); break;
+    case "twisterball": burst(520, 3, 0.22, 0.5); break;
+    case "doubleball":
+      tone(1318, 0.06, 0.3, "square");
+      setTimeout(() => tone(1318, 0.06, 0.3, "square"), 90);
+      break;
+    case "lifeball": tone(784, 0.08, 0.45, "triangle"); break;
+    default: break;
+  }
+}
+
+/** Bullpen change — short organ walk-up for the new arm. */
+export function bullpenSting() {
+  if (!ctx || muted) return;
+  [392, 523.25, 659.25].forEach((f, i) => {
+    setTimeout(() => tone(f, 0.05, 0.45, "triangle"), i * 150);
+  });
+}

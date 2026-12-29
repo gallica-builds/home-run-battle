@@ -13,7 +13,15 @@ import {
   CATALOG, CATEGORIES, DEFAULT_SLUGGER, activeSets, batShapeFor, elementFor, findItem, setOfItem,
   sluggerStats, type Category, type Item,
 } from "../../server/src/catalog";
-import { FIELD, FEEL, PITCH_LABEL, SCORING, SWING, type ModeId } from "./game/tuning";
+import {
+  FIELD, FEEL, ITEM_BALL_HELP, PITCH_LABEL, SCORING, SPECIAL_HINTS, SWING, isItemBall,
+  type ModeId, type PitchType, type SpecialHint,
+} from "./game/tuning";
+import { PITCHERS, nextPitcher, pitcherById, type Pitcher } from "./game/pitchers";
+import {
+  CRITICAL_RULES, evaluateCritical, pickReplayPackage,
+  type CriticalVerdict, type ReplayFx, type ReplayPackage,
+} from "./game/critical";
 import { nextPitch, pitchPosition, type Pitch, type TrainingOptions } from "./game/pitches";
 import {
   isHomer, launchFlight, pitchSpeedMph, resolveSwing, stepFlight,
@@ -91,6 +99,31 @@ const BODY_SCALE: Record<string, [number, number]> = {
   "body-compact": [0.94, 0.9],
   "body-heavy": [1.32, 1.03],
 };
+
+/** Uniform look for whoever is on the mound (bullpen identity). */
+function pitcherLookFrom(pitcher: Pitcher): Look {
+  const build: Record<string, [number, number]> = {
+    overhand: [1, 1], sidearm: [1.14, 0.96], highkick: [0.94, 1.12],
+    knuckle: [0.9, 1.02], stretch: [0.97, 1.0],
+  };
+  const [bodyW, bodyH] = build[pitcher.delivery] ?? [1, 1];
+  return {
+    skin: pitcher.skin, hairStyle: "hair-buzz", hairColor: "#14141a", face: "face-focus",
+    jersey: pitcher.jersey, jerseyAccent: pitcher.accent, jerseyPattern: "pinstripe",
+    pants: "#e8ecf2", pantsAccent: pitcher.jersey, pantsPattern: "pinstripe",
+    cleats: "#1c1c22", cleatsAccent: pitcher.accent, cleatsPattern: "stripe",
+    glasses: "glasses-none", eyePatch: "patch-none",
+    helmet: pitcher.jersey, helmetAccent: pitcher.accent, helmetPattern: "stripe",
+    bat: "#c98a4b", batAccent: "#8a5a2b", batPattern: "woodgrain",
+    gloves: pitcher.jersey, glovesAccent: pitcher.accent, glovesPattern: "stripe",
+    wristbands: "transparent", wristbandsAccent: pitcher.accent, wristbandsPattern: "hoops",
+    sleeves: pitcher.jersey, sleevesAccent: pitcher.accent, sleevesPattern: "solid",
+    tape: "#18181b", tapeAccent: "#f8fafc", tapePattern: "solid",
+    jerseyNumber: pitcher.number, nameplate: "",
+    facialHair: "fh-none", helmetStyle: "helmet-blue", batShape: "bat-wood",
+    bodyW, bodyH, sponsor: "",
+  };
+}
 
 const ELEMENT_BURST: Record<string, string[]> = {
   fire: ["#ff6a1a", "#ffb03a", "#e63946", "#fff3c4"],
@@ -199,8 +232,16 @@ export function App() {
   const [replaying, setReplaying] = useState(false);
   const [calledShot, setCalledShotUi] = useState<-1 | 0 | 1 | null>(null);
   const [popups, setPopups] = useState<Bonus[]>([]);
-  const [fx, setFx] = useState<{ id: number; kind: "flash" | "perfect" | "hr" } | null>(null);
+  const [fx, setFx] = useState<{ id: number; kind: ReplayFx | string } | null>(null);
+  /** Animated special-ball telegraph chip (icon + succinct hint). */
+  const [specialHint, setSpecialHint] = useState<(SpecialHint & { id: number; type: PitchType }) | null>(null);
+  const specialHintRef = useRef(specialHint);
+  specialHintRef.current = specialHint;
   const [replayDist, setReplayDist] = useState(0);
+  const [showHelp, setShowHelp] = useState(false);
+  const [pitcherUi, setPitcherUi] = useState<Pitcher>(PITCHERS[0] as Pitcher);
+  const [gripUi, setGripUi] = useState(false);
+  const [replayInfo, setReplayInfo] = useState<{ name: string; reasons: string[]; tier: number } | null>(null);
   const popupTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const showPopups = useCallback((bonuses: Bonus[]) => {
     if (bonuses.length === 0) return;
@@ -255,7 +296,15 @@ export function App() {
     customizeSwingT: -1,
     pendingBonuses: [] as Bonus[],
     replayFinalePlayed: false,
+    pitcher: PITCHERS[0] as Pitcher,
+    pitchesThrown: 0,
+    windupDur: 0.62,
+    critical: null as CriticalVerdict | null,
+    replayPackage: null as ReplayPackage | null,
+    lastReplayPackageId: "",
+    forcedPitch: null as PitchType | null,
     tiltBase: null as { gamma: number; beta: number } | null,
+    gripCam: false,
   });
 
   const invalidate = useCallback(
@@ -305,6 +354,21 @@ export function App() {
     }
   }, []);
 
+  /** Critical-shot ring burst at the plate — a shockwave of sparks. */
+  const ringBurst = useCallback((colors: string[], n: number) => {
+    const e = engine.current;
+    for (let i = 0; i < n; i++) {
+      const ang = (i / n) * Math.PI * 2;
+      e.particles.push({
+        x: 0, y: 1.05, z: 0.3,
+        vx: Math.cos(ang) * 4.6, vy: Math.sin(ang) * 2.6 + 1.6, vz: Math.sin(ang) * 4.6,
+        life: 0.9 + Math.random() * 0.5, maxLife: 1.4,
+        color: colors[i % colors.length] ?? "#ffc61a",
+        size: 1.4 + Math.random(), gravity: 2.4,
+      });
+    }
+  }, []);
+
   const finishGame = useCallback(() => {
     const e = engine.current;
     if (!e.state || e.recorded) return;
@@ -328,25 +392,45 @@ export function App() {
   const startPitch = useCallback(() => {
     const e = engine.current;
     if (!e.state) return;
+    // Bullpen: a fresh arm every 9 pitches, announced with his
+    // scouting report — new hand, delivery, repertoire and release.
+    let bullpenNote = "";
+    if (e.pitchesThrown > 0 && e.pitchesThrown % 9 === 0) {
+      e.pitcher = nextPitcher(e.pitcher.id);
+      setPitcherUi(e.pitcher);
+      bullpenNote = `Bullpen: ${e.pitcher.name} takes over`;
+      sfx.bullpenSting();
+    }
+    e.pitchesThrown += 1;
     const difficulty = e.mode === "duel" ? 1.06 : e.mode === "arcade" ? 1 + e.state.outs * 0.012 : 1;
-    e.pitch = nextPitch(e.mode, e.state.outs, e.state.streak, difficulty, trainingRef.current);
+    e.pitch = e.forcedPitch
+      ? nextPitch("training", 0, 0, 1, { pitch: e.forcedPitch, speed: 1 }, e.pitcher)
+      : nextPitch(e.mode, e.state.outs, e.state.streak, difficulty, trainingRef.current, e.pitcher);
+    e.forcedPitch = null;
     e.phase = "windup";
     e.phaseT = 0;
     e.windupT = 0;
+    e.windupDur = 0.62 * e.pitcher.tempo;
     e.pitcherT = 0;
     e.swingT = -1;
     e.pending = null;
     e.flight = null;
     e.trail = [];
+    e.critical = null;
     e.replayDone = false;
     e.replayShot = -1;
     e.replayLaunched = false;
-    const special = e.pitch.type === "goldball" || e.pitch.type === "doubleball" || e.pitch.type === "lifeball";
-    setPitchLabel(special ? PITCH_LABEL[e.pitch.type] : "");
-    setBanner(special ? {
-      title: PITCH_LABEL[e.pitch.type].split(" — ")[0] as string,
-      sub: PITCH_LABEL[e.pitch.type].split(" — ")[1] ?? "Hunt it!",
-      tone: "gold",
+    const special = isItemBall(e.pitch.type);
+    setPitchLabel(special ? PITCH_LABEL[e.pitch.type].split(" — ")[0] as string : "");
+    // Telegraph: animated hint chip + screen-edge effect in the
+    // ball's colour, up before the windup even finishes.
+    const hint = special ? SPECIAL_HINTS[e.pitch.type] : undefined;
+    setSpecialHint(hint ? { ...hint, id: Date.now(), type: e.pitch.type } : null);
+    if (special) setFx({ id: Date.now(), kind: `ball-${e.pitch.type}` });
+    setBanner(special ? null : bullpenNote ? {
+      title: bullpenNote,
+      sub: `${e.pitcher.hand === "L" ? "Left-handed" : "Right-handed"} · ${e.pitcher.blurb}`,
+      tone: "white",
     } : null);
     // The crowd hushes as the pitcher comes set — anticipation.
     sfx.crowdHush(true);
@@ -367,6 +451,7 @@ export function App() {
   const resolvePlay = useCallback((result: SwingResult | null) => {
     const e = engine.current;
     if (!e.state) return;
+    setSpecialHint(null);
     e.state = applySwing(e.state, result);
     e.lastResult = result;
     if (e.mode === "duel") e.state = cpuAtBat(e.state);
@@ -377,8 +462,17 @@ export function App() {
       e.phase = "flight";
       e.phaseT = 0;
       const homer = isHomer(result.kind);
-      const perfect = Math.abs(result.timingMs) <= 25 && result.quality >= 0.85;
+      const perfect = Math.abs(result.timingMs) <= SWING.perfectTimingMs && result.quality >= SWING.perfectQuality;
       e.perfectTiming = perfect && homer;
+      // Critical shot? Evaluated at contact so the callout, sting and
+      // effects fire immediately — the player knows WHY the replay is
+      // coming before the ball even lands (rules in critical.ts).
+      const critical = evaluateCritical(result, {
+        streak: e.state.streak,
+        calledShotHit: e.state.lastCalledShotHit,
+        cycleCompleted: e.state.lastCycleCompleted,
+      });
+      e.critical = critical;
       const grade = perfect ? "PERFECT TIMING" : result.quality >= 0.88 ? "Barrelled" : result.quality >= 0.72 ? "Solid contact" : result.quality >= 0.5 ? "Contact" : "Weak contact";
       // Why an out happened, always explicit — derby rules confuse
       // otherwise: in Classic anything that isn't a homer is an out;
@@ -392,13 +486,35 @@ export function App() {
             ? `Foul ball — out ${e.state.outs} of ${SCORING.arcadeOuts}`
             : "";
       const combo = homer && e.state.streak >= 2 ? `COMBO ×${e.state.streak} · bat ignited — next HR bonus grows` : "";
-      e.pendingBonuses = e.state.lastBonuses;
-      setFx({ id: Date.now(), kind: perfect && homer ? "perfect" : homer ? "hr" : "flash" });
+      e.pendingBonuses = critical.critical
+        ? [{ label: "⚡ CRITICAL!", detail: critical.reasons.join(" · "), points: 0 }, ...e.state.lastBonuses]
+        : e.state.lastBonuses;
+      const element = elementFor(profileRef.current?.slugger ?? DEFAULT_SLUGGER);
+      setFx({
+        id: Date.now(),
+        kind: homer && isItemBall(result.pitchType) ? `ball-${result.pitchType}`
+          : result.pitchType === "fireball" && homer ? "fire"
+          : result.pitchType === "freezeball" && homer ? "ice"
+          : critical.critical ? (critical.tier >= 2 ? "critical" : "perfect")
+          : perfect && homer ? "perfect"
+          : homer ? (element === "fire" ? "fire" : element === "ice" ? "ice" : element === "lightning" ? "electric" : "hr")
+          : "flash",
+      });
+      if (critical.critical) {
+        sfx.criticalSting(critical.tier);
+        sfx.vibrate(critical.tier >= 3 ? [50, 40, 90] : [40, 30, 60]);
+        e.shake = Math.max(e.shake, 6 + critical.tier * 3);
+        ringBurst(
+          ELEMENT_BURST[element] ?? ["#ffc61a"],
+          26 + critical.tier * 14,
+        );
+      }
+      if (homer && isItemBall(result.pitchType)) sfx.itemBallFx(result.pitchType);
       if (result.distanceFt > 330 && !homer) sfx.crowdGasp();
       if (homer && e.state.streak >= 2) sfx.crowdRhythm(e.state.streak);
       setBanner({
-        title: perfect && homer ? "PERFECT!" : result.label,
-        sub: `${result.distanceFt} ft · ${Math.round(result.exitMph)} mph · ${grade} (${result.timingMs > 0 ? "+" : ""}${result.timingMs} ms)${e.state.lastPoints ? ` · +${e.state.lastPoints}` : ""}${combo ? `\n${combo}` : ""}${e.state.lastNote ? `\n${e.state.lastNote}` : ""}${outReason ? `\n${outReason}` : ""}`,
+        title: critical.critical ? "⚡ CRITICAL!" : perfect && homer ? "PERFECT!" : result.label,
+        sub: `${critical.critical ? `${critical.reasons.join(" · ")}\n` : ""}${result.distanceFt} ft · ${Math.round(result.exitMph)} mph · ${grade} (${result.timingMs > 0 ? "+" : ""}${result.timingMs} ms)${e.state.lastPoints ? ` · +${e.state.lastPoints}` : ""}${combo ? `\n${combo}` : ""}${e.state.lastNote ? `\n${e.state.lastNote}` : ""}${outReason ? `\n${outReason}` : ""}`,
         tone: homer ? "gold" : result.kind === "foul" ? "red" : "white",
       });
       // Crowd reacts to what actually happened: roar for a homer
@@ -443,12 +559,13 @@ export function App() {
             : e.state.mode === "duel" ? "CPU is still hitting…" : "Watch it all the way in",
         tone: "red",
       });
+      if (e.state.lastBonuses.length > 0) showPopups(e.state.lastBonuses);
       e.phase = "between";
       e.phaseT = -0.16; // brief banner beat, then the next pitch
     }
     if (result?.kind === "foul") showPopups(e.state.lastBonuses);
     syncHud();
-  }, [burst, showPopups, syncHud]);
+  }, [burst, ringBurst, showPopups, syncHud]);
 
   const swing = useCallback((atMs: number = performance.now()) => {
     const e = engine.current;
@@ -510,6 +627,10 @@ export function App() {
     sfx.setCrowdDensity(mode === "training" ? 0.1 : mode === "classic" ? 0.55 : 1);
     const e = engine.current;
     e.mode = mode;
+    e.pitcher = PITCHERS[Math.floor(Math.random() * PITCHERS.length)] ?? (PITCHERS[0] as Pitcher);
+    e.pitchesThrown = 0;
+    e.critical = null;
+    setPitcherUi(e.pitcher);
     const slugger = profileRef.current?.slugger ?? DEFAULT_SLUGGER;
     const effects = activeSets(slugger).filter((x) => x.active).map((x) => x.set.id);
     e.state = newModeState(mode, effects);
@@ -580,7 +701,9 @@ export function App() {
           if (e.swingT > 0.95) e.swingT = -1;
         }
         if (e.pitcherT >= 0) {
-          e.pitcherT += rawDt;
+          // Pose timeline is tempo-normalised: Heat's high kick takes
+          // longer, Sidewinder is quick to the plate.
+          e.pitcherT += rawDt / e.pitcher.tempo;
           if (e.pitcherT > 1.7) e.pitcherT = -1;
         }
         if (e.customizeSwingT >= 0) {
@@ -598,13 +721,14 @@ export function App() {
               if (e.phaseT > 0.34) startPitch();
               break;
             case "windup":
-              e.windupT = clamp(e.phaseT / 0.62, 0, 1);
-              if (e.phaseT >= 0.62) {
+              e.windupT = clamp(e.phaseT / e.windupDur, 0, 1);
+              if (e.phaseT >= e.windupDur) {
                 e.phase = "pitch";
                 e.phaseT = 0;
                 e.windupT = -1;
                 e.pitchStartAt = now;
-                if (e.pitch) setPitchLabel(e.pitch.type === "goldball" || e.pitch.type === "doubleball" || e.pitch.type === "lifeball" ? `${PITCH_LABEL[e.pitch.type].split(" — ")[0]} · ${pitchSpeedMph(e.pitch)} mph` : `${pitchSpeedMph(e.pitch)} mph`);
+                if (e.pitch && isItemBall(e.pitch.type)) sfx.specialCue(e.pitch.type);
+                if (e.pitch) setPitchLabel(isItemBall(e.pitch.type) ? `${PITCH_LABEL[e.pitch.type].split(" — ")[0]} · ${pitchSpeedMph(e.pitch)} mph` : `${pitchSpeedMph(e.pitch)} mph`);
               }
               break;
             case "pitch": {
@@ -645,6 +769,7 @@ export function App() {
               // behind-the-board finale. Tap skips at any point.
               let stepScale: number = FEEL.flightTimeScale;
               if (e.phase === "replay") {
+                const pkg = e.replayPackage;
                 e.replayT += rawDt;
                 // Slow-mo swing through contact and into the wrap.
                 e.swingT = Math.min(0.6, e.replayT * 0.22);
@@ -655,26 +780,29 @@ export function App() {
                   sfx.batCrack(1, e.lastResult?.kind ?? "homer");
                   sfx.crowdGasp();
                   e.shake = Math.max(e.shake, 4);
-                  setFx({ id: Date.now(), kind: "perfect" });
+                  setFx({ id: Date.now(), kind: pkg?.shots[0].fx ?? "perfect" });
                 }
                 const z = e.flight?.z ?? 0;
+                const contactHold = pkg?.contactHold ?? 1.05;
                 const nextShot =
-                  e.replayT < 1.05 ? 0 : z < 58 ? 1 : z < 92 ? 2 : 3;
+                  e.replayT < contactHold ? 0 : z < 58 ? 1 : z < 92 ? 2 : 3;
                 if (nextShot !== e.replayShot) {
                   e.replayShot = nextShot;
                   e.replayShotAt = e.replayT;
+                  // Each cut fires its package's screen effect.
+                  const shotFx = pkg?.shots[nextShot]?.fx;
+                  if (shotFx) setFx({ id: Date.now(), kind: shotFx });
                   if (nextShot === 1) sfx.swingWhoosh();
                   if (nextShot === 3 && !e.replayFinalePlayed) {
                     e.replayFinalePlayed = true;
                     sfx.crowdRoar(0.95, 3.6);
                   }
                 }
-                // Speed ramps: slow-mo orbit at contact, whip-fast
-                // through the pan, slow again as it clears the wall.
-                stepScale = e.replayShot === 0 ? FEEL.slowMoFactor
-                  : e.replayShot === 1 ? 1.95
-                  : e.replayShot === 2 ? 1.5
-                  : z > 104 ? 0.42 : 1.05;
+                // Speed ramp from the package: freeze-frame contact,
+                // whip-fast pan, slow again as it clears the wall —
+                // the exact curve differs per package.
+                stepScale = pkg?.shots[e.replayShot]?.speed ?? FEEL.slowMoFactor;
+                if (e.replayShot === 3 && z > 104) stepScale = Math.min(stepScale, 0.42);
                 if (e.flight) {
                   const d = Math.round(Math.hypot(e.flight.x, e.flight.z) * 3.281);
                   setReplayDist((prev) => (Math.abs(prev - d) >= 2 ? d : prev));
@@ -729,13 +857,19 @@ export function App() {
                 const done = !e.flight || e.flight.landed || e.phaseT > 4.2;
                 if (done) {
                   const r = e.lastResult;
-                  const s = e.state;
                   if (e.pendingBonuses.length > 0) { showPopups(e.pendingBonuses); e.pendingBonuses = []; }
-                  const wantsReplay = r !== null && isHomer(r.kind) && !e.replayDone &&
-                    (e.perfectTiming || r.hitsJumbotron || r.hitsFoulPole || r.kind === "monster" ||
-                      r.distanceFt >= SWING.replayMinFt || (s?.streak ?? 0) >= SWING.replayStreak);
+                  const wantsReplay = r !== null && !e.replayDone &&
+                    (e.critical?.critical ?? false);
                   if (wantsReplay && r) {
                     e.replayDone = true;
+                    const pkg = pickReplayPackage(e.lastReplayPackageId);
+                    e.replayPackage = pkg;
+                    e.lastReplayPackageId = pkg.id;
+                    setReplayInfo({
+                      name: pkg.name,
+                      reasons: e.critical?.reasons ?? [],
+                      tier: e.critical?.tier ?? 1,
+                    });
                     e.flight = null;
                     e.trail = [];
                     e.replayT = 0;
@@ -751,8 +885,8 @@ export function App() {
                     e.phaseT = 0;
                     setReplaying(true);
                     setBanner({
-                      title: e.perfectTiming ? "PERFECT TIMING" : "REPLAY",
-                      sub: `${r.distanceFt} ft · ${r.timingMs > 0 ? "+" : ""}${r.timingMs} ms — tap to skip`,
+                      title: "⚡ CRITICAL REPLAY",
+                      sub: `${e.critical?.reasons.join(" · ") ?? ""}\n${pkg.name} director · ${r.distanceFt} ft — tap to skip`,
                       tone: "gold",
                     });
                   } else {
@@ -763,7 +897,7 @@ export function App() {
                 const landed = e.flight?.landed ?? false;
                 const done =
                   (landed && e.replayT - e.replayShotAt > 0.55) ||
-                  e.replayT > 4.8;
+                  e.replayT > 4.8 + (e.critical?.tier ?? 1) * 0.35;
                 if (done) {
                   e.swingT = -1;
                   e.replayShot = -1;
@@ -801,12 +935,14 @@ export function App() {
           const pos = pitchPosition(e.pitch, Math.min(t, 1));
           pitchBall = { x: pos.x, y: pos.y, z: FIELD.moundZ * (1 - t) + 0.4 * t };
         } else if (inGame && e.phase === "windup" && e.pitch) {
-          pitchBall = { x: e.pitch.releaseX, y: 0.78, z: FIELD.moundZ - 0.4 };
+          pitchBall = { x: e.pitch.releaseX, y: e.pitch.releaseY, z: FIELD.moundZ - 0.4 };
         }
         const s = e.state;
         const scene: SceneState = {
           look,
-          camera: screenRef.current === "customize"
+          camera: e.gripCam
+            ? "grip"
+            : screenRef.current === "customize"
             ? "customize"
             : !inGame
               ? "menu"
@@ -842,7 +978,12 @@ export function App() {
           shake: e.shake,
           stadium: stadiumRef.current,
           replayShot: e.phase === "replay" ? e.replayShot : -1,
+          replayCam: e.replayPackage?.shots[Math.max(0, e.replayShot)]?.cam ?? "orbit",
           replayT: e.replayT,
+          pitcherLook: pitcherLookFrom(e.pitcher),
+          pitcherHand: e.pitcher.hand,
+          pitcherDelivery: e.pitcher.delivery,
+          releaseYM: 0.9 + (e.pitch?.releaseY ?? e.pitcher.releaseY) * 1.5,
           customizeOrbit: e.customizeOrbit,
           customizeZoom: e.customizeZoom,
           batterHand: (effectiveSlugger.handedness === "hand-left" ? "L" : "R") as "R" | "L",
@@ -851,6 +992,7 @@ export function App() {
           crowdDensity: screenRef.current === "game" || screenRef.current === "result"
             ? e.mode === "training" ? 0.1 : e.mode === "classic" ? 0.55 : 1
             : screenRef.current === "customize" ? 0.16 : 0.38,
+          multiCount: e.lastResult?.multiCount ?? 1,
         };
         renderer.draw(scene, rawDt);
       } catch (err) {
@@ -944,6 +1086,11 @@ export function App() {
         if (e.pitch) { e.aimX = e.pitch.targetX; e.aimY = e.pitch.targetY + dy; }
       },
       call: (dir: -1 | 0 | 1) => callShot(dir),
+      forcePitch: (type: PitchType) => { engine.current.forcedPitch = type; },
+      setPitcher: (id: string) => {
+        engine.current.pitcher = pitcherById(id);
+        setPitcherUi(engine.current.pitcher);
+      },
       swingTimed: (ms = 0, dy = 0) => {
         const e = engine.current;
         if (!e.pitch) return;
@@ -954,6 +1101,8 @@ export function App() {
       swingSamples: (aimX = 0, aimY = 0.5) => sampleSwing(aimX, aimY),
       previewItem: (id: string) => { const it = findItem(id); if (it) { setCategory(it.category); setPreview(it); setScreen("customize"); } },
       customize: () => setScreen("customize"),
+      gripCam: (on = true) => { engine.current.gripCam = on; },
+      hint: () => specialHintRef.current,
       state: () => ({
         screen: screenRef.current,
         phase: engine.current.phase,
@@ -964,6 +1113,9 @@ export function App() {
         mode: engine.current.state,
         replayShot: engine.current.replayShot,
         replayT: engine.current.replayT,
+        replayPackage: engine.current.replayPackage?.id ?? null,
+        critical: engine.current.critical,
+        pitcher: engine.current.pitcher.id,
         stadium: stadiumRef.current.id,
       }),
     };
@@ -1137,12 +1289,37 @@ export function App() {
           </div>
         )}
 
+        {screen === "game" && hud && !replaying && (
+          <div className="pointer-events-none relative z-10 mt-1 flex justify-center px-3">
+            <p className="rounded-full bg-black/55 px-3 py-0.5 text-center text-[10px] font-black text-white/85 backdrop-blur">
+              ⚾ {pitcherUi.name} ({pitcherUi.hand === "L" ? "LHP" : "RHP"})
+              {hud.shieldOuts > 0 ? ` · 🧊 shield ×${hud.shieldOuts}` : ""}
+              {hud.mode === "duel" && hud.cpuFrozen > 0 ? ` · 🧊 CPU frozen (${hud.cpuFrozen})` : ""}
+            </p>
+          </div>
+        )}
+
+        {/* Special-ball telegraph: icon + succinct hint, animated in
+            the ball's colour, clear of the pitch lane. */}
+        {specialHint && screen === "game" && !replaying && (
+          <div className="pointer-events-none relative z-10 mt-1.5 flex justify-center px-3" aria-live="polite">
+            <p
+              key={specialHint.id}
+              className="special-hint flex items-center gap-1.5 rounded-full bg-black/72 px-3 py-1 text-[13px] font-black backdrop-blur"
+              style={{ color: specialHint.color, boxShadow: `inset 0 0 0 2px ${specialHint.color}` }}
+            >
+              <span className={`hint-icon hint-icon-${specialHint.type}`} aria-hidden>{specialHint.icon}</span>
+              <span>{specialHint.name} — {specialHint.hint}</span>
+            </p>
+          </div>
+        )}
+
         {/* Result banner: small and off-centre (top-left under the HUD)
             so it never blocks the ball's flight path. */}
         {banner && screen === "game" && (
           <div className="pointer-events-none absolute left-3 top-[15%] z-10 max-w-[52%] text-left">
             <div
-              className={`text-[22px] font-black italic leading-none tracking-tight drop-shadow-[0_3px_0_rgba(0,0,0,0.6)] sm:text-3xl ${
+              className={`${banner.title.startsWith("⚡") ? "critical-banner " : ""}text-[22px] font-black italic leading-none tracking-tight drop-shadow-[0_3px_0_rgba(0,0,0,0.6)] sm:text-3xl ${
                 banner.tone === "gold" ? "text-[#ffc61a]" : banner.tone === "red" ? "text-[#ff6b6b]" : "text-white"
               }`}
             >
@@ -1163,12 +1340,19 @@ export function App() {
             key={fx.id}
             aria-hidden
             className={`pointer-events-none absolute inset-0 z-20 ${
-              fx.kind === "perfect" ? "fx-perfect" : fx.kind === "hr" ? "fx-hr" : "fx-flash bg-white"
+              fx.kind.startsWith("ball-") ? `fx-${fx.kind}`
+              : fx.kind === "perfect" ? "fx-perfect"
+              : fx.kind === "hr" ? "fx-hr"
+              : fx.kind === "critical" ? "fx-critical"
+              : fx.kind === "fire" ? "fx-fire"
+              : fx.kind === "ice" ? "fx-ice"
+              : fx.kind === "electric" ? "fx-electric"
+              : "fx-flash bg-white"
             }`}
             onAnimationEnd={() => setFx(null)}
           />
         )}
-        {fx?.kind === "hr" && screen === "game" && (
+        {(fx?.kind === "hr" || fx?.kind === "critical") && screen === "game" && (
           <div key={`sl-${fx.id}`} aria-hidden className="speed-lines pointer-events-none absolute inset-0 z-20" />
         )}
 
@@ -1198,13 +1382,20 @@ export function App() {
           <>
             <div aria-hidden className="pointer-events-none absolute inset-x-0 top-0 z-20 h-[7%] bg-black/92" />
             <div aria-hidden className="pointer-events-none absolute inset-x-0 bottom-0 z-20 h-[7%] bg-black/92" />
-            <div className="pointer-events-none absolute left-3 top-[8.5%] z-20 flex items-center gap-2">
-              <span className="rounded bg-[#e63946] px-2 py-0.5 text-[11px] font-black italic tracking-widest text-white">
-                ▶ REPLAY
-              </span>
-              <span className="rounded bg-black/60 px-2 py-0.5 text-sm font-black tabular-nums text-[#ffc61a] backdrop-blur">
-                {replayDist} ft
-              </span>
+            <div className="pointer-events-none absolute left-3 top-[8.5%] z-20 max-w-[86%]">
+              <div className="flex items-center gap-2">
+                <span className="rounded bg-[#e63946] px-2 py-0.5 text-[11px] font-black italic tracking-widest text-white">
+                  ⚡ CRITICAL REPLAY{replayInfo ? ` · ${replayInfo.name}` : ""}
+                </span>
+                <span className="rounded bg-black/60 px-2 py-0.5 text-sm font-black tabular-nums text-[#ffc61a] backdrop-blur">
+                  {replayDist} ft
+                </span>
+              </div>
+              {replayInfo && replayInfo.reasons.length > 0 && (
+                <p className="mt-1 inline-block rounded bg-black/55 px-2 py-0.5 text-[11px] font-black text-[#ffe9a8] backdrop-blur">
+                  Why: {replayInfo.reasons.join(" · ")}
+                </p>
+              )}
             </div>
           </>
         )}
@@ -1225,6 +1416,77 @@ export function App() {
             <p role="status" className="mx-3 mb-2 rounded-xl bg-[#7f1d1d]/90 px-4 py-2 text-center text-sm font-semibold">
               {notice}
             </p>
+          )}
+
+          {screen === "menu" && showHelp && (
+            <section aria-label="How to play" className="px-3">
+              <div className="mx-auto mb-2 max-h-[54vh] max-w-xl overflow-y-auto rounded-3xl bg-[#0b1e3a]/95 p-4 shadow-2xl backdrop-blur">
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="text-lg font-black italic">HOW TO PLAY</h2>
+                  <button
+                    type="button"
+                    aria-label="Close how to play"
+                    onClick={() => setShowHelp(false)}
+                    className="min-h-9 rounded-xl bg-white/15 px-3 text-sm font-black active:scale-95"
+                  >
+                    ✕ Close
+                  </button>
+                </div>
+                <h3 className="mt-3 text-sm font-black text-[#ffc61a]">⚾ Hitting</h3>
+                <p className="mt-1 text-[13px] font-semibold leading-snug text-white/85">
+                  Drag / tilt / move to put the glowing oval on the ball, tap (or SWING / Space)
+                  as it crosses the plate. Timing steers it: <b>early → right field</b>,{" "}
+                  <b>perfect → straight centre</b>, <b>late → left field</b>. Closer to the sweet
+                  spot = longer carry. Outside the hit zone you miss or foul it off.
+                </p>
+                <h3 className="mt-3 text-sm font-black text-[#ffc61a]">⚡ Critical shots — when do they trigger?</h3>
+                <p className="mt-1 text-[13px] font-semibold leading-snug text-white/85">
+                  A homer is <b>CRITICAL</b> — full multi-angle slow-mo replay, sting, fireworks —
+                  when any of these happen. The ⚡ CRITICAL! callout at contact names the reason:
+                </p>
+                <ul className="mt-1 list-disc space-y-0.5 pl-5 text-[13px] font-semibold leading-snug text-white/85">
+                  {CRITICAL_RULES.map((rule) => <li key={rule}>{rule}</li>)}
+                </ul>
+                <p className="mt-1 text-[13px] font-semibold leading-snug text-white/85">
+                  Six replay directors rotate (Orbit Whip, Low Hero, Broadcast, Dugout,
+                  Sky Crane, Freeze Frame) — different angles, speed ramps and effects each
+                  time, never the same twice in a row. Tap to skip.
+                </p>
+                <h3 className="mt-3 text-sm font-black text-[#ffc61a]">🎯 Special balls — all 16 (Arcade / Duel, practice any in Training)</h3>
+                <p className="mt-1 text-[13px] font-semibold leading-snug text-white/85">
+                  Every special ball announces itself during the windup: coloured screen edge,
+                  animated hint chip, signature sound. Read the hint, hunt the ball.
+                </p>
+                <ul className="mt-1 space-y-0.5 text-[13px] font-semibold leading-snug text-white/85">
+                  {ITEM_BALL_HELP.map((b) => (
+                    <li key={b.type}>{b.icon} {b.text}</li>
+                  ))}
+                </ul>
+                <h3 className="mt-3 text-sm font-black text-[#ffc61a]">🧢 Pitchers</h3>
+                <p className="mt-1 text-[13px] font-semibold leading-snug text-white/85">
+                  Six arms rotate out of the bullpen every 9 pitches — left-handers whose
+                  breaking balls run the other way, a sidearmer, a high-kick flamethrower,
+                  a knuckleballer and a pinpoint veteran. Watch the scouting report when
+                  the bullpen door opens.
+                </p>
+                <ul className="mt-1 space-y-0.5 text-[13px] font-semibold leading-snug text-white/85">
+                  {PITCHERS.map((arm) => (
+                    <li key={arm.id}>
+                      <b>{arm.name}</b> ({arm.hand === "L" ? "LHP" : "RHP"}) — {arm.blurb}
+                    </li>
+                  ))}
+                </ul>
+                <h3 className="mt-3 text-sm font-black text-[#ffc61a]">🏆 Modes &amp; outs</h3>
+                <p className="mt-1 text-[13px] font-semibold leading-snug text-white/85">
+                  Classic: only homers count, anything else is an out (10 outs, gold balls at 9).
+                  Arcade: every fair hit scores, only whiff / foul / taken costs an out.
+                  Duel: race the CPU to {SCORING.duelTarget} — attack balls hurt the CPU,
+                  freeze balls ice its ticker. Call your shot for +{SCORING.calledShotBonus},
+                  complete the cycle for +{SCORING.cycleBonus}. Gold Balls are earned only
+                  by playing — no purchases, ever.
+                </p>
+              </div>
+            </section>
           )}
 
           {screen === "menu" && (
@@ -1332,7 +1594,7 @@ export function App() {
                     </button>
                   ))}
                 </div>
-                <div className="mt-2 grid grid-cols-3 gap-2">
+                <div className="mt-2 grid grid-cols-4 gap-2">
                   <button
                     type="button"
                     aria-label="Customize your slugger"
@@ -1356,6 +1618,15 @@ export function App() {
                     className={`min-h-10 rounded-2xl text-sm font-black backdrop-blur active:scale-[0.98] ${tiltOn ? "bg-[#2e9e4f]" : "bg-black/60"}`}
                   >
                     📱 Tilt {tiltOn ? "on" : "aim"}
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="How to play, critical shots and item balls"
+                    aria-expanded={showHelp}
+                    onClick={() => { sfx.ensureAudio(); sfx.uiBlip(); setShowHelp((v) => !v); }}
+                    className={`min-h-10 rounded-2xl text-sm font-black backdrop-blur active:scale-[0.98] ${showHelp ? "bg-[#ffc61a] text-[#451a03]" : "bg-black/60"}`}
+                  >
+                    ❓ Help
                   </button>
                 </div>
                 <p className="mt-2 hidden text-center text-xs font-semibold text-white/70 min-[480px]:block">
@@ -1396,9 +1667,25 @@ export function App() {
                             <option value="curveball">Curveball</option>
                             <option value="screwball">Screwball</option>
                             <option value="changeup">Changeup</option>
-                            <option value="goldball">Gold ball</option>
-                            <option value="doubleball">Double ball</option>
-                            <option value="lifeball">Life ball</option>
+                            <option value="slider">Slider</option>
+                            <option value="splitter">Splitter</option>
+                            <option value="knuckleball">Knuckleball</option>
+                            <option value="goldball">🟡 Gold ball</option>
+                            <option value="doubleball">🟣 Double ball</option>
+                            <option value="lifeball">🟢 Life ball</option>
+                            <option value="fireball">🔴 Fire ball</option>
+                            <option value="freezeball">🧊 Freeze ball</option>
+                            <option value="twisterball">🌪️ Twister ball</option>
+                            <option value="bombball">💣 Bomb ball</option>
+                            <option value="heavyball">🪨 Heavy ball</option>
+                            <option value="ghostball">👻 Ghost ball</option>
+                            <option value="multiball">🔱 Multi ball ×3</option>
+                            <option value="magnetball">🧲 Magnet ball</option>
+                            <option value="rocketball">🚀 Rocket ball</option>
+                            <option value="moonball">🌙 Moon ball</option>
+                            <option value="giantball">🎈 Giant ball</option>
+                            <option value="tinyball">🔍 Tiny ball</option>
+                            <option value="targetball">🎯 Target ball</option>
                           </select>
                         </label>
                         <div className="flex gap-1" role="group" aria-label="Training pitch speed">
@@ -1687,6 +1974,21 @@ export function App() {
                   </button>
                   <button
                     type="button"
+                    aria-label={gripUi ? "Hide grip close-up" : "Show grip close-up of hands on the bat"}
+                    aria-pressed={gripUi}
+                    onClick={() => {
+                      const on = !gripUi;
+                      setGripUi(on);
+                      engine.current.gripCam = on;
+                    }}
+                    className={`min-h-10 rounded-xl px-2.5 text-[13px] font-black active:scale-95 ${
+                      gripUi ? "bg-[#ffc61a] text-[#451a03]" : "bg-white/12"
+                    }`}
+                  >
+                    🧤 Grip
+                  </button>
+                  <button
+                    type="button"
                     aria-label="Test swing with previewed gear"
                     onClick={() => { sfx.ensureAudio(); sfx.swingWhoosh(); engine.current.customizeSwingT = 0; }}
                     className="min-h-10 flex-1 rounded-xl bg-[#e63946] text-[13px] font-black italic active:scale-[0.98]"
@@ -1696,7 +1998,7 @@ export function App() {
                   <button
                     type="button"
                     aria-label="Back to main menu"
-                    onClick={() => { setPreview(null); sfx.setCrowdDensity(0.35); setScreen("menu"); }}
+                    onClick={() => { setPreview(null); setGripUi(false); engine.current.gripCam = false; sfx.setCrowdDensity(0.35); setScreen("menu"); }}
                     className="min-h-10 flex-1 rounded-xl bg-[#ffc61a] text-[13px] font-black text-[#451a03] active:scale-[0.98]"
                   >
                     Done — to the plate

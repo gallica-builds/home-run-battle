@@ -553,6 +553,16 @@ export function boardThud() {
   tone(1240, 0.07, 0.18, "square", 880);
 }
 
+/** Ball smacking a floodlight head: metal clang + lamp buzz + sparkle. */
+export function floodlightZap() {
+  const j = rnd(0.96, 1.05);
+  tone(1760 * j, 0.2, 0.6, "triangle");
+  tone(2637 * j, 0.16, 0.45, "sine");
+  tone(120, 0.3, 0.3, "square", 60); // mains buzz dying
+  burst(4200, 2.5, 0.14, 0.16);
+  burst(900, 1.4, 0.3, 0.2, "lowpass");
+}
+
 /** Metallic clang off a foul pole. */
 export function poleClang() {
   const j = rnd(0.96, 1.05);

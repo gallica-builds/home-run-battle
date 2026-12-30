@@ -19,8 +19,10 @@
 
 import { SCORING, SWING, ZONE, type PitchType } from "./tuning";
 import {
-  DEFAULT_STADIUM, FOUL_POLE_HEIGHT_M, bonusBoards, foulPolePos, wallRadiusAt,
-  type BonusBoard, type StadiumConfig,
+  DEFAULT_STADIUM, FOUL_POLE_HEIGHT_M, GRANDSTAND, ROOF_Y_M, bonusBoards,
+  deckHeightAt, floodlights, foulPolePos, grandstandFrontR, grandstandTopR,
+  wallRadiusAt,
+  type StadiumConfig,
 } from "./stadiums";
 
 export { wallRadiusAt };
@@ -45,6 +47,12 @@ export interface SwingResult {
   hitsJumbotron: boolean;
   /** Which board: 0 centre, 1 left, 2 right, -1 none. */
   boardIndex: number;
+  /** True when the simulated trajectory smacks a floodlight head. */
+  hitsFloodlight: boolean;
+  /** Which floodlight (0..3), -1 none. */
+  floodlightIndex: number;
+  /** Highest point of the flight, feet — set by vertical contact. */
+  apexFt: number;
   /** True when the simulated trajectory clips a foul pole (fair ball). */
   hitsFoulPole: boolean;
   /** True when the trajectory strikes the outfield wall on the fly. */
@@ -90,6 +98,8 @@ interface SimOutcome {
   apexM: number;
   hitsJumbotron: boolean;
   boardIndex: number;
+  hitsFloodlight: boolean;
+  floodlightIndex: number;
   hitsFoulPole: boolean;
   hitsWall: boolean;
   clearsWall: boolean;
@@ -102,6 +112,8 @@ function simulate(exitMph: number, launchDeg: number, sprayDeg: number, stadium:
   let apex = f.y;
   let hitsJumbotron = false;
   let boardIndex = -1;
+  let hitsFloodlight = false;
+  let floodlightIndex = -1;
   let hitsFoulPole = false;
   let hitsWall = false;
   let clearsWall = false;
@@ -121,37 +133,176 @@ function simulate(exitMph: number, launchDeg: number, sprayDeg: number, stadium:
       }
     }
     if (poleHit(f, stadium)) hitsFoulPole = true;
-    const hitBoard = boardHit(f, stadium);
-    if (hitBoard) { hitsJumbotron = true; boardIndex = hitBoard.index; break; }
+    const hitTarget = targetHit(prev, f, stadium);
+    if (hitTarget?.kind === "board") { hitsJumbotron = true; boardIndex = hitTarget.index; break; }
+    if (hitTarget?.kind === "floodlight") { hitsFloodlight = true; floodlightIndex = hitTarget.index; break; }
     if (f.y <= 0.1 && f.vy < 0) break;
     if (radial > 175) break;
   }
-  // Projected carry: where it would land, even if the board stopped it.
+  // Projected carry: where it would land, even if a board/floodlight
+  // stopped it.
   let carryM = Math.hypot(f.x, f.z);
-  if (hitsJumbotron) {
+  if (hitsJumbotron || hitsFloodlight) {
     let g = f;
     for (let i = 0; i < 240 * 4 && !(g.y <= 0.1 && g.vy < 0); i++) g = integrate(g, dt);
     carryM = Math.hypot(g.x, g.z);
   }
-  return { carryM, apexM: apex, hitsJumbotron, boardIndex, hitsFoulPole, hitsWall, clearsWall };
+  return {
+    carryM, apexM: apex, hitsJumbotron, boardIndex,
+    hitsFloodlight, floodlightIndex, hitsFoulPole, hitsWall, clearsWall,
+  };
 }
 
-/** Board intersection in the board's own frame: side boards face home
- *  plate at an angle, so transform into board-local axes first. */
-function boardHit(f: FlightState, stadium: StadiumConfig): BonusBoard | null {
-  for (const j of bonusBoards(stadium)) {
-    const yaw = Math.atan2(j.x, j.z); // board normal points back home
-    const dx = f.x - j.x;
-    const dz = f.z - j.z;
-    const localX = dx * Math.cos(yaw) - dz * Math.sin(yaw);
-    const localZ = dx * Math.sin(yaw) + dz * Math.cos(yaw);
-    if (
-      Math.abs(localX) <= j.w / 2 &&
-      Math.abs(f.y - j.y) <= j.h / 2 &&
-      Math.abs(localZ) <= j.depth / 2 + 0.6
-    ) return j;
+export interface TargetHit {
+  kind: "board" | "floodlight";
+  index: number;
+  /** Contact point + outward normal, for a proper bounce. */
+  px: number; py: number; pz: number;
+  nx: number; ny: number; nz: number;
+}
+
+/** Surface response per material: restitution (bounciness) and
+ *  tangential friction kept through the bounce. The ball bounces off
+ *  EVERYTHING it can touch — boards, floodlights, poles, wall,
+ *  fascia, seats, roof, ground — each with its own feel, then rolls
+ *  out. Nothing clips, nothing vanishes into geometry. */
+export const SURFACES = {
+  board: { restitution: 0.42, friction: 0.78 }, // LED screen face
+  floodlight: { restitution: 0.55, friction: 0.7 }, // metal + lamp glass
+  pole: { restitution: 0.5, friction: 0.75 }, // steel pole/wing
+  wall: { restitution: 0.45, friction: 0.8 }, // padded outfield wall
+  fascia: { restitution: 0.4, friction: 0.8 }, // padded grandstand front
+  deck: { restitution: 0.27, friction: 0.5 }, // seats: deadens fast
+  roof: { restitution: 0.36, friction: 0.62 },
+  grass: { restitution: 0.44, friction: 0.68, rollDecel: 2.8 },
+  dirt: { restitution: 0.54, friction: 0.74, rollDecel: 2.0 },
+  track: { restitution: 0.5, friction: 0.72, rollDecel: 2.3 },
+} as const;
+
+/** Reflect velocity about a normal with restitution + friction. */
+function bounceVelocity(
+  f: FlightState, nx: number, ny: number, nz: number,
+  surface: { restitution: number; friction: number },
+): { vx: number; vy: number; vz: number } {
+  const dot = f.vx * nx + f.vy * ny + f.vz * nz;
+  if (dot >= 0) return { vx: f.vx, vy: f.vy, vz: f.vz };
+  const tx = f.vx - dot * nx;
+  const ty = f.vy - dot * ny;
+  const tz = f.vz - dot * nz;
+  const rn = -dot * surface.restitution;
+  return {
+    vx: tx * surface.friction + rn * nx,
+    vy: ty * surface.friction + rn * ny,
+    vz: tz * surface.friction + rn * nz,
+  };
+}
+
+interface BoxHit {
+  px: number; py: number; pz: number;
+  nx: number; ny: number; nz: number;
+}
+
+/** Swept segment-vs-box intersection in the target's own frame (boards
+ *  and floodlight heads face home plate at an angle). The whole step
+ *  segment is tested, not just its endpoint, so a fast ball can never
+ *  tunnel/clip through a board between frames — if the visible ball
+ *  crosses the visible board face, the bonus registers. The box is
+ *  padded by the ball's visual radius so edge grazes count too.
+ *  Returns the entry point + face normal so the bounce is physical
+ *  (top edge, side edge and face all deflect correctly). */
+function segmentBoxHit(
+  prev: FlightState, cur: FlightState,
+  box: { x: number; y: number; z: number; w: number; h: number; depth: number },
+): BoxHit | null {
+  const yaw = Math.atan2(box.x, box.z);
+  const cos = Math.cos(yaw);
+  const sin = Math.sin(yaw);
+  const local = (f: FlightState) => {
+    const dx = f.x - box.x;
+    const dz = f.z - box.z;
+    return {
+      x: dx * cos - dz * sin,
+      y: f.y - box.y,
+      z: dx * sin + dz * cos,
+    };
+  };
+  const a = local(prev);
+  const b = local(cur);
+  const pad = 0.28; // ball radius: a graze is a hit
+  const half = { x: box.w / 2 + pad, y: box.h / 2 + pad, z: box.depth / 2 + pad };
+  let tMin = 0;
+  let tMax = 1;
+  let hitAxis: "x" | "y" | "z" = "z";
+  let hitSign = -1;
+  for (const axis of ["x", "y", "z"] as const) {
+    const d = b[axis] - a[axis];
+    if (Math.abs(d) < 1e-9) {
+      if (Math.abs(a[axis]) > half[axis]) return null;
+    } else {
+      let t1 = (-half[axis] - a[axis]) / d;
+      let t2 = (half[axis] - a[axis]) / d;
+      let sign = -1;
+      if (t1 > t2) { [t1, t2] = [t2, t1]; sign = 1; }
+      if (t1 > tMin) { tMin = t1; hitAxis = axis; hitSign = sign; }
+      tMax = Math.min(tMax, t2);
+      if (tMin > tMax) return null;
+    }
+  }
+  const t = Math.max(0, Math.min(1, tMin));
+  const lx = a.x + (b.x - a.x) * t;
+  const ly = a.y + (b.y - a.y) * t;
+  const lz = a.z + (b.z - a.z) * t;
+  const ln = { x: 0, y: 0, z: 0 };
+  ln[hitAxis] = hitSign;
+  // Local -> world (inverse of the transform above).
+  return {
+    px: box.x + lx * cos + lz * sin,
+    py: box.y + ly,
+    pz: box.z - lx * sin + lz * cos,
+    nx: ln.x * cos + ln.z * sin,
+    ny: ln.y,
+    nz: -ln.x * sin + ln.z * cos,
+  };
+}
+
+// Board/floodlight geometry is static per park — cache it instead of
+// allocating fresh lists on every 240 Hz substep.
+const targetCache = new WeakMap<StadiumConfig, {
+  boards: ReturnType<typeof bonusBoards>;
+  lights: ReturnType<typeof floodlights>;
+}>();
+function targetsFor(stadium: StadiumConfig) {
+  let t = targetCache.get(stadium);
+  if (!t) {
+    t = { boards: bonusBoards(stadium), lights: floodlights(stadium) };
+    targetCache.set(stadium, t);
+  }
+  return t;
+}
+
+function targetHit(prev: FlightState, cur: FlightState, stadium: StadiumConfig): TargetHit | null {
+  const { boards, lights } = targetsFor(stadium);
+  for (const b of boards) {
+    const hit = segmentBoxHit(prev, cur, b);
+    if (hit) return { kind: "board", index: b.index, ...hit };
+  }
+  for (const f of lights) {
+    const hit = segmentBoxHit(prev, cur, f);
+    if (hit) return { kind: "floodlight", index: f.index, ...hit };
   }
   return null;
+}
+
+/** Foul-pole wing box (the fair-side screen), shared by scoring and
+ *  flight so the ball bounces off the visible wing, not through it. */
+function poleWingBox(stadium: StadiumConfig, side: -1 | 1) {
+  const pole = foulPolePos(stadium, side);
+  return {
+    x: pole.x - side * 0.55,
+    y: FOUL_POLE_HEIGHT_M * 0.55,
+    z: pole.z - 0.55,
+    w: 0.95, h: FOUL_POLE_HEIGHT_M * 0.72, depth: 0.3,
+  };
 }
 
 function poleHit(f: FlightState, stadium: StadiumConfig): boolean {
@@ -161,6 +312,7 @@ function poleHit(f: FlightState, stadium: StadiumConfig): boolean {
     const dx = f.x - pole.x;
     const dz = f.z - pole.z;
     if (dx * dx + dz * dz <= 1.15 * 1.15) return true;
+    if (segmentBoxHit(f, f, poleWingBox(stadium, side))) return true;
   }
   return false;
 }
@@ -205,7 +357,9 @@ export function resolveSwing(input: SwingInput): SwingResult {
 
   const whiff = (label: string): SwingResult => ({
     kind: "whiff", quality: 0, distanceFt: 0, sprayDeg: 0, launchDeg: 0,
-    exitMph: 0, hitsJumbotron: false, boardIndex: -1, hitsFoulPole: false, hitsWall: false,
+    exitMph: 0, hitsJumbotron: false, boardIndex: -1,
+    hitsFloodlight: false, floodlightIndex: -1, apexFt: 0,
+    hitsFoulPole: false, hitsWall: false,
     timingMs, timingLabel, label, pitchType: pitch.type,
     multiCount: 1, bullseye: false,
   });
@@ -225,7 +379,8 @@ export function resolveSwing(input: SwingInput): SwingResult {
     return {
       kind: "foul", quality: 0.08, distanceFt: 95,
       sprayDeg: side * (52 + Math.random() * 10), launchDeg: 18,
-      exitMph: 58, hitsJumbotron: false, boardIndex: -1, hitsFoulPole: false,
+      exitMph: 58, hitsJumbotron: false, boardIndex: -1,
+      hitsFloodlight: false, floodlightIndex: -1, apexFt: 42, hitsFoulPole: false,
       hitsWall: false, timingMs, timingLabel, pitchType: pitch.type,
       multiCount: 1, bullseye: false,
       label: "Foul — clipped it out of bounds",
@@ -237,13 +392,19 @@ export function resolveSwing(input: SwingInput): SwingResult {
   // with rookie gear, decent contact still threatens the wall, and only
   // edge-of-the-oval contact dies on the track. (The previous curve had a
   // cliff: 0.2 zone-units of aim error turned a 406 ft homer into 257 ft.)
-  const aimScore = clamp(1 - 0.75 * Math.pow(aimError / contactRadius, 1.5), 0, 1);
+  // Vertical placement is a CHOICE, not just error: where the oval sits
+  // on the ball sets the launch angle (below), so it is weighted far
+  // less in contact quality than horizontal centring. Getting under
+  // the ball to launch it high no longer strangles exit velocity —
+  // that was the old "balls never cross a certain height" cap feel.
+  const qualityError = Math.hypot(dx, dy * 0.5);
+  const aimScore = clamp(1 - 0.75 * Math.pow(qualityError / contactRadius, 1.5), 0, 1);
   // Timing is a real skill lever, not a garnish: squaring it up inside
   // ±25 ms is worth a visible chunk of carry even on starter gear,
   // while 90 ms+ off bleeds distance fast. (Old curve: P12 perfect
   // 439 ft but aim error 0.3 fell off a cliff to 403 ft, and the
   // centre board needed ~P26 — far ends felt unreachable.)
-  const timingScore = clamp(1 - 0.78 * Math.pow(Math.abs(timingSec) / timingWindow, 1.25), 0, 1);
+  const timingScore = clamp(1 - 0.55 * Math.pow(Math.abs(timingSec) / timingWindow, 1.25), 0, 1);
   const quality = clamp(aimScore * 0.55 + timingScore * 0.45, 0, 1);
 
   // Spray: timing is the steering wheel, from the batter's/camera's
@@ -256,17 +417,24 @@ export function resolveSwing(input: SwingInput): SwingResult {
     -timingSec * 255 + dx * 12 - pitch.targetX * 6 + (Math.random() - 0.5) * 2.5,
     -68, 68,
   );
-  // Launch: oval under the ball (dy < 0) lifts it; on top (dy > 0) chops
-  // it down. Weak contact exaggerates both into pop-ups and dribblers.
+  // Launch angle comes straight from vertical contact on the oval:
+  // under the ball (dy < 0) = high fly, dead centre = line-drive
+  // carry, on top (dy > 0) = grounder. ~54° per zone unit, no low
+  // ceiling: a deliberate undercut really launches it (apex 150 ft+),
+  // which is also how you reach the roof-edge boards/floodlights.
   const launchDeg = clamp(
-    25 - dy * 40 + (quality - 0.6) * 6 + (Math.random() - 0.5) * 2,
-    -6, 50,
+    25 - dy * 54 + (quality - 0.6) * 4 + (Math.random() - 0.5) * 2,
+    -8, 58,
   );
 
   // Exit velocity: bat speed from Power, pitch speed adds a little,
   // quality is the multiplier that matters. Gold ball = livelier.
   const pitchMph = pitchSpeedMph(pitch);
-  const batSpeedMph = 68.9 + (power - 10) * 0.58;
+  // Power upgrades genuinely reach further: each Power point is worth
+  // ~1 mph of exit velocity on a barrelled ball (~7-9 ft of carry),
+  // so gear is what takes you from the warning track to the boards
+  // on the grandstand roof edge.
+  const batSpeedMph = 69.5 + (power - 10) * 0.8;
   const itemExit =
     pitch.type === "heavyball"
       // Iron: only near-perfect contact carries it — then it flies
@@ -299,7 +467,12 @@ export function resolveSwing(input: SwingInput): SwingResult {
       : Math.abs(timingSec) <= 0.05 ? 2.4
       : Math.abs(timingSec) <= 0.09 ? 0.8
       : Math.abs(timingSec) >= 0.14 ? -2.0 : 0) * aimScore;
-  const exitMph = clamp(48 + Math.pow(quality, 1.05) * (maxExit - 48) + timingBoost, 30, 124);
+  // Driving it into an alley on purpose (early/late timing, oval
+  // centred) keeps its carry — the side boards are a timing skill,
+  // not a consolation prize for mishits.
+  const alleyBoost =
+    Math.abs(timingSec) >= 0.06 && Math.abs(timingSec) <= 0.15 && aimScore > 0.8 ? 6 : 0;
+  const exitMph = clamp(48 + Math.pow(quality, 1.05) * (maxExit - 48) + timingBoost + alleyBoost, 30, 130);
 
   const sim = simulate(exitMph, launchDeg, sprayDeg, stadium);
   const distanceFt = Math.round(clamp(sim.carryM * FT_PER_M, 8, 640));
@@ -310,6 +483,9 @@ export function resolveSwing(input: SwingInput): SwingResult {
   if (!fair) {
     kind = "foul";
     label = quality < 0.22 ? "Foul tip" : "Foul ball";
+  } else if (sim.hitsFloodlight) {
+    kind = distanceFt >= SCORING.monsterFt ? "monster" : "homer";
+    label = "OFF THE FLOODLIGHT!";
   } else if (sim.hitsJumbotron) {
     kind = distanceFt >= SCORING.monsterFt ? "monster" : "homer";
     label = sim.boardIndex === 0 ? "OFF THE BOARD!" : sim.boardIndex === 1 ? "OFF THE LEFT BOARD!" : "OFF THE RIGHT BOARD!";
@@ -325,7 +501,7 @@ export function resolveSwing(input: SwingInput): SwingResult {
   } else if (launchDeg < 7) {
     kind = "grounder";
     label = quality < 0.3 ? "Dribbler" : "Chopped grounder";
-  } else if (launchDeg > 42 && distanceFt < 240) {
+  } else if (launchDeg > 46 && distanceFt < 240) {
     kind = "liner";
     label = "Sky-high pop-up";
   } else if (distanceFt > 300) {
@@ -352,6 +528,9 @@ export function resolveSwing(input: SwingInput): SwingResult {
     exitMph,
     hitsJumbotron: sim.hitsJumbotron,
     boardIndex: sim.boardIndex,
+    hitsFloodlight: sim.hitsFloodlight,
+    floodlightIndex: sim.floodlightIndex,
+    apexFt: Math.round(sim.apexM * FT_PER_M),
     hitsFoulPole: sim.hitsFoulPole,
     hitsWall: sim.hitsWall,
     timingMs, timingLabel, label, pitchType: pitch.type,
@@ -372,7 +551,7 @@ export function zoneToMetres(x: number, y: number): { x: number; y: number } {
   };
 }
 
-export type FlightEvent = "board" | "pole" | "wall" | "ground" | "stands" | null;
+export type FlightEvent = "board" | "floodlight" | "pole" | "wall" | "ground" | "stands" | null;
 
 export interface FlightState {
   x: number; y: number; z: number;
@@ -383,7 +562,11 @@ export interface FlightState {
   event: FlightEvent;
   /** Board struck this step (0 centre, 1 left, 2 right), else -1. */
   eventBoardIndex: number;
+  /** Floodlight struck this step (0..3), else -1. */
+  eventFloodlightIndex: number;
   bounces: number;
+  /** True while rolling on a support surface (ground/deck/roof). */
+  rolling: boolean;
 }
 
 function launchFrom(exitMph: number, launchDeg: number, sprayDeg: number): FlightState {
@@ -395,7 +578,8 @@ function launchFrom(exitMph: number, launchDeg: number, sprayDeg: number): Fligh
     vx: Math.sin(spray) * Math.cos(launch) * speed,
     vy: Math.sin(launch) * speed,
     vz: Math.cos(spray) * Math.cos(launch) * speed,
-    landed: false, event: null, eventBoardIndex: -1, bounces: 0,
+    landed: false, event: null, eventBoardIndex: -1, eventFloodlightIndex: -1, bounces: 0,
+    rolling: false,
   };
 }
 
@@ -407,8 +591,8 @@ export function launchFlight(r: SwingResult): FlightState {
 /** One integration step: gravity + quadratic drag + backspin lift. */
 function integrate(f: FlightState, dt: number): FlightState {
   const speed = Math.hypot(f.vx, f.vy, f.vz);
-  const dragK = 0.00515; // tuned so 100 mph @ 28° carries ~415 ft
-  const liftK = 0.002; // backspin Magnus lift, fades with speed
+  const dragK = 0.00485; // tuned so 100 mph @ 28° carries ~425 ft
+  const liftK = 0.0021; // backspin Magnus lift, fades with speed
   const ax = -dragK * speed * f.vx;
   const ay = -9.81 - dragK * speed * f.vy + liftK * speed * Math.hypot(f.vx, f.vz);
   const az = -dragK * speed * f.vz;
@@ -422,135 +606,570 @@ function integrate(f: FlightState, dt: number): FlightState {
     vz: f.vz + az * dt,
     event: null,
     eventBoardIndex: -1,
+    eventFloodlightIndex: -1,
   };
 }
 
+/* ------------------------------------------------------------------ */
+/* Stadium collision: the ball bounces off EVERYTHING it can touch —  */
+/* boards, floodlight heads + masts, foul poles + wings, outfield     */
+/* wall (both faces + top cap), grandstand fascia, tier risers, seat  */
+/* decks, roof (top + underside), side/behind-plate stands, backstop  */
+/* net, foul-territory walls, dugouts, mound, pitcher, bases and the  */
+/* ground — each surface with its own restitution/friction from      */
+/* SURFACES, then rolls out with surface deceleration. Nothing clips  */
+/* through geometry and nothing freezes mid-air in the seats.         */
+/* ------------------------------------------------------------------ */
+
+const BALL_R = 0.18;
+type Surface = { restitution: number; friction: number; rollDecel?: number };
+
+interface Support {
+  /** Surface height (ball centre rests at y + BALL_R). */
+  y: number;
+  surface: Surface;
+  event: FlightEvent;
+  /** dy/dr: positive = rises away from home, so a rolling ball
+   *  accelerates back toward the field. */
+  slope: number;
+  kind: "ground" | "deck" | "roof" | "cap" | "dugout" | "mound";
+}
+
+const lerpN = (a: number, b: number, t: number) => a + (b - a) * t;
+
+/** Side-bowl profile, mirroring the renderer: radius eases from
+ *  outfield-grandstand scale at 52° to behind-plate scale at 128°. */
+function sideProfile(absDeg: number, cfg: StadiumConfig): { t: number; r: number } {
+  const t = clamp((absDeg - 52) / 76, 0, 1);
+  return { t, r: 17 + (grandstandFrontR(52, cfg) - 17) * Math.pow(1 - t, 3.2) };
+}
+
+function groundSupport(x: number, z: number, stadium: StadiumConfig): Support {
+  const radial = Math.hypot(x, z);
+  const spray = Math.atan2(x, z) / DEG;
+  let surface: Surface = SURFACES.grass;
+  if (Math.abs(spray) <= 54 && radial > wallRadiusAt(spray, stadium) - 6.5) {
+    surface = SURFACES.track; // warning track
+  } else if (
+    radial < 4.4 || Math.hypot(x, z - 18.4) < 3.1 ||
+    (z > -3.4 && z < 27.8 && Math.abs(Math.abs(x) - z) < 2.2) ||
+    (Math.abs(x) < 17 && z > 9.6 && z < 15.2)
+  ) {
+    surface = SURFACES.dirt; // home circle, mound, basepaths, infield skin
+  }
+  return { y: 0, surface, event: "ground", slope: 0, kind: "ground" };
+}
+
+const DUGOUTS = [-1, 1].map((side) => {
+  const cx = side * 18.5;
+  const cz = 5.5;
+  const r = Math.hypot(cx, cz);
+  // Long axis tangent to the diamond, opening facing the field.
+  const tx = -cz / r;
+  const tz = cx / r;
+  return {
+    ax: cx - tx * 4.25, az: cz - tz * 4.25,
+    bx: cx + tx * 4.25, bz: cz + tz * 4.25,
+  };
+});
+
+function segmentDist(
+  x: number, z: number, ax: number, az: number, bx: number, bz: number,
+): { d: number; px: number; pz: number } {
+  const abx = bx - ax;
+  const abz = bz - az;
+  const t = clamp(((x - ax) * abx + (z - az) * abz) / Math.max(1e-9, abx * abx + abz * abz), 0, 1);
+  const px = ax + abx * t;
+  const pz = az + abz * t;
+  return { d: Math.hypot(x - px, z - pz), px, pz };
+}
+
+/** Every horizontal surface under a point, highest last. The caller
+ *  picks the one the ball actually crossed from above. */
+function supportsAt(x: number, z: number, stadium: StadiumConfig): Support[] {
+  const out: Support[] = [groundSupport(x, z, stadium)];
+  const radial = Math.hypot(x, z);
+  const spray = Math.atan2(x, z) / DEG;
+  const absSpray = Math.abs(spray);
+
+  if (Math.hypot(x, z - 18.4) < 2.45) {
+    out.push({ y: 0.33, surface: SURFACES.dirt, event: "ground", slope: 0, kind: "mound" });
+  }
+  for (const [bx, bz] of [[12.7, 12.7], [0, 25.4], [-12.7, 12.7]] as const) {
+    if (Math.hypot(x - bx, z - bz) < 0.32) {
+      out.push({ y: 0.11, surface: SURFACES.dirt, event: "ground", slope: 0, kind: "mound" });
+    }
+  }
+  for (const d of DUGOUTS) {
+    if (segmentDist(x, z, d.ax, d.az, d.bx, d.bz).d < 1.5) {
+      out.push({ y: 2.71, surface: SURFACES.fascia, event: "wall", slope: 0, kind: "dugout" });
+    }
+  }
+  // Outfield wall top cap.
+  if (absSpray <= 52) {
+    const wallR = wallRadiusAt(spray, stadium);
+    if (radial > wallR - 0.12 && radial < wallR + 0.68) {
+      out.push({
+        y: stadium.wallHeightM + 0.05, surface: SURFACES.wall,
+        event: "wall", slope: 0, kind: "cap",
+      });
+    }
+  }
+  // Outfield grandstand deck + roof.
+  if (absSpray <= 58) {
+    const deckY = deckHeightAt(radial, spray, stadium);
+    if (deckY !== null) {
+      out.push({ y: deckY, surface: SURFACES.deck, event: "stands", slope: 0.19, kind: "deck" });
+    }
+    const topR = grandstandTopR(spray, stadium);
+    if (radial > topR - 1.5 && radial < topR + 6) {
+      const frac = (radial - (topR - 1.5)) / 7.5;
+      out.push({
+        y: ROOF_Y_M - 0.5 + frac * 0.8, surface: SURFACES.roof,
+        event: "stands", slope: 0.11, kind: "roof",
+      });
+    }
+  }
+  // Side bowl deck + roof (foul territory).
+  if (absSpray > 50 && absSpray < 132) {
+    const { t, r: baseR } = sideProfile(absSpray, stadium);
+    const rel = radial - baseR;
+    if (rel >= 0 && rel <= GRANDSTAND.tiers * GRANDSTAND.tierDepthM) {
+      const tier = Math.min(GRANDSTAND.tiers - 1, Math.floor(rel / GRANDSTAND.tierDepthM));
+      const frac = (rel - tier * GRANDSTAND.tierDepthM) / GRANDSTAND.tierDepthM;
+      const yBase = lerpN(
+        GRANDSTAND.baseYM + tier * GRANDSTAND.tierRiseM,
+        2.4 + Math.min(tier, 2) * 3.6 + (tier === 3 ? 3.2 : 0), t,
+      );
+      out.push({
+        y: yBase + GRANDSTAND.deckFrontM + frac * 0.8,
+        surface: SURFACES.deck, event: "stands", slope: 0.19, kind: "deck",
+      });
+    }
+    if (radial > baseR + 15.5 && radial < baseR + 22) {
+      const frac = (radial - (baseR + 15.5)) / 6.5;
+      out.push({
+        y: lerpN(ROOF_Y_M - 0.5, 14.6, t) + frac * lerpN(0.8, 1.0, t),
+        surface: SURFACES.roof, event: "stands", slope: 0.13, kind: "roof",
+      });
+    }
+  }
+  // Behind-plate tiers + roof.
+  if (absSpray >= 118) {
+    if (radial >= 17 && radial <= 39.5) {
+      const tier = Math.min(2, Math.floor((radial - 17) / 7.5));
+      const frac = clamp((radial - 17 - tier * 7.5) / 7.5, 0, 1);
+      out.push({
+        y: 2.4 + tier * 3.6 + 2.6 + frac * 1.0,
+        surface: SURFACES.deck, event: "stands", slope: 0.13, kind: "deck",
+      });
+    }
+    if (radial > 38 && radial < 46) {
+      out.push({
+        y: 14.6 + ((radial - 38) / 8) * 1.0,
+        surface: SURFACES.roof, event: "stands", slope: 0.13, kind: "roof",
+      });
+    }
+  }
+  return out;
+}
+
+/** Outer edge of the bowl at an angle — beyond it (and dropping) the
+ *  ball has left the park and play ends out of sight. */
+function bowlOuterR(absSpray: number, spray: number, stadium: StadiumConfig): number {
+  if (absSpray <= 58) return grandstandTopR(spray, stadium) + 6;
+  if (absSpray < 132) return sideProfile(absSpray, stadium).r + 22;
+  return 46;
+}
+
+interface Collision {
+  state: FlightState;
+  event: FlightEvent;
+  boardIndex: number;
+  floodlightIndex: number;
+}
+
+const collide = (
+  state: FlightState, event: FlightEvent,
+  boardIndex = -1, floodlightIndex = -1,
+): Collision => ({ state: { ...state, rolling: false, bounces: state.bounces + 1 }, event, boardIndex, floodlightIndex });
+
+/** Vertical curved surface (wall / fascia / riser / net): crossing
+ *  its radius in either direction, within its height band, bounces. */
+function arcCollision(
+  prev: FlightState, cur: FlightState,
+  radiusAt: (sprayDeg: number) => number,
+  yLo: number, yHi: number, surface: Surface, event: FlightEvent,
+  sprayOk: (absSpray: number) => boolean,
+): Collision | null {
+  const spray = Math.atan2(cur.x, cur.z) / DEG;
+  if (!sprayOk(Math.abs(spray))) return null;
+  const prevSpray = Math.atan2(prev.x, prev.z) / DEG;
+  const prevRadial = Math.hypot(prev.x, prev.z);
+  const radial = Math.hypot(cur.x, cur.z);
+  if (radial < 0.001) return null;
+  const dPrev = prevRadial - radiusAt(prevSpray);
+  const dCur = radial - radiusAt(spray);
+  if (dPrev === 0 || dCur === 0 || Math.sign(dPrev) === Math.sign(dCur)) return null;
+  const t = Math.abs(dPrev) / (Math.abs(dPrev) + Math.abs(dCur));
+  const yCross = prev.y + (cur.y - prev.y) * t;
+  if (yCross < yLo - BALL_R || yCross > yHi + BALL_R * 0.4) return null;
+  const outward = dCur > 0;
+  const rx = cur.x / radial;
+  const rz = cur.z / radial;
+  const nx = outward ? -rx : rx;
+  const nz = outward ? -rz : rz;
+  if (cur.vx * nx + cur.vz * nz >= 0) return null; // already separating
+  const r = radiusAt(spray) + (outward ? -(BALL_R + 0.02) : BALL_R + 0.02);
+  const v = bounceVelocity(cur, nx, 0, nz, surface);
+  return collide({ ...cur, x: rx * r, y: yCross, z: rz * r, ...v }, event);
+}
+
+/** Straight vertical wall segment (foul-territory wall, dugout face). */
+function segmentCollision(
+  prev: FlightState, cur: FlightState,
+  ax: number, az: number, bx: number, bz: number,
+  halfThick: number, height: number, surface: Surface, event: FlightEvent,
+): Collision | null {
+  if (cur.y > height + BALL_R) return null;
+  if (prev.y >= height + BALL_R - 0.05 && cur.vy < 0) return null; // landing on top
+  const { d, px, pz } = segmentDist(cur.x, cur.z, ax, az, bx, bz);
+  if (d >= halfThick + BALL_R) return null;
+  let nx = cur.x - px;
+  let nz = cur.z - pz;
+  const len = Math.hypot(nx, nz);
+  if (len < 0.001) {
+    // Dead centre: push back the way it came.
+    const pd = segmentDist(prev.x, prev.z, ax, az, bx, bz);
+    nx = prev.x - pd.px;
+    nz = prev.z - pd.pz;
+    const pl = Math.max(0.001, Math.hypot(nx, nz));
+    nx /= pl; nz /= pl;
+  } else {
+    nx /= len; nz /= len;
+  }
+  if (cur.vx * nx + cur.vz * nz >= 0 && d > halfThick) return null;
+  const v = bounceVelocity(cur, nx, 0, nz, surface);
+  return collide({
+    ...cur,
+    x: px + nx * (halfThick + BALL_R + 0.01),
+    z: pz + nz * (halfThick + BALL_R + 0.01),
+    ...v,
+  }, event);
+}
+
+/** Vertical cylinder (foul pole, floodlight mast, pitcher, mound side). */
+function cylinderCollision(
+  prev: FlightState, cur: FlightState,
+  cx: number, cz: number, radius: number, height: number,
+  surface: Surface, event: FlightEvent,
+): Collision | null {
+  if (cur.y > height + BALL_R || cur.y < -BALL_R) return null;
+  if (prev.y >= height + BALL_R - 0.05 && cur.vy < 0) return null; // landing on top
+  const dx = cur.x - cx;
+  const dz = cur.z - cz;
+  const d = Math.hypot(dx, dz);
+  if (d >= radius + BALL_R) return null;
+  let nx = dx;
+  let nz = dz;
+  if (d < 0.001) {
+    nx = prev.x - cx;
+    nz = prev.z - cz;
+    const pl = Math.max(0.001, Math.hypot(nx, nz));
+    nx /= pl; nz /= pl;
+  } else {
+    nx /= d; nz /= d;
+  }
+  if (cur.vx * nx + cur.vz * nz >= 0 && d > radius) return null;
+  const v = bounceVelocity(cur, nx, 0, nz, surface);
+  return collide({
+    ...cur,
+    x: cx + nx * (radius + BALL_R + 0.01),
+    z: cz + nz * (radius + BALL_R + 0.01),
+    ...v,
+  }, event);
+}
+
+/** Landing on (or under) a horizontal support: bounce if the impact
+ *  is lively, otherwise settle into a roll. */
+function supportCollision(
+  prev: FlightState, cur: FlightState, stadium: StadiumConfig,
+): Collision | null {
+  const supports = supportsAt(cur.x, cur.z, stadium);
+  // Roof/dugout underside: rising into it bonks back down.
+  for (const s of supports) {
+    if ((s.kind === "roof" || s.kind === "dugout") && cur.vy > 0 &&
+      prev.y <= s.y - BALL_R && cur.y > s.y - BALL_R) {
+      const v = bounceVelocity(cur, 0, -1, 0, s.surface);
+      return collide({ ...cur, y: s.y - BALL_R - 0.02, ...v }, s.event);
+    }
+  }
+  if (cur.vy > 0.5) return null;
+  let best: Support | null = null;
+  for (const s of supports) {
+    if (prev.y >= s.y + BALL_R - 0.1 && cur.y <= s.y + BALL_R) {
+      if (!best || s.y > best.y) best = s;
+    }
+  }
+  if (!best) return null;
+  const impact = -cur.vy;
+  const radial = Math.max(0.001, Math.hypot(cur.x, cur.z));
+  // Surface normal tilts toward home on a deck/roof slope.
+  const tilt = best.slope;
+  const inv = 1 / Math.hypot(tilt, 1);
+  const nx = (-cur.x / radial) * tilt * inv;
+  const nz = (-cur.z / radial) * tilt * inv;
+  const ny = inv;
+  const settleImpact =
+    best.kind === "deck" ? 3.0 : best.kind === "roof" ? 2.4 : 2.0;
+  if (impact > settleImpact) {
+    const v = bounceVelocity(cur, nx, ny, nz, best.surface);
+    return collide({ ...cur, y: best.y + BALL_R, ...v }, best.event);
+  }
+  // Settle into a roll: kill the vertical, scrub a little speed.
+  return {
+    state: {
+      ...cur, y: best.y + BALL_R, vy: 0,
+      vx: cur.vx * 0.92, vz: cur.vz * 0.92, rolling: true,
+    },
+    event: best.event, boardIndex: -1, floodlightIndex: -1,
+  };
+}
+
+/** One rolling substep on the current support. Returns null when the
+ *  ball rolls off an edge and should fall under gravity instead. */
+function rollStep(cur: FlightState, h: number, stadium: StadiumConfig): FlightState | null {
+  const supports = supportsAt(cur.x, cur.z, stadium);
+  let support: Support | null = null;
+  for (const s of supports) {
+    if (s.y + BALL_R <= cur.y + 0.35 && (!support || s.y > support.y)) support = s;
+  }
+  if (!support || cur.y > support.y + BALL_R + 0.35) return null;
+
+  const radial = Math.max(0.001, Math.hypot(cur.x, cur.z));
+  const rx = cur.x / radial;
+  const rz = cur.z / radial;
+  // Slope pulls a deck/roof roller back toward the field.
+  let vx = cur.vx - rx * support.slope * 9.81 * h;
+  let vz = cur.vz - rz * support.slope * 9.81 * h;
+  // Seats grab the ball: deck roll resistance beats the slope pull,
+  // so a roller settles among the seats instead of trundling down
+  // every tier. Roof rollers likewise die out on the rim.
+  const decel = support.surface.rollDecel ??
+    (support.kind === "deck" ? 2.6 : support.kind === "roof" ? 1.8 : 2.4);
+  const speed = Math.hypot(vx, vz);
+  const slopeAccel = support.slope * 9.81;
+  if (speed < 0.55 && slopeAccel <= decel) {
+    return { ...cur, vx: 0, vy: 0, vz: 0, y: support.y + BALL_R, landed: true, rolling: false };
+  }
+  if (speed > 0.001) {
+    const ns = Math.max(0, speed - decel * h);
+    vx *= ns / speed;
+    vz *= ns / speed;
+  }
+  const nx = cur.x + vx * h;
+  const nz = cur.z + vz * h;
+  const nextSupports = supportsAt(nx, nz, stadium);
+  let next: Support | null = null;
+  for (const s of nextSupports) {
+    if (s.y + BALL_R <= cur.y + 0.35 && (!next || s.y > next.y)) next = s;
+  }
+  if (!next || next.y < support.y - 0.45) {
+    // Rolled off a tier edge / deck front / wall cap: fall.
+    return { ...cur, x: nx, z: nz, vx, vy: 0, vz, rolling: false };
+  }
+  if (next.y > support.y + 0.3) {
+    // Rolled into a tier riser: bounce back down the deck.
+    const v = bounceVelocity({ ...cur, vx, vz }, -rx, 0, -rz, SURFACES.deck);
+    return { ...cur, ...v, vy: Math.abs(v.vy) + 0.6, rolling: false, bounces: cur.bounces + 1 };
+  }
+  return { ...cur, x: nx, z: nz, y: next.y + BALL_R, vx, vy: 0, vz, rolling: true };
+}
+
 /**
- * Advance the animated flight with stadium collisions:
- * ground bounce/roll, outfield wall, Jumbotron board, foul poles,
- * and the stands beyond the wall. Sub-stepped so fast balls can't
- * tunnel through the board or a pole.
+ * Advance the animated flight with full stadium collisions (see the
+ * banner above). Sub-stepped at 240 Hz so fast balls can't tunnel
+ * through boards, poles or walls; scored target hits and animated
+ * deflections come from the same swept tests.
  */
 export function stepFlight(f: FlightState, dt: number, stadium: StadiumConfig = DEFAULT_STADIUM): FlightState {
-  if (f.landed) return { ...f, event: null, eventBoardIndex: -1 };
-  let cur: FlightState = { ...f, event: null, eventBoardIndex: -1 };
-  // First collision this step wins; sub-step integration would otherwise
-  // clear the event before the shell can read it.
+  if (f.landed) return { ...f, event: null, eventBoardIndex: -1, eventFloodlightIndex: -1 };
+  let cur: FlightState = { ...f, event: null, eventBoardIndex: -1, eventFloodlightIndex: -1 };
+  // First collision this step wins the feedback slot, except that a
+  // board/floodlight/pole clang outranks a ground/wall thud.
   let stepEvent: FlightEvent = null;
   let stepBoardIndex = -1;
+  let stepFloodlightIndex = -1;
+  const record = (c: Collision) => {
+    const rank = (e: FlightEvent) =>
+      e === "board" || e === "floodlight" ? 3 : e === "pole" ? 2 : e ? 1 : 0;
+    if (rank(c.event) > rank(stepEvent)) {
+      stepEvent = c.event;
+      stepBoardIndex = c.boardIndex;
+      stepFloodlightIndex = c.floodlightIndex;
+    }
+  };
   const steps = Math.max(1, Math.ceil(dt / (1 / 240)));
   const h = dt / steps;
+
   for (let i = 0; i < steps; i++) {
     const prev = cur;
-    cur = integrate(cur, h);
-    const radial = Math.hypot(cur.x, cur.z);
+    if (cur.rolling) {
+      const rolled = rollStep(cur, h, stadium);
+      cur = rolled ?? integrate({ ...cur, rolling: false }, h);
+      if (cur.landed) break;
+    } else {
+      cur = integrate(cur, h);
+    }
     const spray = Math.atan2(cur.x, cur.z) / DEG;
+    const absSpray = Math.abs(spray);
+    const radial = Math.hypot(cur.x, cur.z);
 
-    // Foul pole: cylinder on each foul line. Clang + deflect fair.
-    if (poleHit(cur, stadium) && cur.bounces < 6) {
-      for (const side of [-1, 1] as const) {
-        const pole = foulPolePos(stadium, side);
-        const dx = cur.x - pole.x;
-        const dz = cur.z - pole.z;
-        const d = Math.hypot(dx, dz);
-        if (d <= 1.15 && d > 0.0001) {
-          const nx = dx / d;
-          const nz = dz / d;
-          const dot = cur.vx * nx + cur.vz * nz;
-          cur = {
-            ...cur,
-            x: pole.x + nx * 1.2,
-            z: pole.z + nz * 1.2,
-            vx: (cur.vx - 2 * dot * nx) * 0.45,
-            vz: (cur.vz - 2 * dot * nz) * 0.45,
-            vy: cur.vy * 0.7,
-            event: "pole",
-            bounces: cur.bounces + 1,
-          };
-        }
-      }
-      stepEvent = stepEvent ?? cur.event;
-      continue;
-    }
-
-    // Bonus boards (centre + both alleys): ball thuds off the screen
-    // face and drops back toward the field along the board normal.
-    const hitBoard = cur.bounces < 6 ? boardHit(cur, stadium) : null;
-    if (hitBoard) {
-      const j = hitBoard;
-      const r = Math.max(1, Math.hypot(j.x, j.z));
-      const nx = -j.x / r; // normal back toward home plate
-      const nz = -j.z / r;
-      const dot = cur.vx * nx + cur.vz * nz;
-      cur = {
+    // 1) Bonus boards + floodlight heads: swept box, physical bounce
+    //    off whichever face (front/top/side) was struck.
+    const hitTarget = targetHit(prev, cur, stadium);
+    if (hitTarget) {
+      const surface = hitTarget.kind === "board" ? SURFACES.board : SURFACES.floodlight;
+      const v = bounceVelocity(cur, hitTarget.nx, hitTarget.ny, hitTarget.nz, surface);
+      const c = collide({
         ...cur,
-        x: j.x + nx * (j.depth / 2 + 0.35),
-        z: j.z + nz * (j.depth / 2 + 0.35),
-        vx: (cur.vx - 1.62 * dot * nx) * 0.55,
-        vz: (cur.vz - 1.62 * dot * nz) * 0.55,
-        vy: Math.min(cur.vy, 0) * 0.5,
-        event: "board",
-        eventBoardIndex: j.index,
-        bounces: cur.bounces + 1,
-      };
-      if (!stepEvent) { stepEvent = "board"; stepBoardIndex = j.index; }
+        x: hitTarget.px + hitTarget.nx * (BALL_R + 0.03),
+        y: hitTarget.py + hitTarget.ny * (BALL_R + 0.03),
+        z: hitTarget.pz + hitTarget.nz * (BALL_R + 0.03),
+        ...v,
+      }, hitTarget.kind,
+      hitTarget.kind === "board" ? hitTarget.index : -1,
+      hitTarget.kind === "floodlight" ? hitTarget.index : -1);
+      cur = c.state;
+      record(c);
       continue;
     }
-    void prev;
 
-    // Outfield wall: radial boundary, only below the top rail.
-    if (Math.abs(spray) <= 46 && cur.z > 10 && cur.y < stadium.wallHeightM) {
-      const wallR = wallRadiusAt(spray, stadium);
-      const prevRadial = Math.hypot(prev.x, prev.z);
-      if (prevRadial < wallR && radial >= wallR) {
-        const nx = cur.x / radial;
-        const nz = cur.z / radial;
-        const dot = cur.vx * nx + cur.vz * nz;
-        cur = {
+    // 2) Foul poles + wings, floodlight masts, pitcher, mound side.
+    let c: Collision | null = null;
+    for (const side of [-1, 1] as const) {
+      const wing = segmentBoxHit(prev, cur, poleWingBox(stadium, side));
+      if (wing) {
+        const v = bounceVelocity(cur, wing.nx, wing.ny, wing.nz, SURFACES.pole);
+        c = collide({
           ...cur,
-          x: nx * (wallR - 0.25),
-          z: nz * (wallR - 0.25),
-          vx: (cur.vx - 2 * dot * nx) * 0.5,
-          vz: (cur.vz - 2 * dot * nz) * 0.5,
-          vy: cur.vy * 0.65,
-          event: "wall",
-          bounces: cur.bounces + 1,
-        };
-        stepEvent = stepEvent ?? cur.event;
+          x: wing.px + wing.nx * (BALL_R + 0.03),
+          y: wing.py + wing.ny * (BALL_R + 0.03),
+          z: wing.pz + wing.nz * (BALL_R + 0.03),
+          ...v,
+        }, "pole");
+        break;
+      }
+      const pole = foulPolePos(stadium, side);
+      c = cylinderCollision(prev, cur, pole.x, pole.z, 0.85, FOUL_POLE_HEIGHT_M, SURFACES.pole, "pole");
+      if (c) break;
+    }
+    if (!c) {
+      for (const light of targetsFor(stadium).lights) {
+        c = cylinderCollision(
+          prev, cur, light.x, light.z, 0.55,
+          light.y - light.h / 2, SURFACES.pole, "pole",
+        );
+        if (c) break;
+      }
+    }
+    if (!c) c = cylinderCollision(prev, cur, 0, 17.1, 0.48, 2.05, SURFACES.deck, "wall");
+    if (!c && cur.y < 0.33 + BALL_R) {
+      c = cylinderCollision(prev, cur, 0, 18.4, 2.45, 0.33, SURFACES.dirt, "ground");
+    }
+    if (c) { cur = c.state; record(c); continue; }
+
+    // 3) Straight walls: foul-territory walls + dugout faces.
+    for (const side of [-1, 1] as const) {
+      const pole = foulPolePos(stadium, side);
+      c = segmentCollision(
+        prev, cur, side * 21, 1.5, pole.x, pole.z,
+        0.18, 1.15, SURFACES.wall, "wall",
+      );
+      if (c) break;
+    }
+    if (!c) {
+      for (const d of DUGOUTS) {
+        c = segmentCollision(prev, cur, d.ax, d.az, d.bx, d.bz, 1.5, 2.71, SURFACES.fascia, "wall");
+        if (c) break;
+      }
+    }
+    if (c) { cur = c.state; record(c); continue; }
+
+    // 4) Curved vertical surfaces.
+    const arcs: Collision | null =
+      // Outfield wall, both faces, below the top rail.
+      arcCollision(prev, cur, (deg) => wallRadiusAt(deg, stadium),
+        0, stadium.wallHeightM, SURFACES.wall, "wall", (a) => a <= 52) ??
+      // Grandstand front (fascia + under-stand face).
+      arcCollision(prev, cur, (deg) => grandstandFrontR(deg, stadium),
+        0, GRANDSTAND.baseYM + GRANDSTAND.deckFrontM, SURFACES.fascia, "wall", (a) => a <= 58) ??
+      // Tier risers.
+      [1, 2, 3].reduce<Collision | null>((found, tier) => found ??
+        arcCollision(prev, cur,
+          (deg) => grandstandFrontR(deg, stadium) + tier * GRANDSTAND.tierDepthM,
+          GRANDSTAND.baseYM + (tier - 1) * GRANDSTAND.tierRiseM + GRANDSTAND.deckBackM,
+          GRANDSTAND.baseYM + tier * GRANDSTAND.tierRiseM + GRANDSTAND.deckFrontM,
+          SURFACES.deck, "stands", (a) => a <= 58), null) ??
+      // Roof front edge.
+      arcCollision(prev, cur, (deg) => grandstandTopR(deg, stadium) - 1.5,
+        ROOF_Y_M - 0.9, ROOF_Y_M - 0.3, SURFACES.roof, "stands", (a) => a <= 58) ??
+      // Side-bowl front + risers + roof edge.
+      arcCollision(prev, cur, (deg) => sideProfile(Math.abs(deg), stadium).r,
+        0, 6.1, SURFACES.fascia, "wall", (a) => a > 50 && a < 132) ??
+      [1, 2, 3].reduce<Collision | null>((found, tier) => found ??
+        arcCollision(prev, cur,
+          (deg) => sideProfile(Math.abs(deg), stadium).r + tier * GRANDSTAND.tierDepthM,
+          5.5 + tier * 2.6, 8.6 + tier * 2.9,
+          SURFACES.deck, "stands", (a) => a > 50 && a < 132), null) ??
+      arcCollision(prev, cur, (deg) => sideProfile(Math.abs(deg), stadium).r + 15.5,
+        13.8, 16.4, SURFACES.roof, "stands", (a) => a > 50 && a < 132) ??
+      // Behind-plate front + fascia.
+      arcCollision(prev, cur, () => 17, 0, 5.0, SURFACES.fascia, "wall", (a) => a >= 118) ??
+      arcCollision(prev, cur, () => 16.7, 4.4, 6.1, SURFACES.fascia, "wall", (a) => a >= 118) ??
+      // Backstop padded wall + netting (deadens the ball).
+      arcCollision(prev, cur, () => 10.8, 0, 1.15, SURFACES.fascia, "wall", (a) => a >= 112) ??
+      arcCollision(prev, cur, () => 11.5, 1.1, 7.4, SURFACES.deck, "wall", (a) => a >= 112);
+    if (arcs) { cur = arcs.state; record(arcs); continue; }
+
+    // 5) Dome shell (Neon Dome): sloped translucent roof over the
+    //    outfield — a monster shot bonks off it back into the park.
+    if (stadium.palette.dome && absSpray <= 62 && cur.y > ROOF_Y_M + 0.9) {
+      const topR = grandstandTopR(spray, stadium);
+      const shellR = (y: number) =>
+        topR + 12 - (y - (ROOF_Y_M + 0.9)) * 0.81;
+      const dPrev = Math.hypot(prev.x, prev.z) - shellR(prev.y);
+      const dCur = radial - shellR(cur.y);
+      if (dPrev < 0 && dCur >= 0) {
+        const rx = radial > 0.001 ? cur.x / radial : 0;
+        const rz = radial > 0.001 ? cur.z / radial : 1;
+        const inv = 1 / Math.hypot(1, 0.81);
+        const v = bounceVelocity(cur, -rx * inv, -0.81 * inv, -rz * inv, SURFACES.roof);
+        c = collide({ ...cur, ...v }, "stands");
+        cur = c.state;
+        record(c);
         continue;
       }
     }
 
-    // Stands: balls that clear the wall die in the seats.
-    if (Math.abs(spray) <= 58 && radial > wallRadiusAt(spray, stadium) + 17 && cur.y < 30) {
-      return { ...cur, landed: true, event: stepEvent ?? "stands", eventBoardIndex: stepBoardIndex, vx: 0, vy: 0, vz: 0 };
+    // 6) Horizontal supports: bounce or settle into a roll.
+    if (!cur.rolling) {
+      const s = supportCollision(prev, cur, stadium);
+      if (s) { cur = s.state; record(s); continue; }
     }
 
-    // Ground: bounce with restitution + friction, then roll out.
-    if (cur.y <= 0.12 && cur.vy < 0) {
-      const impact = -cur.vy;
-      if (impact < 2.2) {
-        const roll = Math.max(0, 1 - 2.6 * h);
-        cur = { ...cur, y: 0.12, vy: 0, vx: cur.vx * roll, vz: cur.vz * roll };
-        if (Math.hypot(cur.vx, cur.vz) < 0.7) {
-          return { ...cur, landed: true, event: stepEvent ?? cur.event ?? "ground", eventBoardIndex: stepBoardIndex };
-        }
-      } else {
-        cur = {
-          ...cur,
-          y: 0.12,
-          vy: impact * 0.46,
-          vx: cur.vx * 0.72,
-          vz: cur.vz * 0.72,
-          event: cur.bounces === 0 ? "ground" : cur.event,
-          bounces: cur.bounces + 1,
-        };
-      }
+    // Left the bowl and dropping out of sight behind it: play ends.
+    if (radial > bowlOuterR(absSpray, spray, stadium) + 3 &&
+      cur.y < ROOF_Y_M && cur.vy < 0) {
+      cur = { ...cur, landed: true, rolling: false, vx: 0, vy: 0, vz: 0 };
+      break;
     }
-    if (cur.event && !stepEvent) stepEvent = cur.event;
-    if (radial > 185) return { ...cur, landed: true, event: stepEvent, eventBoardIndex: stepBoardIndex };
+    if (radial > 195 || cur.bounces > 80) {
+      cur = { ...cur, landed: true, rolling: false };
+      break;
+    }
   }
-  return { ...cur, event: stepEvent, eventBoardIndex: stepBoardIndex };
+  return { ...cur, event: stepEvent, eventBoardIndex: stepBoardIndex, eventFloodlightIndex: stepFloodlightIndex };
 }
 
 /** Which third of the park a spray angle lands in: -1 left, 0 centre, 1 right. */

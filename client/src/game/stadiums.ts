@@ -14,8 +14,10 @@ export interface StadiumConfig {
   /** Outfield wall radius (m) at the foul poles (45°). */
   wallPoleM: number;
   wallHeightM: number;
-  /** Jumbotron box in logic metres (home plate origin, +z to centre). */
-  board: { x: number; y: number; z: number; w: number; h: number; depth: number };
+  /** Centre board: spray angle + size. Its position is derived from
+   *  the grandstand geometry below (mounted behind the top row, on
+   *  the roof edge) so it never blocks the crowd's view. */
+  board: { angleDeg: number; w: number; h: number; depth: number };
   palette: {
     skyTop: string; skyMid: string; skyLow: string;
     grass: string; grassDark: string;
@@ -34,13 +36,13 @@ export const STADIUMS: StadiumConfig[] = [
     wallCentreM: 123.4,
     wallPoleM: 100.6,
     wallHeightM: 4.2,
-    board: { x: 0, y: 17, z: 134, w: 30, h: 13, depth: 2 },
+    board: { angleDeg: 0, w: 30, h: 13, depth: 2 },
     palette: {
-      skyTop: "#2456a0", skyMid: "#6fa3d4", skyLow: "#f2cd97",
-      grass: "#2f8340", grassDark: "#276e35",
+      skyTop: "#3b5bb5", skyMid: "#f0b183", skyLow: "#ffd9a0",
+      grass: "#35a047", grassDark: "#2b8a3e",
       wall: "#14532d", wallTrim: "#e8c832",
       stands: "#39538a", standsAlt: "#2c4472", fascia: "#10294f",
-      hemiIntensity: 0.95, keyIntensity: 2.6, keyColor: "#ffe3b3",
+      hemiIntensity: 1.05, keyIntensity: 2.75, keyColor: "#ffd9a0",
       dome: false, skyline: true, trees: true,
     },
   },
@@ -51,13 +53,13 @@ export const STADIUMS: StadiumConfig[] = [
     wallCentreM: 117.3,
     wallPoleM: 96.0,
     wallHeightM: 3.2,
-    board: { x: -24, y: 14.5, z: 120, w: 26, h: 11, depth: 2 },
+    board: { angleDeg: -11, w: 26, h: 11, depth: 2 },
     palette: {
-      skyTop: "#2f7fd0", skyMid: "#8ec9ee", skyLow: "#eaf6ff",
-      grass: "#37984c", grassDark: "#2c7d3e",
+      skyTop: "#1f8fe0", skyMid: "#8fd8ff", skyLow: "#fff3c4",
+      grass: "#3cb54f", grassDark: "#2f9a44",
       wall: "#0f5e6b", wallTrim: "#f8fafc",
       stands: "#7d94b8", standsAlt: "#6883ab", fascia: "#14406b",
-      hemiIntensity: 1.25, keyIntensity: 3.0, keyColor: "#fff4dc",
+      hemiIntensity: 1.3, keyIntensity: 3.0, keyColor: "#ffedb8",
       dome: false, skyline: false, trees: true,
     },
   },
@@ -68,13 +70,13 @@ export const STADIUMS: StadiumConfig[] = [
     wallCentreM: 126.5,
     wallPoleM: 103.6,
     wallHeightM: 4.6,
-    board: { x: 0, y: 21, z: 140, w: 34, h: 14, depth: 2 },
+    board: { angleDeg: 0, w: 34, h: 14, depth: 2 },
     palette: {
-      skyTop: "#070d24", skyMid: "#16264d", skyLow: "#3b2a63",
-      grass: "#256b38", grassDark: "#1d5730",
+      skyTop: "#0a1230", skyMid: "#1d3468", skyLow: "#7b3fa0",
+      grass: "#2b8a4a", grassDark: "#22703c",
       wall: "#1b2a52", wallTrim: "#22d3ee",
       stands: "#232f52", standsAlt: "#1a2442", fascia: "#0b1226",
-      hemiIntensity: 0.62, keyIntensity: 2.1, keyColor: "#dbeafe",
+      hemiIntensity: 0.72, keyIntensity: 2.2, keyColor: "#cfe4ff",
       dome: true, skyline: false, trees: false,
     },
   },
@@ -85,10 +87,10 @@ export const STADIUMS: StadiumConfig[] = [
     wallCentreM: 128.6,
     wallPoleM: 105.2,
     wallHeightM: 5.4,
-    board: { x: 18, y: 19, z: 141, w: 30, h: 12, depth: 2 },
+    board: { angleDeg: 7, w: 30, h: 12, depth: 2 },
     palette: {
-      skyTop: "#3b2a63", skyMid: "#b3546e", skyLow: "#ffb36b",
-      grass: "#3d7a3a", grassDark: "#31652f",
+      skyTop: "#4a2a7a", skyMid: "#e06a7a", skyLow: "#ffc46b",
+      grass: "#4a9a44", grassDark: "#3c8438",
       wall: "#7c3f21", wallTrim: "#ffd23e",
       stands: "#8a5a44", standsAlt: "#74482f", fascia: "#4a2417",
       hemiIntensity: 0.9, keyIntensity: 2.7, keyColor: "#ffb36b",
@@ -102,10 +104,10 @@ export const STADIUMS: StadiumConfig[] = [
     wallCentreM: 115.2,
     wallPoleM: 93.9,
     wallHeightM: 2.8,
-    board: { x: 22, y: 13.5, z: 118, w: 25, h: 10.5, depth: 2 },
+    board: { angleDeg: 11, w: 25, h: 10.5, depth: 2 },
     palette: {
-      skyTop: "#0e7c86", skyMid: "#5fc4c9", skyLow: "#fff3c4",
-      grass: "#2e9e57", grassDark: "#25834a",
+      skyTop: "#0e9bb5", skyMid: "#6fe3d8", skyLow: "#fff0b3",
+      grass: "#35b95e", grassDark: "#2a9a4e",
       wall: "#0b5563", wallTrim: "#ffd23e",
       stands: "#d9c9a3", standsAlt: "#c2ad7f", fascia: "#0b3d4a",
       hemiIntensity: 1.3, keyIntensity: 3.1, keyColor: "#fff7dc",
@@ -119,10 +121,10 @@ export const STADIUMS: StadiumConfig[] = [
     wallCentreM: 125.0,
     wallPoleM: 102.1,
     wallHeightM: 4.0,
-    board: { x: 0, y: 20, z: 138, w: 32, h: 13, depth: 2 },
+    board: { angleDeg: 0, w: 32, h: 13, depth: 2 },
     palette: {
-      skyTop: "#04121f", skyMid: "#0b3550", skyLow: "#2ee6a8",
-      grass: "#1f6b46", grassDark: "#185738",
+      skyTop: "#06203a", skyMid: "#12507a", skyLow: "#2ee6a8",
+      grass: "#27855a", grassDark: "#1f704a",
       wall: "#0d2f3f", wallTrim: "#2ee6a8",
       stands: "#1d3a52", standsAlt: "#152c40", fascia: "#071c2b",
       hemiIntensity: 0.72, keyIntensity: 2.2, keyColor: "#d9fff2",
@@ -133,36 +135,114 @@ export const STADIUMS: StadiumConfig[] = [
 
 export const DEFAULT_STADIUM: StadiumConfig = STADIUMS[0] as StadiumConfig;
 
+/* Grandstand geometry — ONE definition shared by physics and the
+ * renderer. The stands follow the outfield wall curve (front row a
+ * few metres behind the wall at every angle), four steep tiers, roof
+ * rim over the top row. Bonus boards and floodlight heads mount
+ * BEHIND the top row on that roof edge — never in front of the crowd
+ * blocking their view — so reaching them means carrying the ball
+ * well beyond the boundary, deep into/over the seats. */
+export const GRANDSTAND = {
+  /** Front row offset behind the wall (m), at every spray angle. */
+  frontOffsetM: 5,
+  tiers: 4,
+  tierDepthM: 4.2,
+  tierRiseM: 3.2,
+  /** First tier base height (m). */
+  baseYM: 3.4,
+  /** Deck height above a tier's base at its front / back edge. */
+  deckFrontM: 2.6,
+  deckBackM: 3.4,
+} as const;
+
+/** Roof-rim height (m): just over the top row's heads. */
+export const ROOF_Y_M =
+  GRANDSTAND.baseYM + (GRANDSTAND.tiers - 1) * GRANDSTAND.tierRiseM +
+  GRANDSTAND.deckBackM + 0.8; // 16.8
+
+/** Radius (m) of the grandstand front row at a spray angle. */
+export function grandstandFrontR(deg: number, cfg: StadiumConfig): number {
+  return wallRadiusAt(deg, cfg) + GRANDSTAND.frontOffsetM;
+}
+
+/** Radius (m) of the back of the top row (the roof edge) at an angle. */
+export function grandstandTopR(deg: number, cfg: StadiumConfig): number {
+  return grandstandFrontR(deg, cfg) + GRANDSTAND.tiers * GRANDSTAND.tierDepthM;
+}
+
+/** Seat-deck height (m) at a radius/angle, or null outside the stands
+ *  footprint. Physics lands balls in the seats against this surface,
+ *  so a deep drive dies where it visually lands — and a ball still
+ *  above the deck can travel on to the boards/floodlights behind. */
+export function deckHeightAt(radialM: number, deg: number, cfg: StadiumConfig): number | null {
+  const front = grandstandFrontR(deg, cfg);
+  const rel = radialM - front;
+  if (rel < 0 || rel > GRANDSTAND.tiers * GRANDSTAND.tierDepthM) return null;
+  const tier = Math.min(GRANDSTAND.tiers - 1, Math.floor(rel / GRANDSTAND.tierDepthM));
+  const frac = (rel - tier * GRANDSTAND.tierDepthM) / GRANDSTAND.tierDepthM;
+  return GRANDSTAND.baseYM + tier * GRANDSTAND.tierRiseM +
+    GRANDSTAND.deckFrontM + frac * (GRANDSTAND.deckBackM - GRANDSTAND.deckFrontM);
+}
+
 export interface BonusBoard {
   /** 0 centre Jumbotron, 1 left-field board, 2 right-field board. */
   index: 0 | 1 | 2;
   label: string;
+  angleDeg: number;
   x: number; y: number; z: number; w: number; h: number; depth: number;
 }
 
 /** Three hittable boards in every park: the centre Jumbotron plus a
- *  bonus board over each alley (like the original's side displays).
- *  Side boards sit lower and a touch closer than centre so a well-
- *  timed drive to the gap can actually reach them; physics and the
- *  renderer both read this one list, so what you see is what scores. */
+ *  board over each alley. All three sit on the roof edge behind the
+ *  top row (bottom edge at the roof rim), at the grandstand's back
+ *  radius for their angle — the alleys' stands curve in with the
+ *  wall, so side boards are a touch closer than centre. Physics and
+ *  the renderer both read this one list: what you see is what scores. */
 export function bonusBoards(cfg: StadiumConfig): BonusBoard[] {
-  const side = (index: 1 | 2, deg: number): BonusBoard => {
+  const at = (
+    index: 0 | 1 | 2, label: string, deg: number,
+    w: number, h: number, depth: number,
+  ): BonusBoard => {
     const rad = (deg * Math.PI) / 180;
-    const r = wallRadiusAt(deg, cfg) + 10;
+    const r = grandstandTopR(deg, cfg) + 1.2;
     return {
-      index,
-      label: deg < 0 ? "LEFT BOARD" : "RIGHT BOARD",
+      index, label, angleDeg: deg,
       x: Math.sin(rad) * r,
-      y: Math.max(10.5, cfg.board.y - 5.5),
+      y: ROOF_Y_M + h / 2 - 0.4,
       z: Math.cos(rad) * r,
-      w: 24, h: 12, depth: 2,
+      w, h, depth,
     };
   };
   return [
-    { index: 0, label: "JUMBOTRON", ...cfg.board },
-    side(1, -28),
-    side(2, 28),
+    at(0, "JUMBOTRON", cfg.board.angleDeg, cfg.board.w, cfg.board.h, cfg.board.depth),
+    at(1, "LEFT BOARD", -28, 26, 13, 2),
+    at(2, "RIGHT BOARD", 28, 26, 13, 2),
   ];
+}
+
+export interface Floodlight {
+  index: number;
+  angleDeg: number;
+  /** Lamp-head box centre + size, logic metres. */
+  x: number; y: number; z: number; w: number; h: number; depth: number;
+}
+
+/** Four floodlight towers per park, behind the grandstand roof edge
+ *  between/around the boards. The lamp head is a real physics target:
+ *  smack it and it pays a jackpot bonus (see tuning). */
+export const FLOODLIGHT_ANGLES = [-38, -14, 14, 38] as const;
+export function floodlights(cfg: StadiumConfig): Floodlight[] {
+  return FLOODLIGHT_ANGLES.map((deg, index) => {
+    const rad = (deg * Math.PI) / 180;
+    const r = grandstandTopR(deg, cfg) + 4;
+    return {
+      index, angleDeg: deg,
+      x: Math.sin(rad) * r,
+      y: ROOF_Y_M + 5.2,
+      z: Math.cos(rad) * r,
+      w: 10, h: 3.8, depth: 1.4,
+    };
+  });
 }
 
 export function stadiumById(id: string | undefined): StadiumConfig {

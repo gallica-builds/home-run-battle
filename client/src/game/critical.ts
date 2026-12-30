@@ -8,15 +8,15 @@
 //
 //   * Perfect timing — tap within ±25 ms of the plate, barrelled
 //     (contact quality ≥ 0.85), and it leaves the yard
-//   * Monster shot — 500 ft or more
-//   * Out of the park — 450 ft or more
+//   * Monster shot — 525 ft or more
+//   * Out of the park — 485 ft or more
 //   * Board hit / off the foul pole
 //   * Called shot — you called the third of the park it landed in
 //   * Cycle — the homer that completes left + centre + right
 //   * Combo milestone — streak reaches 3, 5, 7 or 10+
 //   * Down the line — fair homer sprayed beyond 40° (hugging the pole)
 //   * Item-ball homer — fire / bomb / twister / double ball taken deep
-//   * Long ball — any other homer of 430 ft or more
+//   * Long ball — any other homer of 460 ft or more
 //
 // Tier 1 = one trigger, tier 2 = a headline trigger or two stacked,
 // tier 3 = monster/perfect/cycle class. Tier scales the effects
@@ -64,6 +64,7 @@ export function evaluateCritical(
   }
   if (ctx.cycleCompleted) add("Cycle completed ◀ ● ▶", 3);
   if (result.hitsJumbotron) add(result.boardIndex === 0 ? "Off the Jumbotron board" : "Off a side board", 2);
+  if (result.hitsFloodlight) add("Off the floodlight!", 3);
   if (result.hitsFoulPole) add("Off the foul pole", 2);
   if (ctx.calledShotHit) add("Called shot", 2);
   if (COMBO_MILESTONES.includes(ctx.streak) || ctx.streak > 10) {
@@ -110,7 +111,7 @@ function itemName(t: PitchType): string {
 export const CRITICAL_RULES: string[] = [
   `Perfect timing — tap within ±${SWING.perfectTimingMs} ms of the plate, barrelled, and homer`,
   `Monster shot (${SCORING.monsterFt} ft+) or out of the park (${SCORING.outOfParkFt} ft+)`,
-  "Off a bonus board (centre / left / right) or the foul pole",
+  "Off a bonus board (centre / left / right), a floodlight, or the foul pole",
   "A called shot that lands where you called it",
   "The homer that completes the cycle (left + centre + right)",
   "Combo milestones — streak reaches ×3, ×5, ×7 or ×10",

@@ -21,7 +21,7 @@ export const SWING = {
   timingWindowSec: 0.20,
   hitStopMs: 55,
   /** Long-HR critical trigger (see critical.ts for the full rule set). */
-  replayMinFt: 430,
+  replayMinFt: 460,
   /** Combo-milestone critical trigger: streaks 3 / 5 / 7 / 10+. */
   replayStreak: 3,
   /** Perfect-timing critical window: |timing| <= this many ms, barrelled. */
@@ -35,14 +35,15 @@ export const SCORING = {
   hrBonusBase: 100, // +100 per consecutive HR, like the original
   jumbotronBonus: 500,
   sideBoardBonus: 350, // left / right alley boards
+  floodlightBonus: 750, // smacking a floodlight head — the jackpot target
   foulPoleBonus: 300,
   wallBonus: 150, // smacking the outfield wall on the fly
-  monsterFt: 500,
+  monsterFt: 525,
   monsterBonus: 500,
   calledShotBonus: 300,
   cycleBonus: 1000,
   /** Carry that counts as out of the park (bonus on top of the homer). */
-  outOfParkFt: 450,
+  outOfParkFt: 485,
   outOfParkBonus: 250,
   duelTarget: 3000,
   // Item balls (attack / defend — see modes.ts). Gold/double/life were

@@ -18,8 +18,9 @@ import * as THREE from "three";
 import { FIELD } from "./tuning";
 import { zoneToMetres } from "./physics";
 import {
-  DEFAULT_STADIUM, FOUL_POLE_HEIGHT_M, MARKER_ANGLES, bonusBoards, foulPolePos, markerFeet, wallRadiusAt,
-  type StadiumConfig,
+  DEFAULT_STADIUM, FOUL_POLE_HEIGHT_M, GRANDSTAND, MARKER_ANGLES, ROOF_Y_M,
+  bonusBoards, floodlights, foulPolePos, grandstandFrontR, grandstandTopR,
+  markerFeet, wallRadiusAt, type StadiumConfig,
 } from "./stadiums";
 import { BRANDS, brandById, drawBrandMark, type Brand } from "./brands";
 import type { Delivery } from "./pitchers";
@@ -53,6 +54,15 @@ export interface Particle {
   life: number; maxLife: number; color: string; size: number; gravity: number;
 }
 
+/** Chibi proportions (locked UI-render direction): compact squat body
+ *  via group scale + oversized head bone. Pose targets, IK, grip and
+ *  gaze all live in local units, so anatomy fixes (hands wrapping the
+ *  handle, no clip, natural swing) carry over unchanged — only the
+ *  silhouette changes. Customization bodyW/bodyH multiply on top. */
+export const CHIBI_W = 1.13;
+export const CHIBI_H = 0.86;
+export const CHIBI_HEAD = 1.62;
+
 export type CameraMode = "menu" | "batting" | "flight" | "replay" | "customize" | "grip";
 
 export interface SceneState {
@@ -76,13 +86,16 @@ export interface SceneState {
   /** Called shot direction for the marker + bat point, or null. */
   calledShot: -1 | 0 | 1 | null;
   pointing: boolean;
-  jumbotronText: string;
   particles: Particle[];
   shake: number;
   /** 0..1 impact flashes for board / pole hits. */
   boardFlash: number;
   /** Which board is flashing: 0 centre, 1 left, 2 right, -1 none. */
   boardFlashIndex: number;
+  /** 0..1 impact flash for a floodlight-head hit. */
+  floodlightFlash: number;
+  /** Which floodlight is flashing (0..3), -1 none. */
+  floodlightFlashIndex: number;
   /** Flight camera tracks this ball (edge-of-HR / big moments only);
    *  ordinary hits stay on the batting camera and resolve fast. */
   trackBall: boolean;
@@ -151,6 +164,14 @@ function vis(x: number, y: number, z: number): THREE.Vector3 {
   return new THREE.Vector3(x * scale, y, -z * scale);
 }
 
+/** Horizontal scale `vis` applies at a logic radius. Fixed-size
+ *  structures out there (boards, floodlight heads) must be built at
+ *  physics size × this scale, or they render wider than the physics
+ *  footprint and the ball visibly clips through their edges. */
+function visScale(r: number): number {
+  return r <= 7 ? 1 : (7 + (r - 7) * 0.74) / r;
+}
+
 function std(color: string, roughness = 0.75, metalness = 0): THREE.MeshStandardMaterial {
   return new THREE.MeshStandardMaterial({ color, roughness, metalness });
 }
@@ -214,8 +235,8 @@ function faceTexture(faceId: string, skin: string, hairColor: string): THREE.Can
   const o = FACE_EXPRS[faceId] ?? FACE_EXPRS["face-calm"] as FaceExpr;
   const tex = canvasTexture(1024, 512, (c) => {
     const cx = 512;
-    const eyeY = 252;
-    const eyeDX = 64;
+    const eyeY = 246;
+    const eyeDX = 68;
     const mouthY = 390;
     const lip = mixHex(skin, "#9c4638", 0.62);
     const lipDark = mixHex(skin, "#6e2f26", 0.72);
@@ -249,13 +270,14 @@ function faceTexture(faceId: string, skin: string, hairColor: string): THREE.Can
       c.ellipse(cx, 398, 92, 52, 0, 0.85 * Math.PI, 0.15 * Math.PI, true);
       c.fill();
     }
-    if (o.cheeks) {
+    // Chibi blush on every face (stronger on cheeky/starstruck).
+    {
       for (const side of [-1, 1]) {
-        const cheek = c.createRadialGradient(cx + side * 108, 330, 4, cx + side * 108, 330, 46);
-        cheek.addColorStop(0, "rgba(216,110,80,0.20)");
-        cheek.addColorStop(1, "rgba(216,110,80,0)");
+        const cheek = c.createRadialGradient(cx + side * 112, 332, 4, cx + side * 112, 332, 52);
+        cheek.addColorStop(0, o.cheeks ? "rgba(232,105,85,0.38)" : "rgba(232,120,95,0.22)");
+        cheek.addColorStop(1, "rgba(232,120,95,0)");
         c.fillStyle = cheek;
-        c.fillRect(cx + side * 108 - 50, 280, 100, 100);
+        c.fillRect(cx + side * 112 - 56, 276, 112, 112);
       }
     }
     // Nose: bridge highlight, side shadows, tip + nostrils + alar
@@ -263,7 +285,7 @@ function faceTexture(faceId: string, skin: string, hairColor: string): THREE.Can
     c.strokeStyle = "rgba(255,244,226,0.35)";
     c.lineWidth = 9;
     c.lineCap = "round";
-    c.beginPath(); c.moveTo(cx, 262); c.lineTo(cx, 314); c.stroke();
+    c.beginPath(); c.moveTo(cx, 272); c.lineTo(cx, 312); c.stroke();
     c.strokeStyle = "rgba(80,45,25,0.20)";
     c.lineWidth = 7;
     for (const side of [-1, 1]) {
@@ -273,7 +295,7 @@ function faceTexture(faceId: string, skin: string, hairColor: string): THREE.Can
     c.beginPath(); c.ellipse(cx, 338, 30, 10, 0, 0, Math.PI * 2); c.fill();
     c.fillStyle = "rgba(45,24,16,0.72)";
     for (const side of [-1, 1]) {
-      c.beginPath(); c.ellipse(cx + side * 16, 334, 7.5, 4.6, side * 0.35, 0, Math.PI * 2); c.fill();
+      c.beginPath(); c.ellipse(cx + side * 13, 334, 5.5, 3.6, side * 0.35, 0, Math.PI * 2); c.fill();
     }
     c.strokeStyle = "rgba(80,45,25,0.28)";
     c.lineWidth = 4;
@@ -304,8 +326,8 @@ function faceTexture(faceId: string, skin: string, hairColor: string): THREE.Can
         c.quadraticCurveTo(ex, eyeY + 10, ex + 30, eyeY - 2);
         c.stroke();
       } else {
-        const h = o.eye === "narrow" ? 8 : o.eye === "wide" ? 15 : 12;
-        const w = 33;
+        const h = o.eye === "narrow" ? 10 : o.eye === "wide" ? 20 : 16;
+        const w = 40;
         c.beginPath();
         c.moveTo(ex - w, eyeY);
         c.quadraticCurveTo(ex - w * 0.35, eyeY - h * 1.55, ex + w * 0.25, eyeY - h * 1.35);
@@ -318,11 +340,13 @@ function faceTexture(faceId: string, skin: string, hairColor: string): THREE.Can
         c.save();
         c.clip();
         c.fillStyle = "#3a2617";
-        c.beginPath(); c.arc(ex, eyeY - 1, 13.5, 0, Math.PI * 2); c.fill();
+        c.beginPath(); c.arc(ex, eyeY - 1, 17.5, 0, Math.PI * 2); c.fill();
         c.fillStyle = "#120d0a";
-        c.beginPath(); c.arc(ex, eyeY - 1, 6.2, 0, Math.PI * 2); c.fill();
-        c.fillStyle = "rgba(255,255,255,0.95)";
-        c.beginPath(); c.arc(ex + 4.5, eyeY - 6, 3.2, 0, Math.PI * 2); c.fill();
+        c.beginPath(); c.arc(ex, eyeY - 1, 8.4, 0, Math.PI * 2); c.fill();
+        c.fillStyle = "rgba(255,255,255,0.98)";
+        c.beginPath(); c.arc(ex + 6, eyeY - 8, 4.6, 0, Math.PI * 2); c.fill();
+        c.fillStyle = "rgba(255,255,255,0.75)";
+        c.beginPath(); c.arc(ex - 6, eyeY + 6, 2.6, 0, Math.PI * 2); c.fill();
         if (o.star) {
           c.fillStyle = "#f5b301";
           c.beginPath();
@@ -341,7 +365,7 @@ function faceTexture(faceId: string, skin: string, hairColor: string): THREE.Can
         c.restore();
         // Lash line + lower lid + crease.
         c.strokeStyle = "rgba(35,22,15,0.92)";
-        c.lineWidth = 5;
+        c.lineWidth = 6.5;
         c.beginPath();
         c.moveTo(ex - w, eyeY);
         c.quadraticCurveTo(ex - w * 0.35, eyeY - h * 1.55, ex + w * 0.25, eyeY - h * 1.35);
@@ -360,7 +384,7 @@ function faceTexture(faceId: string, skin: string, hairColor: string): THREE.Can
         c.stroke();
       }
       // Brow: tapered, following the brow bone; angle per expression.
-      const browY = eyeY - (o.brow === "up" ? 42 : o.brow === "angry" ? 33 : 38);
+      const browY = eyeY - (o.brow === "up" ? 50 : o.brow === "angry" ? 40 : 46);
       const tilt = o.brow === "angry" ? side * 13 : o.brow === "soft" ? side * -5 : side * 2;
       c.fillStyle = mixHex(hairColor.startsWith("#") ? hairColor : "#1c1c22", skin, 0.12);
       c.beginPath();
@@ -1017,7 +1041,13 @@ class GlbCharacter {
     const neckBone = this.bones.get("Neck");
     const headBone = this.bones.get("Head");
     if (neckBone) neckBone.position.y *= 0.76;
-    if (headBone) headBone.position.y *= 0.72;
+    if (headBone) {
+      headBone.position.y *= 0.72;
+      // Chibi: oversized head. Accessories (hats/hair/glasses/ears)
+      // ride the Head bone, so every customization item scales with
+      // the skull and stays seated exactly as before.
+      headBone.scale.setScalar(CHIBI_HEAD);
+    }
     this.buildAccessories();
     this.ready = true;
     if (this.pendingLook) this.setLook(this.pendingLook.look, this.pendingLook.front);
@@ -2830,14 +2860,24 @@ function applyJointPose(ch: GlbCharacter, p: JointPose) {
 /* Stadium — dusk, compressed shell, everything facing home plate      */
 /* ------------------------------------------------------------------ */
 
+interface BoardScreen {
+  canvas: HTMLCanvasElement;
+  texture: THREE.CanvasTexture;
+  /** Brand currently advertised; rotates randomly on a timer. */
+  brandIndex: number;
+  nextSwapAt: number;
+  lastKey: string;
+}
+
 interface Stadium {
   group: THREE.Group;
-  jumbotronCanvas: HTMLCanvasElement;
-  jumbotronTexture: THREE.CanvasTexture;
+  /** The three roof-edge boards, centre/left/right — rotating ads. */
+  boards: BoardScreen[];
   poleMats: THREE.MeshStandardMaterial[];
   crowdMeshes: { mesh: THREE.InstancedMesh; total: number }[];
-  /** Side bonus-board screen materials (left, right) for flash. */
-  sideBoardMats: THREE.MeshBasicMaterial[];
+  /** Floodlight lamp materials + glow sprites, for hit flash. */
+  floodlightMats: THREE.MeshBasicMaterial[];
+  floodlightGlows: THREE.Sprite[];
 }
 
 function flatShape(points: [number, number][], y: number, mat: THREE.Material): THREE.Mesh {
@@ -2995,7 +3035,7 @@ function fasciaTexture(cfg: StadiumConfig): THREE.CanvasTexture {
 function buildStadium(cfg: StadiumConfig): Stadium {
   const group = new THREE.Group();
   const pal = cfg.palette;
-  const baseR = cfg.wallCentreM + 10; // grandstand front radius (logic m)
+  const baseR = cfg.wallCentreM + GRANDSTAND.frontOffsetM; // centre-field grandstand front (logic m)
 
   // Sky dome in the park's palette
   const sky = new THREE.Mesh(
@@ -3012,6 +3052,8 @@ function buildStadium(cfg: StadiumConfig): Stadium {
       fragmentShader: `varying vec3 vP; uniform vec3 top; uniform vec3 mid; uniform vec3 low;
         void main(){ float h = normalize(vP).y;
           vec3 c = h > 0.2 ? mix(mid, top, smoothstep(0.2, 0.7, h)) : mix(low, mid, smoothstep(-0.04, 0.2, h));
+          float glow = pow(max(0.0, 1.0 - abs(h - 0.03) * 5.0), 2.0);
+          c += vec3(1.0, 0.52, 0.22) * glow * ${pal.dome ? "0.05" : "0.22"};
           gl_FragColor = vec4(c, 1.0); }`,
     }),
   );
@@ -3020,20 +3062,21 @@ function buildStadium(cfg: StadiumConfig): Stadium {
   const glow = glowTexture();
   if (!pal.dome) {
     const sun = new THREE.Sprite(new THREE.SpriteMaterial({
-      map: glow, color: "#ffd9a0", transparent: true, opacity: 0.45, depthWrite: false,
+      map: glow, color: "#ffd9a0", transparent: true, opacity: 0.35,
+      depthWrite: false, blending: THREE.AdditiveBlending,
     }));
-    sun.position.set(-210, 86, -280);
-    sun.scale.set(95, 95, 1);
+    sun.position.set(-195, 74, 305);
+    sun.scale.set(85, 85, 1);
     group.add(sun);
   }
   let seed = 99;
   const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
   if (!pal.dome) {
-    const cloudMat = new THREE.MeshBasicMaterial({ color: "#ffffff", transparent: true, opacity: 0.7 });
+    const cloudMat = new THREE.MeshBasicMaterial({ color: "#fff1e6", transparent: true, opacity: 0.55, fog: false });
     for (let i = 0; i < 9; i++) {
       const cloud = new THREE.Mesh(new THREE.SphereGeometry(16 + rnd() * 18, 14, 10), cloudMat);
       const ang = (-70 + rnd() * 140) * (Math.PI / 180);
-      cloud.position.set(Math.sin(ang) * 320, 46 + rnd() * 42, -Math.cos(ang) * 320);
+      cloud.position.set(Math.sin(ang) * 320, 52 + rnd() * 46, Math.cos(ang) * 320);
       cloud.scale.y = 0.28;
       group.add(cloud);
     }
@@ -3188,21 +3231,27 @@ function buildStadium(cfg: StadiumConfig): Stadium {
     group.add(wing);
   }
 
-  // ---- Grandstand: curved tiers (front face + deck), fascia lettering,
-  // bunting, crowd. Same one-curve treatment as the wall.
-  for (let tier = 0; tier < 4; tier++) {
-    const r = baseR + tier * 8.5;
-    const yBase = 4.4 + tier * 5.2;
+  // ---- Grandstand: four steep curved tiers following the wall
+  // curve (front row just behind the wall at every angle), fascia
+  // lettering, bunting, crowd, roof rim over the top row. Geometry
+  // comes from stadiums.ts GRANDSTAND — the same numbers physics
+  // lands balls in the seats with, and boards/floodlights mount on
+  // the roof edge behind the top row.
+  const tierR = (deg: number, tier: number) =>
+    grandstandFrontR(deg, cfg) + tier * GRANDSTAND.tierDepthM;
+  const tierY = (tier: number) => GRANDSTAND.baseYM + tier * GRANDSTAND.tierRiseM;
+  for (let tier = 0; tier < GRANDSTAND.tiers; tier++) {
+    const yBase = tierY(tier);
     const tierMat = new THREE.MeshStandardMaterial({
       color: tier % 2 ? pal.stands : pal.standsAlt, roughness: 0.95, side: THREE.DoubleSide,
     });
     group.add(curvedBand(-58, 58,
-      (deg) => arcPt(deg, r, yBase - 1.2),
-      (deg) => arcPt(deg, r, yBase + 3.6),
+      (deg) => arcPt(deg, tierR(deg, tier), yBase - 1),
+      (deg) => arcPt(deg, tierR(deg, tier), yBase + GRANDSTAND.deckFrontM),
       tierMat));
     group.add(curvedBand(-58, 58,
-      (deg) => arcPt(deg, r, yBase + 3.6),
-      (deg) => arcPt(deg, r + 8.5, yBase + 4.8),
+      (deg) => arcPt(deg, tierR(deg, tier), yBase + GRANDSTAND.deckFrontM),
+      (deg) => arcPt(deg, tierR(deg, tier) + GRANDSTAND.tierDepthM, yBase + GRANDSTAND.deckBackM),
       tierMat));
     // Seat benches: one strip per crowd row, on the deck slope, so
     // every spectator visibly sits IN the stands.
@@ -3210,11 +3259,12 @@ function buildStadium(cfg: StadiumConfig): Stadium {
       color: pal.fascia, roughness: 0.9, side: THREE.DoubleSide,
     });
     for (let row = 0; row < 5; row++) {
-      const off = 1.1 + row * 1.55;
-      const deckY = yBase + 3.6 + (off / 8.5) * 1.2;
+      const off = 0.7 + row * 0.85;
+      const deckY = yBase + GRANDSTAND.deckFrontM +
+        (off / GRANDSTAND.tierDepthM) * (GRANDSTAND.deckBackM - GRANDSTAND.deckFrontM);
       group.add(curvedBand(-58, 58,
-        (deg) => arcPt(deg, r + off - 0.45, deckY + 0.04),
-        (deg) => arcPt(deg, r + off + 0.45, deckY + 0.16),
+        (deg) => arcPt(deg, tierR(deg, tier) + off - 0.4, deckY + 0.04),
+        (deg) => arcPt(deg, tierR(deg, tier) + off + 0.4, deckY + 0.14),
         benchMat));
     }
   }
@@ -3222,20 +3272,21 @@ function buildStadium(cfg: StadiumConfig): Stadium {
     map: fasciaTexture(cfg), roughness: 0.8, side: THREE.DoubleSide,
   });
   group.add(curvedBand(-54, 54,
-    (deg) => arcPt(deg, baseR - 0.18, 5.1),
-    (deg) => arcPt(deg, baseR - 0.18, 7.3),
+    (deg) => arcPt(deg, grandstandFrontR(deg, cfg) - 0.18, 4.1),
+    (deg) => arcPt(deg, grandstandFrontR(deg, cfg) - 0.18, 6.0),
     fasciaMat));
   const buntColors = ["#e63946", "#f8fafc", "#1d4ed8"];
   for (let deg = -54; deg < 54; deg += 3) {
     const rad = (deg * Math.PI) / 180;
-    const pos = vis(Math.sin(rad) * (baseR - 0.7), 0, Math.cos(rad) * (baseR - 0.7));
+    const br = grandstandFrontR(deg, cfg) - 0.7;
+    const pos = vis(Math.sin(rad) * br, 0, Math.cos(rad) * br);
     const tri = new THREE.Mesh(
-      new THREE.ConeGeometry(1.05, 2.1, 3),
+      new THREE.ConeGeometry(0.85, 1.7, 3),
       new THREE.MeshStandardMaterial({
         color: buntColors[Math.abs(Math.round(deg / 3)) % 3], roughness: 0.85, side: THREE.DoubleSide,
       }),
     );
-    tri.position.set(pos.x, 4.15, pos.z);
+    tri.position.set(pos.x, 3.45, pos.z);
     tri.rotation.set(Math.PI, -rad, 0);
     tri.scale.z = 0.18;
     group.add(tri);
@@ -3261,11 +3312,12 @@ function buildStadium(cfg: StadiumConfig): Stadium {
     // and deck height come from the same tier geometry as the benches.
     const deg = -57 + rnd() * 114;
     const rad = (deg * Math.PI) / 180;
-    const tier = Math.floor(rnd() * 4);
+    const tier = Math.floor(rnd() * GRANDSTAND.tiers);
     const row = Math.floor(rnd() * 5);
-    const off = 1.1 + row * 1.55 + (rnd() - 0.5) * 0.3;
-    const r = baseR + tier * 8.5 + off;
-    const deckY = 4.4 + tier * 5.2 + 3.6 + (off / 8.5) * 1.2;
+    const off = 0.7 + row * 0.85 + (rnd() - 0.5) * 0.25;
+    const r = tierR(deg, tier) + off;
+    const deckY = tierY(tier) + GRANDSTAND.deckFrontM +
+      (off / GRANDSTAND.tierDepthM) * (GRANDSTAND.deckBackM - GRANDSTAND.deckFrontM);
     const pos = vis(Math.sin(rad) * r, 0, Math.cos(rad) * r);
     const sc = 0.92 + rnd() * 0.22;
     dummy.position.set(pos.x, deckY + 0.44 * sc, pos.z);
@@ -3281,22 +3333,26 @@ function buildStadium(cfg: StadiumConfig): Stadium {
     heads.setColorAt(i, color.set(skinTones[Math.floor(rnd() * skinTones.length)] ?? "#b97a4e"));
   }
   group.add(crowd, heads);
-  // Roof rim over the top tier
+  // Roof rim over the top row — boards mount on this edge, behind
+  // every seat, so they never block the crowd's view of the field.
   const roofMat = new THREE.MeshStandardMaterial({ color: pal.fascia, roughness: 0.9, side: THREE.DoubleSide });
   group.add(curvedBand(-58, 58,
-    (deg) => arcPt(deg, baseR + 30, 27.6),
-    (deg) => arcPt(deg, baseR + 42, 28.6),
+    (deg) => arcPt(deg, grandstandTopR(deg, cfg) - 1.5, ROOF_Y_M - 0.5),
+    (deg) => arcPt(deg, grandstandTopR(deg, cfg) + 6, ROOF_Y_M + 0.3),
     roofMat));
   if (pal.dome) {
-    // Neon dome ring + translucent shell sector over the outfield
+    // Neon dome ring + translucent shell sector over the outfield.
+    // Shell base sits behind the boards/floodlights (topR + 12) and
+    // rises steeply enough that they are INSIDE the dome; physics
+    // bounces monster shots off this exact sloped surface.
     const neonMat = new THREE.MeshBasicMaterial({ color: pal.wallTrim, side: THREE.DoubleSide });
     group.add(curvedBand(-62, 62,
-      (deg) => arcPt(deg, baseR + 40, 28.4),
-      (deg) => arcPt(deg, baseR + 40, 29.1),
+      (deg) => arcPt(deg, grandstandTopR(deg, cfg) + 12, ROOF_Y_M + 0.2),
+      (deg) => arcPt(deg, grandstandTopR(deg, cfg) + 12, ROOF_Y_M + 0.9),
       neonMat));
     group.add(curvedBand(-62, 62,
-      (deg) => arcPt(deg, baseR + 40, 29.1),
-      (deg) => arcPt(deg, baseR + 8, 44),
+      (deg) => arcPt(deg, grandstandTopR(deg, cfg) + 12, ROOF_Y_M + 0.9),
+      (deg) => arcPt(deg, grandstandTopR(deg, cfg) - 6, ROOF_Y_M + 23.2),
       new THREE.MeshStandardMaterial({
         color: "#8fb6ff", roughness: 0.4, transparent: true, opacity: 0.16,
         side: THREE.DoubleSide, depthWrite: false,
@@ -3333,77 +3389,55 @@ function buildStadium(cfg: StadiumConfig): Stadium {
     }
   }
 
-  // Jumbotron — the board you can hit, placed per park
-  const j = cfg.board;
-  const jCanvas = document.createElement("canvas");
-  jCanvas.width = 1024; jCanvas.height = 430;
-  const jTexture = new THREE.CanvasTexture(jCanvas);
-  jTexture.colorSpace = THREE.SRGBColorSpace;
-  const jMat = new THREE.MeshBasicMaterial({ map: jTexture });
-  const boardGroup = new THREE.Group();
-  const frame = new THREE.Mesh(new THREE.BoxGeometry(j.w + 3, j.h + 1.6, 2), std("#101c38", 0.55, 0.25));
-  frame.castShadow = true;
-  boardGroup.add(frame);
-  const screen = new THREE.Mesh(new THREE.PlaneGeometry(j.w + 1, j.h + 0.4), jMat);
-  screen.position.z = 1.06;
-  boardGroup.add(screen);
-  const colLen = Math.max(2, j.y - j.h / 2);
-  for (const side of [-1, 1]) {
-    const column = new THREE.Mesh(new THREE.BoxGeometry(1.4, colLen, 1.4), std("#334155", 0.7, 0.3));
-    column.position.set(side * (j.w / 2 - 2), -(j.h / 2 + colLen / 2) + 0.8, 0);
-    boardGroup.add(column);
-  }
-  const jPos = vis(j.x, j.y, j.z);
-  boardGroup.position.copy(jPos);
-  boardGroup.rotation.y = faceHome(j.x, j.z);
-  group.add(boardGroup);
+  // ---- Bonus boards: centre Jumbotron + both alleys, mounted on
+  // the roof edge BEHIND the top row. Each loops fictional-brand ads
+  // in random order (no bonus-value text on the boards — the hit
+  // card itemises the payout). Built at exact physics size × the
+  // shell-compression scale, so the visible face IS the hitbox: a
+  // ball that touches it always registers, never clips through.
+  const boards: BoardScreen[] = [];
   const bulbMat = new THREE.MeshBasicMaterial({ color: "#ffe9a8" });
-  for (let i = 0; i < 14; i++) {
-    const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.32, 8, 6), bulbMat);
-    bulb.position.set(-(j.w / 2 + 1) + ((j.w + 2) * i) / 13, j.h / 2 + 1.05, 0.6);
-    boardGroup.add(bulb);
-  }
-
-  // Side bonus boards over both alleys — same construction as the
-  // centre board, brand screen + bonus value, hittable in physics.
-  const sideBoardMats: THREE.MeshBasicMaterial[] = [];
-  bonusBoards(cfg).slice(1).forEach((b, bi) => {
-    const brand = BRANDS[(bi === 0 ? 3 : 8) % BRANDS.length] as Brand;
-    const tex = canvasTexture(768, 384, (c) => {
-      c.fillStyle = "#0a1830";
-      c.fillRect(0, 0, 768, 384);
-      c.strokeStyle = "#f5b301";
-      c.lineWidth = 10;
-      c.strokeRect(14, 14, 740, 356);
-      drawBrandPanel(c, brand, 40, 36, 688, 150);
-      c.fillStyle = "#ffd23e";
-      c.textAlign = "center";
-      c.textBaseline = "middle";
-      c.font = "900 92px system-ui, sans-serif";
-      c.fillText("BONUS +350", 384, 268);
-      c.font = "900 44px system-ui, sans-serif";
-      c.fillStyle = "#ffffff";
-      c.fillText(b.label, 384, 338);
+  bonusBoards(cfg).forEach((b, bi) => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 1024; canvas.height = 448;
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    texture.anisotropy = 4;
+    const brandIndex = (bi * 4 + Math.floor(rnd() * BRANDS.length)) % BRANDS.length;
+    boards.push({
+      canvas, texture, brandIndex,
+      nextSwapAt: 2.5 + rnd() * 4 + bi * 1.7,
+      lastKey: "",
     });
-    const mat = new THREE.MeshBasicMaterial({ map: tex });
-    sideBoardMats.push(mat);
     const g = new THREE.Group();
-    const fr = new THREE.Mesh(new THREE.BoxGeometry(b.w + 2.4, b.h + 1.4, 2), std("#101c38", 0.55, 0.25));
-    fr.castShadow = true;
-    const scr = new THREE.Mesh(new THREE.PlaneGeometry(b.w + 0.8, b.h + 0.3), mat);
-    scr.position.z = 1.06;
-    g.add(fr, scr);
-    const colLen = Math.max(2, b.y - b.h / 2);
+    const frame = new THREE.Mesh(
+      new THREE.BoxGeometry(b.w, b.h, b.depth), std("#101c38", 0.55, 0.25));
+    frame.castShadow = true;
+    const screen = new THREE.Mesh(
+      new THREE.PlaneGeometry(b.w - 0.7, b.h - 0.7),
+      new THREE.MeshBasicMaterial({ map: texture }));
+    screen.position.z = b.depth / 2 + 0.04;
+    g.add(frame, screen);
+    // Short struts down to the roof rim (mounted, not on stilts in
+    // front of the seats).
     for (const side of [-1, 1]) {
-      const column = new THREE.Mesh(new THREE.BoxGeometry(1.2, colLen, 1.2), std("#334155", 0.7, 0.3));
-      column.position.set(side * (b.w / 2 - 2), -(b.h / 2 + colLen / 2) + 0.8, 0);
-      g.add(column);
+      const strut = new THREE.Mesh(
+        new THREE.BoxGeometry(1.1, 3.2, 1.1), std("#334155", 0.7, 0.3));
+      strut.position.set(side * (b.w / 2 - 2.5), -(b.h / 2 + 1.1), -0.5);
+      strut.rotation.x = 0.18;
+      g.add(strut);
     }
-    for (let i = 0; i < 10; i++) {
-      const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.28, 8, 6), bulbMat);
-      bulb.position.set(-(b.w / 2 + 0.8) + ((b.w + 1.6) * i) / 9, b.h / 2 + 0.95, 0.6);
+    const bulbCount = Math.max(8, Math.round(b.w / 2.4));
+    for (let i = 0; i < bulbCount; i++) {
+      const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.3, 8, 6), bulbMat);
+      bulb.position.set(
+        -(b.w / 2 - 0.8) + ((b.w - 1.6) * i) / (bulbCount - 1),
+        b.h / 2 + 0.55, 0.4);
       g.add(bulb);
     }
+    const r = Math.hypot(b.x, b.z);
+    const scale = visScale(r);
+    g.scale.set(scale, 1, scale);
     g.position.copy(vis(b.x, b.y, b.z));
     g.rotation.y = faceHome(b.x, b.z);
     group.add(g);
@@ -3417,7 +3451,7 @@ function buildStadium(cfg: StadiumConfig): Stadium {
       const side = i % 2 === 0 ? -1 : 1;
       const deg = side * (50 + rnd() * 24);
       const rad = (deg * Math.PI) / 180;
-      const r = baseR + 4 + rnd() * 22;
+      const r = grandstandTopR(deg, cfg) + 6 + rnd() * 22;
       const pos = vis(Math.sin(rad) * r, 0, Math.cos(rad) * r);
       const hgt = 7 + rnd() * 6;
       const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.5, hgt * 0.45, 7), trunkMat);
@@ -3430,34 +3464,67 @@ function buildStadium(cfg: StadiumConfig): Stadium {
     }
   }
 
-  // Floodlight towers, lamps facing home
-  for (const deg of [-52, -25, 25, 52]) {
-    const rad = (deg * Math.PI) / 180;
-    const r = baseR + 24;
-    const lx = Math.sin(rad) * r;
-    const lz = Math.cos(rad) * r;
-    const pos = vis(lx, 0, lz);
-    const tower = new THREE.Mesh(new THREE.CylinderGeometry(0.4, 0.65, 36, 8), std("#3b4a63", 0.7, 0.4));
-    tower.position.set(pos.x, 18, pos.z);
+  // ---- Floodlights: four towers behind the roof edge, lamp heads
+  // facing home, glowing in every park (day games too — they read as
+  // stadium furniture and as targets). Head box = exact physics
+  // target × shell scale, same as the boards.
+  const floodlightMats: THREE.MeshBasicMaterial[] = [];
+  const floodlightGlows: THREE.Sprite[] = [];
+  const lampTexture = canvasTexture(512, 192, (c) => {
+    c.fillStyle = "#16233f";
+    c.fillRect(0, 0, 512, 192);
+    for (let row = 0; row < 3; row++) {
+      for (let col = 0; col < 8; col++) {
+        const x = 36 + col * 63;
+        const y = 34 + row * 62;
+        const grad = c.createRadialGradient(x, y, 2, x, y, 26);
+        grad.addColorStop(0, "#ffffff");
+        grad.addColorStop(0.45, "#fff3c4");
+        grad.addColorStop(1, "rgba(255,214,120,0.15)");
+        c.fillStyle = grad;
+        c.beginPath(); c.arc(x, y, 26, 0, Math.PI * 2); c.fill();
+      }
+    }
+  });
+  for (const f of floodlights(cfg)) {
+    const r = Math.hypot(f.x, f.z);
+    const scale = visScale(r);
+    const pos = vis(f.x, 0, f.z);
+    const towerMat = std("#3b4a63", 0.7, 0.4);
+    const tower = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.38, 0.7, f.y, 8), towerMat);
+    tower.position.set(pos.x, f.y / 2, pos.z);
+    tower.castShadow = true;
     group.add(tower);
-    const headBox = new THREE.Mesh(new THREE.BoxGeometry(8.5, 3, 0.8), std("#1c2a47", 0.6, 0.3));
-    headBox.position.set(pos.x, 37, pos.z);
-    headBox.rotation.y = -rad;
-    group.add(headBox);
+    // Cross braces so it reads as a lattice tower, not a pole.
+    for (const braceY of [f.y * 0.38, f.y * 0.68]) {
+      const brace = new THREE.Mesh(new THREE.BoxGeometry(3.4 * scale, 0.22, 0.22), towerMat);
+      brace.position.set(pos.x, braceY, pos.z);
+      brace.rotation.y = faceHome(f.x, f.z);
+      group.add(brace);
+    }
+    const head = new THREE.Group();
+    const headBox = new THREE.Mesh(
+      new THREE.BoxGeometry(f.w, f.h, f.depth), std("#1c2a47", 0.6, 0.3));
+    headBox.castShadow = true;
+    const lampMat = new THREE.MeshBasicMaterial({ map: lampTexture });
+    floodlightMats.push(lampMat);
     const lamps = new THREE.Mesh(
-      new THREE.PlaneGeometry(8, 2.5),
-      new THREE.MeshBasicMaterial({ color: "#ffe9b8" }),
-    );
-    const normal = V(Math.sin(-rad), 0, Math.cos(-rad));
-    lamps.position.set(pos.x, 37, pos.z).addScaledVector(normal, 0.46);
-    lamps.rotation.y = -rad;
-    group.add(lamps);
+      new THREE.PlaneGeometry(f.w - 0.5, f.h - 0.5), lampMat);
+    lamps.position.z = f.depth / 2 + 0.04;
+    head.add(headBox, lamps);
+    head.scale.set(scale, 1, scale);
+    head.position.copy(vis(f.x, f.y, f.z));
+    head.rotation.y = faceHome(f.x, f.z);
+    group.add(head);
     const sprite = new THREE.Sprite(new THREE.SpriteMaterial({
       map: glow, color: "#fff2c8", transparent: true,
-      opacity: pal.dome ? 0.65 : 0.32, depthWrite: false,
+      opacity: pal.dome ? 0.55 : 0.28, depthWrite: false,
+      blending: THREE.AdditiveBlending,
     }));
-    sprite.position.set(pos.x, 37, pos.z);
-    sprite.scale.set(30, 30, 1);
+    sprite.position.copy(vis(f.x, f.y, f.z));
+    sprite.scale.set(13, 13, 1);
+    floodlightGlows.push(sprite);
     group.add(sprite);
   }
 
@@ -3663,7 +3730,7 @@ function buildStadium(cfg: StadiumConfig): Stadium {
       const t = clamp((a - 52) / 76, 0, 1);
       return {
         t,
-        r: 17 + (baseR - 17) * Math.pow(1 - t, 3.2),
+        r: 17 + (grandstandFrontR(52, cfg) - 17) * Math.pow(1 - t, 3.2),
       };
     };
     for (const [a0, a1] of [[52, 128], [232, 308]] as [number, number][]) {
@@ -3673,36 +3740,37 @@ function buildStadium(cfg: StadiumConfig): Stadium {
         });
         const yAt = (deg: number) => {
           const { t } = sideProfile(deg);
-          return lerp(4.4 + tier * 5.2, 2.4 + Math.min(tier, 2) * 3.6 + (tier === 3 ? 3.2 : 0), t);
+          return lerp(GRANDSTAND.baseYM + tier * GRANDSTAND.tierRiseM, 2.4 + Math.min(tier, 2) * 3.6 + (tier === 3 ? 3.2 : 0), t);
         };
-        const rAt = (deg: number, off: number) => sideProfile(deg).r + tier * 8 + off;
+        const rAt = (deg: number, off: number) =>
+          sideProfile(deg).r + tier * GRANDSTAND.tierDepthM + off;
         group.add(curvedBand(a0, a1,
-          (deg) => arcPt(deg, rAt(deg, 0), yAt(deg) - 1.2),
-          (deg) => arcPt(deg, rAt(deg, 0), yAt(deg) + 3.4),
+          (deg) => arcPt(deg, rAt(deg, 0), yAt(deg) - 1),
+          (deg) => arcPt(deg, rAt(deg, 0), yAt(deg) + GRANDSTAND.deckFrontM),
           tierMat));
         group.add(curvedBand(a0, a1,
-          (deg) => arcPt(deg, rAt(deg, 0), yAt(deg) + 3.4),
-          (deg) => arcPt(deg, rAt(deg, 8), yAt(deg) + 4.5),
+          (deg) => arcPt(deg, rAt(deg, 0), yAt(deg) + GRANDSTAND.deckFrontM),
+          (deg) => arcPt(deg, rAt(deg, GRANDSTAND.tierDepthM), yAt(deg) + GRANDSTAND.deckBackM),
           tierMat));
         const benchMat = new THREE.MeshStandardMaterial({
           color: pal.fascia, roughness: 0.9, side: THREE.DoubleSide,
         });
         for (let row = 0; row < 4; row++) {
-          const off = 1.1 + row * 1.7;
+          const off = 0.7 + row * 0.9;
           group.add(curvedBand(a0, a1,
-            (deg) => arcPt(deg, rAt(deg, off - 0.45), yAt(deg) + 3.4 + (off / 8) * 1.1 + 0.04),
-            (deg) => arcPt(deg, rAt(deg, off + 0.45), yAt(deg) + 3.4 + (off / 8) * 1.1 + 0.16),
+            (deg) => arcPt(deg, rAt(deg, off - 0.4), yAt(deg) + GRANDSTAND.deckFrontM + (off / GRANDSTAND.tierDepthM) * 0.8 + 0.04),
+            (deg) => arcPt(deg, rAt(deg, off + 0.4), yAt(deg) + GRANDSTAND.deckFrontM + (off / GRANDSTAND.tierDepthM) * 0.8 + 0.14),
             benchMat));
         }
       }
       // Fascia + roof rim following the side curve.
       group.add(curvedBand(a0, a1,
-        (deg) => arcPt(deg, sideProfile(deg).r - 0.18, lerp(5.1, 4.4, sideProfile(deg).t)),
-        (deg) => arcPt(deg, sideProfile(deg).r - 0.18, lerp(7.3, 6.1, sideProfile(deg).t)),
+        (deg) => arcPt(deg, sideProfile(deg).r - 0.18, lerp(4.1, 4.4, sideProfile(deg).t)),
+        (deg) => arcPt(deg, sideProfile(deg).r - 0.18, lerp(6.0, 6.1, sideProfile(deg).t)),
         new THREE.MeshStandardMaterial({ map: fasciaTexture(cfg), roughness: 0.8, side: THREE.DoubleSide })));
       group.add(curvedBand(a0, a1,
-        (deg) => arcPt(deg, sideProfile(deg).r + 30, lerp(27.6, 14.6, sideProfile(deg).t)),
-        (deg) => arcPt(deg, sideProfile(deg).r + 40, lerp(28.6, 15.6, sideProfile(deg).t)),
+        (deg) => arcPt(deg, sideProfile(deg).r + 15.5, lerp(ROOF_Y_M - 0.5, 14.6, sideProfile(deg).t)),
+        (deg) => arcPt(deg, sideProfile(deg).r + 22, lerp(ROOF_Y_M + 0.3, 15.6, sideProfile(deg).t)),
         new THREE.MeshStandardMaterial({ color: pal.fascia, roughness: 0.9, side: THREE.DoubleSide })));
     }
     // Side crowd, seated in the same rows.
@@ -3724,11 +3792,11 @@ function buildStadium(cfg: StadiumConfig): Stadium {
       const rad = (deg * Math.PI) / 180;
       const tier = Math.floor(rnd() * 4);
       const row = Math.floor(rnd() * 4);
-      const off = 1.1 + row * 1.7 + (rnd() - 0.5) * 0.3;
+      const off = 0.7 + row * 0.9 + (rnd() - 0.5) * 0.25;
       const { t, r: baseSideR } = sideProfile(deg);
-      const r = baseSideR + tier * 8 + off;
-      const yBase = lerp(4.4 + tier * 5.2, 2.4 + Math.min(tier, 2) * 3.6 + (tier === 3 ? 3.2 : 0), t);
-      const deckY = yBase + 3.4 + (off / 8) * 1.1;
+      const r = baseSideR + tier * GRANDSTAND.tierDepthM + off;
+      const yBase = lerp(GRANDSTAND.baseYM + tier * GRANDSTAND.tierRiseM, 2.4 + Math.min(tier, 2) * 3.6 + (tier === 3 ? 3.2 : 0), t);
+      const deckY = yBase + GRANDSTAND.deckFrontM + (off / GRANDSTAND.tierDepthM) * 0.8;
       const pos = vis(Math.sin(rad) * r, 0, Math.cos(rad) * r);
       const sc = 0.92 + rnd() * 0.22;
       dummy.position.set(pos.x, deckY + 0.44 * sc, pos.z);
@@ -3767,7 +3835,7 @@ function buildStadium(cfg: StadiumConfig): Stadium {
     }
   }
 
-  return { group, jumbotronCanvas: jCanvas, jumbotronTexture: jTexture, poleMats, crowdMeshes: crowdSets, sideBoardMats };
+  return { group, boards, poleMats, crowdMeshes: crowdSets, floodlightMats, floodlightGlows };
 }
 
 
@@ -3906,7 +3974,6 @@ export class Renderer {
   }
   private lookKey = "";
   private pitcherLookKey = "";
-  private jumbotronKey = "";
   private prevBoardFlash = 0;
   private reducedMotion = false;
   private w = 0;
@@ -3917,19 +3984,20 @@ export class Renderer {
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.15;
+    this.renderer.toneMappingExposure = 1.22;
     this.reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
 
     this.camera = new THREE.PerspectiveCamera(58, 1, 0.1, 1000);
-    this.scene.fog = new THREE.Fog("#9db8d4", 170, 460);
+    this.scene.fog = new THREE.Fog("#f2c99b", 195, 540);
 
-    // Light rig: key with shadows, sky fill, rim. Intensities and key
-    // colour follow the selected park's palette (day / dusk / dome).
-    this.hemi = new THREE.HemisphereLight("#cfe4ff", "#2e5d33", 0.95);
+    // Light rig: warm golden-hour key with soft shadows, candy sky
+    // fill, pink rim. Intensities and key colour follow the selected
+    // park's palette (day / dusk / dome keep the same charm).
+    this.hemi = new THREE.HemisphereLight("#ffe7c4", "#3f7a3a", 1.0);
     this.scene.add(this.hemi);
-    const key = new THREE.DirectionalLight("#ffe3b3", 2.6);
+    const key = new THREE.DirectionalLight("#ffd9a0", 2.7);
     this.keyLight = key;
-    key.position.set(-38, 52, 28);
+    key.position.set(-46, 34, 30);
     key.castShadow = true;
     key.shadow.mapSize.set(1024, 1024);
     key.shadow.camera.left = -16; key.shadow.camera.right = 16;
@@ -3938,10 +4006,10 @@ export class Renderer {
     key.shadow.bias = -0.0004;
     key.target.position.set(0, 0, -12);
     this.scene.add(key, key.target);
-    const rim = new THREE.DirectionalLight("#8fb6ff", 0.85);
+    const rim = new THREE.DirectionalLight("#ffb3c8", 0.95);
     rim.position.set(24, 30, -80);
     this.scene.add(rim);
-    const fill = new THREE.DirectionalLight("#fff0d8", 0.5);
+    const fill = new THREE.DirectionalLight("#ffe9c9", 0.6);
     fill.position.set(26, 16, 36);
     this.scene.add(fill);
 
@@ -3949,11 +4017,11 @@ export class Renderer {
     this.scene.add(this.stadium.group);
 
     this.batter = new GlbCharacter(false);
-    this.batter.group.scale.setScalar(1.04);
+    this.batter.group.scale.set(1.04 * CHIBI_W, 1.04 * CHIBI_H, 1.04 * CHIBI_W);
     this.scene.add(this.batter.group);
     this.pitcher = new GlbCharacter(true);
     this.pitcher.group.position.copy(vis(0, 0.33, FIELD.moundZ - 1.3));
-    this.pitcher.group.scale.setScalar(1.3);
+    this.pitcher.group.scale.set(1.3 * CHIBI_W, 1.3 * CHIBI_H, 1.3 * CHIBI_W);
     this.pitcher.setLook(PITCHER_LOOK, true);
     this.scene.add(this.pitcher.group);
 
@@ -3975,11 +4043,15 @@ export class Renderer {
 
     // Customize podium
     this.podium = new THREE.Group();
-    const disc = new THREE.Mesh(new THREE.CylinderGeometry(1.15, 1.3, 0.14, 36), std("#10294f", 0.5, 0.2));
+    const baseDisc = new THREE.Mesh(new THREE.CylinderGeometry(1.42, 1.52, 0.1, 36), std("#ffffff", 0.55, 0.05));
+    baseDisc.position.y = 0.05;
+    baseDisc.receiveShadow = true;
+    this.podium.add(baseDisc);
+    const disc = new THREE.Mesh(new THREE.CylinderGeometry(1.15, 1.3, 0.14, 36), std("#1d7fe0", 0.42, 0.08));
     disc.position.y = 0.07;
     disc.receiveShadow = true;
     this.podium.add(disc);
-    const rimRing = new THREE.Mesh(new THREE.TorusGeometry(1.15, 0.035, 10, 48), std("#f5c542", 0.35, 0.4));
+    const rimRing = new THREE.Mesh(new THREE.TorusGeometry(1.15, 0.04, 10, 48), std("#ffd23e", 0.35, 0.3));
     rimRing.rotation.x = Math.PI / 2;
     rimRing.position.y = 0.14;
     this.podium.add(rimRing);
@@ -3993,9 +4065,9 @@ export class Renderer {
     // around the side.
     const backdropTex = canvasTexture(2048, 896, (c) => {
       const g = c.createLinearGradient(0, 0, 0, 896);
-      g.addColorStop(0, "#0a1c3d");
-      g.addColorStop(0.7, "#0d2a52");
-      g.addColorStop(1, "#123a6b");
+      g.addColorStop(0, "#1d7fe0");
+      g.addColorStop(0.55, "#155bb5");
+      g.addColorStop(1, "#0e3a86");
       c.fillStyle = g;
       c.fillRect(0, 0, 2048, 896);
       c.strokeStyle = "rgba(245,197,66,0.5)";
@@ -4016,7 +4088,7 @@ export class Renderer {
     });
     this.backdrop = new THREE.Mesh(
       new THREE.PlaneGeometry(17, 7.4),
-      new THREE.MeshBasicMaterial({ map: backdropTex, fog: false, toneMapped: false, color: "#b9c6dd" }),
+      new THREE.MeshBasicMaterial({ map: backdropTex, fog: false, toneMapped: false, color: "#ffffff" }),
     );
     this.backdrop.position.set(-0.9, 2.85, -7.6);
     this.backdrop.visible = false;
@@ -4372,12 +4444,11 @@ export class Renderer {
       });
       this.stadium = buildStadium(state.stadium);
       this.scene.add(this.stadium.group);
-      this.jumbotronKey = "";
       const pal = state.stadium.palette;
       this.hemi.intensity = pal.hemiIntensity;
       this.keyLight.intensity = pal.keyIntensity;
       this.keyLight.color.set(pal.keyColor);
-      this.scene.fog = new THREE.Fog(pal.skyMid, 170, 460);
+      this.scene.fog = new THREE.Fog(pal.dome ? pal.skyMid : pal.skyLow, 195, 540);
     }
 
     const front = state.camera === "customize";
@@ -4426,7 +4497,7 @@ export class Renderer {
     this.backdrop.position.x = sideSign * 0.9;
     this.batterBlob.position.x = sideSign * 0.95;
     this.batter.group.position.y = front ? 0.14 : 0;
-    this.batter.group.scale.set(1.04 * state.look.bodyW, 1.04 * state.look.bodyH, 1.04 * state.look.bodyW);
+    this.batter.group.scale.set(1.04 * CHIBI_W * state.look.bodyW, 1.04 * CHIBI_H * state.look.bodyH, 1.04 * CHIBI_W * state.look.bodyW);
     // Bat flame aura by combo tier + element colour.
     const tier = state.combo >= 5 ? 3 : state.combo >= 3 ? 2 : state.combo >= 2 ? 1 : 0;
     const elem = ELEMENT_COLORS[state.element];
@@ -4451,7 +4522,9 @@ export class Renderer {
       this.pitcherLookKey = pKey;
       this.pitcher.setLook(state.pitcherLook, true);
       this.pitcher.group.scale.set(
-        1.3 * state.pitcherLook.bodyW, 1.3 * state.pitcherLook.bodyH, 1.3 * state.pitcherLook.bodyW);
+        1.3 * CHIBI_W * state.pitcherLook.bodyW,
+        1.3 * CHIBI_H * state.pitcherLook.bodyH,
+        1.3 * CHIBI_W * state.pitcherLook.bodyW);
     }
     // Temporal smoothing: piecewise keyframe joins had velocity
     // discontinuities (janky delivery). Critically-damped follow —
@@ -4472,9 +4545,9 @@ export class Renderer {
       // Grip world must use the same body scale as the character
       // group, or gloves drift off the wrists for non-athletic builds.
       this.batGroup.position.set(
-        bPose.grip.x * 1.04 * state.look.bodyW,
-        bPose.grip.y * 1.04 * state.look.bodyH + (front ? 0.14 : 0),
-        bPose.grip.z * 1.04 * state.look.bodyW,
+        bPose.grip.x * 1.04 * CHIBI_W * state.look.bodyW,
+        bPose.grip.y * 1.04 * CHIBI_H * state.look.bodyH + (front ? 0.14 : 0),
+        bPose.grip.z * 1.04 * CHIBI_W * state.look.bodyW,
       );
       // Full basis, not just up-vector alignment: +Y up the bat,
       // +Z toward the wrists (palm side), so the sculpted fingers
@@ -4535,26 +4608,48 @@ export class Renderer {
       const gp = sanitizePose(state.batterHand === "L" ? mirrorPose(rawGhost) : rawGhost);
       if (gp.grip && gp.batDir) {
         ghost.position.set(
-          gp.grip.x * 1.04 * state.look.bodyW,
-          gp.grip.y * 1.04 * state.look.bodyH + (front ? 0.14 : 0),
-          gp.grip.z * 1.04 * state.look.bodyW,
+          gp.grip.x * 1.04 * CHIBI_W * state.look.bodyW,
+          gp.grip.y * 1.04 * CHIBI_H * state.look.bodyH + (front ? 0.14 : 0),
+          gp.grip.z * 1.04 * CHIBI_W * state.look.bodyW,
         );
         ghost.quaternion.setFromUnitVectors(UP, gp.batDir.clone().normalize());
       }
       (ghost.material as THREE.MeshBasicMaterial).opacity = 0.34 - i * 0.075;
     });
 
-    // Redraw the 1024px board canvas ONLY when its content actually
-    // changes (score text or flash on/off toggle). Redrawing every
-    // frame while boardFlash decayed was the board-hit stutter.
-    const flashOn = state.boardFlash > 0.25 && Math.floor(state.boardFlash * 10) % 2 === 0;
-    const jKey = `${state.jumbotronText}|${flashOn ? 1 : 0}|${state.boardFlashIndex}`;
-    if (jKey !== this.jumbotronKey) {
-      this.jumbotronKey = jKey;
-      this.drawJumbotron(state.jumbotronText, flashOn ? 1 : 0);
-    }
+    // Boards loop brand ads in random order, each on its own timer.
+    // A board canvas is redrawn ONLY when its ad swaps or its hit
+    // flash toggles — redrawing every frame was the board-hit stutter.
+    this.stadium.boards.forEach((board, bi) => {
+      if (state.time >= board.nextSwapAt) {
+        let next = Math.floor(Math.random() * BRANDS.length);
+        if (next === board.brandIndex) next = (next + 1) % BRANDS.length;
+        board.brandIndex = next;
+        board.nextSwapAt = state.time + 3.5 + Math.random() * 3.5;
+      }
+      const flashOn = state.boardFlashIndex === bi &&
+        state.boardFlash > 0.25 && Math.floor(state.boardFlash * 10) % 2 === 0;
+      const key = `${board.brandIndex}|${flashOn ? 1 : 0}`;
+      if (key !== board.lastKey) {
+        board.lastKey = key;
+        this.drawBoardAd(board, flashOn);
+      }
+    });
     this.prevBoardFlash = state.boardFlash;
-    this.updateSideBoards(state);
+    // Floodlight hit flash: struck head strobes + glow flares.
+    this.stadium.floodlightMats.forEach((mat, fi) => {
+      const active = state.floodlightFlashIndex === fi && state.floodlightFlash > 0.05;
+      const on = active && Math.floor(state.floodlightFlash * 12) % 2 === 0;
+      mat.color.set(on ? "#ffd23e" : "#ffffff");
+      const glowSprite = this.stadium.floodlightGlows[fi];
+      if (glowSprite) {
+        const base = state.stadium.palette.dome ? 0.55 : 0.28;
+        const m = glowSprite.material as THREE.SpriteMaterial;
+        m.opacity = active ? Math.min(1, base + state.floodlightFlash * 0.8) : base;
+        const gs = active ? 13 + state.floodlightFlash * 20 : 13;
+        glowSprite.scale.set(gs, gs, 1);
+      }
+    });
     for (const m of this.stadium.poleMats) m.emissiveIntensity = state.poleFlash * 1.6;
 
     // Pitch ball: leaves the pitcher's hand high, settles to the zone,
@@ -4602,7 +4697,8 @@ export class Renderer {
         : state.pitchType === "moonball" ? 1.28
         : state.pitchType === "rocketball" ? 0.9
         : 1;
-      const s = (0.95 + state.pitchT * 1.15) * sizeMul;
+      const s = (0.9 + Math.min(state.pitchT, 1) * 0.85) * sizeMul *
+        clamp(1 - Math.max(0, state.pitchT - 1) * 1.6, 0.55, 1);
       this.ball.scale.set(s, s, s);
       // Spin reads the pitch: curves/sliders bite sideways, the
       // knuckleball barely rotates, the twister corkscrews, heavy
@@ -4619,7 +4715,12 @@ export class Renderer {
         : state.pitchType === "rocketball" ? 60
         : state.pitchType === "ghostball" ? 12
         : 34;
-      const spin = dt * spinRate;
+      // Spin only while actually in flight: still in the glove at
+      // windup, decaying into the mitt after the plate — never a
+      // globe spinning on the spot.
+      const spinAmt = smoothstep(0.02, 0.14, state.pitchT) *
+        clamp(1.18 - state.pitchT, 0, 1);
+      const spin = dt * spinRate * spinAmt;
       this.ball.rotation.x += spin;
       this.ball.rotation.z += spin * (state.pitchType === "twisterball" ? 0.9 : 0.35);
       const mat = this.ball.material as THREE.MeshStandardMaterial;
@@ -4705,7 +4806,7 @@ export class Renderer {
         : state.pitchType === "heavyball" ? 1.35
         : state.pitchType === "moonball" ? 1.25
         : 1;
-      const s = (2.1 + clamp(state.flightBall.z / 60, 0, 1.6)) * sizeMul;
+      const s = (1.85 + clamp(state.flightBall.z / 60, 0, 1.6)) * sizeMul;
       this.flightBallMesh.scale.set(s, s, s);
       this.flightBallMesh.rotation.x -= dt * 18;
       this.flightGlow.visible = true;
@@ -4905,75 +5006,63 @@ export class Renderer {
     this.batBarrelMat.needsUpdate = true;
   }
 
-  /** Flash the struck side board (material colour pulse — cheap,
-   *  no canvas redraw). Centre board flashes via drawJumbotron. */
-  private updateSideBoards(state: SceneState) {
-    this.stadium.sideBoardMats.forEach((mat, i) => {
-      const active = state.boardFlashIndex === i + 1 && state.boardFlash > 0.05;
-      const on = active && Math.floor(state.boardFlash * 10) % 2 === 0;
-      mat.color.set(on ? "#ffd23e" : "#ffffff");
-    });
-  }
-
-  private drawJumbotron(text: string, flash: number) {
-    const canvas = this.stadium.jumbotronCanvas;
+  /** One board's current brand ad, full-bleed. No bonus text — the
+   *  boards are billboards; the payout shows on the hit card. */
+  private drawBoardAd(board: BoardScreen, flashOn: boolean) {
+    const canvas = board.canvas;
     const c = canvas.getContext("2d");
     if (!c) return;
-    const flashOn = flash > 0.25 && Math.floor(flash * 10) % 2 === 0;
-    c.fillStyle = flashOn ? "#f5b301" : "#0a1830";
-    c.fillRect(0, 0, canvas.width, canvas.height);
-    c.strokeStyle = flashOn ? "#0a1830" : "#f5b301";
-    c.lineWidth = 10;
-    c.strokeRect(14, 14, canvas.width - 28, canvas.height - 28);
-    // Orange fan motif echoing the reference centre board
-    if (!flashOn) {
-      c.strokeStyle = "#ff7a1a";
-      c.lineWidth = 13;
-      for (let i = 0; i < 4; i++) {
-        c.beginPath();
-        c.arc(canvas.width / 2, canvas.height * 0.78, 92 + i * 52, Math.PI * 1.18, Math.PI * 1.82);
-        c.stroke();
-      }
-      // Fictional-brand ad panels down both sides of the board.
-      const offset = this.stadiumId === "stadium-harbor" ? 3
-        : this.stadiumId === "stadium-neon" ? 7 : 0;
-      const sideBrands = [
-        BRANDS[offset % BRANDS.length] as Brand,
-        BRANDS[(offset + 5) % BRANDS.length] as Brand,
-      ];
-      sideBrands.forEach((brand, i) => {
-        const x = i === 0 ? 34 : canvas.width - 184;
-        c.fillStyle = brand.bg;
-        c.fillRect(x, 40, 150, canvas.height - 80);
-        c.strokeStyle = brand.accent;
-        c.lineWidth = 5;
-        c.strokeRect(x + 8, 48, 134, canvas.height - 96);
-        drawBrandMark(c, brand, x + 75, 118, 44);
-        c.save();
-        c.translate(x + 75, canvas.height / 2 + 74);
-        c.rotate(-Math.PI / 2);
-        c.fillStyle = brand.fg;
-        c.textAlign = "center";
-        c.textBaseline = "middle";
-        let size = 54;
-        c.font = `900 ${size}px system-ui, sans-serif`;
-        while (c.measureText(brand.name).width > canvas.height - 250 && size > 20) {
-          size -= 3;
-          c.font = `900 ${size}px system-ui, sans-serif`;
-        }
-        c.fillText(brand.name, 0, 0);
-        c.restore();
-      });
+    const brand = BRANDS[board.brandIndex % BRANDS.length] as Brand;
+    if (flashOn) {
+      c.fillStyle = "#f5b301";
+      c.fillRect(0, 0, canvas.width, canvas.height);
+      c.strokeStyle = "#0a1830";
+      c.lineWidth = 16;
+      c.strokeRect(18, 18, canvas.width - 36, canvas.height - 36);
+      drawBrandMark(c, brand, canvas.width / 2, canvas.height / 2, 120);
+      board.texture.needsUpdate = true;
+      return;
     }
-    c.fillStyle = flashOn ? "#0a1830" : "#ffd23e";
-    c.textAlign = "center";
+    c.fillStyle = brand.bg;
+    c.fillRect(0, 0, canvas.width, canvas.height);
+    // Diagonal accent sweep behind the copy.
+    c.save();
+    c.globalAlpha = 0.22;
+    c.fillStyle = brand.accent;
+    c.beginPath();
+    c.moveTo(canvas.width * 0.52, canvas.height);
+    c.lineTo(canvas.width * 0.78, 0);
+    c.lineTo(canvas.width, 0);
+    c.lineTo(canvas.width, canvas.height);
+    c.closePath();
+    c.fill();
+    c.restore();
+    c.strokeStyle = "rgba(255,255,255,0.55)";
+    c.lineWidth = 8;
+    c.strokeRect(16, 16, canvas.width - 32, canvas.height - 32);
+    drawBrandMark(c, brand, 190, canvas.height / 2, 118);
+    c.fillStyle = brand.fg;
+    c.textAlign = "left";
     c.textBaseline = "middle";
-    const lines = text.split("\n");
-    lines.forEach((ln, i) => {
-      c.font = `900 ${i === 0 ? 104 : 138}px system-ui, sans-serif`;
-      c.fillText(ln, canvas.width / 2, canvas.height / 2 + (i - (lines.length - 1) / 2) * 150, canvas.width - 90);
-    });
-    this.stadium.jumbotronTexture.needsUpdate = true;
+    const tx = 350;
+    const avail = canvas.width - tx - 48;
+    let size = 150;
+    c.font = `900 ${size}px system-ui, sans-serif`;
+    while (c.measureText(brand.name).width > avail && size > 40) {
+      size -= 6;
+      c.font = `900 ${size}px system-ui, sans-serif`;
+    }
+    c.fillText(brand.name, tx, canvas.height / 2 - 62);
+    c.globalAlpha = 0.92;
+    let tagSize = 64;
+    c.font = `700 ${tagSize}px system-ui, sans-serif`;
+    while (c.measureText(brand.tagline).width > avail && tagSize > 24) {
+      tagSize -= 4;
+      c.font = `700 ${tagSize}px system-ui, sans-serif`;
+    }
+    c.fillText(brand.tagline, tx, canvas.height / 2 + 78);
+    c.globalAlpha = 1;
+    board.texture.needsUpdate = true;
   }
 
   private updateCamera(state: SceneState, dt: number) {
@@ -5068,7 +5157,7 @@ export class Renderer {
         const ballV = b ? vis(b.x, Math.max(0.9, b.y), b.z) : null;
         const side = b && b.x > 2 ? 1 : -1;
         cut = modeChanged || state.replayShot !== this.lastReplayShot;
-        const board = state.stadium.board;
+        const board = bonusBoards(state.stadium)[0] as { x: number; y: number; z: number };
         const boardV = vis(board.x, board.y, board.z);
         switch (state.replayCam) {
           case "whipSide":

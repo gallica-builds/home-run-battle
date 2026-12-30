@@ -109,7 +109,8 @@ export function applySwing(state: ModeState, result: SwingResult | null): ModeSt
       : result?.label ?? "Taken pitch";
     if (result && homer) {
       s.lastBonuses.push({ label: "HOME RUN", detail: `${result.distanceFt} ft`, points: 0 });
-      if (result.hitsJumbotron) s.lastBonuses.push({ label: "BOARD HIT!", detail: "off the Jumbotron", points: 0 });
+      if (result.hitsJumbotron) s.lastBonuses.push({ label: "BOARD HIT!", detail: "off the roof-edge board", points: 0 });
+      if (result.hitsFloodlight) s.lastBonuses.push({ label: "💡 FLOODLIGHT!", detail: `+${SCORING.floodlightBonus} in Arcade/Duel`, points: 0 });
       if (result.hitsFoulPole) s.lastBonuses.push({ label: "OFF THE POLE!", detail: "fair ball", points: 0 });
       if (result.distanceFt >= SCORING.outOfParkFt) s.lastBonuses.push({ label: "OUT OF THE PARK!", detail: `${result.distanceFt} ft`, points: 0 });
       if (call !== null && call === zone) s.lastBonuses.push({ label: "CALLED SHOT!", detail: "you called it", points: 0 });
@@ -147,6 +148,7 @@ export function applySwing(state: ModeState, result: SwingResult | null): ModeSt
       if (result) {
         s.lastBonuses.push({ label: result.kind === "monster" ? "MONSTER SHOT!" : "HOME RUN", detail: "HR +1", points: 0 });
         if (result.hitsJumbotron) s.lastBonuses.push({ label: "BOARD HIT!", detail: "counts as a homer", points: 0 });
+        if (result.hitsFloodlight) s.lastBonuses.push({ label: "💡 FLOODLIGHT!", detail: "counts as a homer", points: 0 });
         if (result.hitsFoulPole) s.lastBonuses.push({ label: "OFF THE POLE!", detail: "counts as a homer", points: 0 });
         if (result.distanceFt >= SCORING.outOfParkFt) s.lastBonuses.push({ label: "OUT OF THE PARK!", detail: `${result.distanceFt} ft`, points: 0 });
         if (s.streak >= 2) s.lastBonuses.push({ label: `COMBO ×${s.streak}`, detail: "keep it rolling", points: 0 });
@@ -200,6 +202,10 @@ export function applySwing(state: ModeState, result: SwingResult | null): ModeSt
       if (result.hitsJumbotron) {
         add(result.boardIndex === 0 ? "BOARD HIT!" : result.boardIndex === 1 ? "LEFT BOARD!" : "RIGHT BOARD!",
           (result.boardIndex === 0 ? SCORING.jumbotronBonus : SCORING.sideBoardBonus) + (fx("camo") ? 150 : 0));
+        if (fx("camo")) s.lastBonuses.push({ label: "🌿 Camo set", detail: "+150 extra", points: 0 });
+      }
+      if (result.hitsFloodlight) {
+        add("💡 OFF THE FLOODLIGHT!", SCORING.floodlightBonus + (fx("camo") ? 150 : 0));
         if (fx("camo")) s.lastBonuses.push({ label: "🌿 Camo set", detail: "+150 extra", points: 0 });
       }
       if (result.hitsFoulPole) {
@@ -362,22 +368,22 @@ export function cpuAtBat(state: ModeState, cpuSkill = 0.52): ModeState {
 export const MODE_INFO: Record<ModeId, { name: string; blurb: string; hint: string }> = {
   training: {
     name: "Training",
-    blurb: "Gentle pitches, no outs. Learn the oval.",
+    blurb: "Gentle pitches · no outs",
     hint: "Training: no outs — oval on the ball, tap as it crosses.",
   },
   classic: {
     name: "Classic",
-    blurb: "Only homers count — anything else is an out. 10 outs.",
+    blurb: "Homers only · 10 outs",
     hint: "Classic: only homers count, anything else is an out.",
   },
   arcade: {
     name: "Arcade",
-    blurb: "Every fair hit scores, no out. Combos, calls, cycle.",
+    blurb: "Every hit scores · combos",
     hint: "Arcade: fair hits score with no out — only whiff, foul or taken costs one.",
   },
   duel: {
     name: "Duel vs CPU",
-    blurb: `Race the CPU to ${SCORING.duelTarget}. Fair hits score, no outs.`,
+    blurb: `Race the CPU to ${SCORING.duelTarget}`,
     hint: `Duel: first to ${SCORING.duelTarget}. Fair hits score — call your shot for +${SCORING.calledShotBonus}.`,
   },
 };

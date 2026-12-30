@@ -508,12 +508,33 @@ function swingPose(s: number, aimX: number, aimY: number, state: SceneState): Jo
     [0.23, B_WRAP],
     [0.3, B_FOLLOW],
     [0.46, B_FOLLOW],
-    [0.62, mixPose(B_FOLLOW, stance, 0.35)],
-    [0.88, stance],
   ];
   if (s >= 0.88) return stance;
+  // Return to stance IN REVERSE: after the follow-through hold
+  // (0.46), the clock runs backward through the same spline, so the
+  // batter unwinds back through wrap, extension, contact, slot and
+  // stride exactly the way he came. The old straight interpolation
+  // from follow-through to stance took the barrel the SHORT way
+  // around — continuing its swing rotation through a full 360 and
+  // sweeping it through the body — because the barrel azimuth at
+  // follow-through (-136°) is closer to stance (+129°) going
+  // forward than back. Retracing guarantees the return path is the
+  // swing path (already clip-free, clearance push included), just
+  // played backward. The last stretch blends the coiled start pose
+  // into the relaxed stance so he settles instead of snapping.
+  let eff = s;
+  let blendToStance = 0;
+  if (s > 0.46) {
+    const u = (s - 0.46) / 0.42;
+    // Reverse from 0.36, not the 0.3 follow key: the spline's grip
+    // only fully arrives at the follow-through position ~0.32-0.36
+    // (slow Hermite approach into the key), so reversing from 0.3
+    // snapped the hands 11 cm at the start of the return.
+    eff = 0.36 * (1 - easeInOutCubic(u));
+    blendToStance = easeInOutCubic(clamp((u - 0.82) / 0.18, 0, 1));
+  }
   const sample = (time: number): JointPose => {
-    const tt = clamp(time, 0, 0.88);
+    const tt = clamp(time, 0, 0.46);
     let seg = 0;
     while (seg < keys.length - 2 && tt >= (keys[seg + 1]?.[0] ?? 0)) seg++;
     const [t0, a] = keys[seg] as [number, JointPose];
@@ -574,10 +595,12 @@ function swingPose(s: number, aimX: number, aimY: number, state: SceneState): Jo
   };
   // Kinetic chain: body clock runs ahead of the bat clock into
   // contact (lead peaks mid-swing, zero at start and at contact),
-  // then together through extension and the wrap.
-  const lead = s < 0.11 ? Math.sin((s / 0.11) * Math.PI) * 0.012 : 0;
-  const body = sample(s + lead);
-  const bat = sample(s);
+  // then together through extension and the wrap. On the reverse
+  // return eff runs backward, so body/bat retrace their exact
+  // forward poses, lead included.
+  const lead = eff < 0.11 ? Math.sin((eff / 0.11) * Math.PI) * 0.012 : 0;
+  const body = sample(eff + lead);
+  const bat = sample(eff);
   body.grip = bat.grip;
   body.batDir = bat.batDir;
   body.handL = bat.handL;
@@ -589,14 +612,15 @@ function swingPose(s: number, aimX: number, aimY: number, state: SceneState): Jo
   // hands 20+ cm out in front of the chest during the wrap (hands
   // legitimately finish close to the rear shoulder), locking the
   // lead arm straight — half the "bat moving is weird" read.
-  if (body.grip && s > 0.02 && s < 0.3) {
+  if (body.grip && eff > 0.02 && eff < 0.3) {
     const dx = body.grip.x - body.chest.x;
     const dz = body.grip.z - body.chest.z;
     const d = Math.hypot(dx, dz);
     // Hands ride OUTSIDE the turning torso for the whole arc: full
     // clearance through contact/extension, tapering only as the
-    // wrap legitimately finishes near the rear shoulder.
-    const minD = s < 0.2 ? 0.31 : 0.31 - (s - 0.2) * 0.7;
+    // wrap legitimately finishes near the rear shoulder. Keyed on
+    // eff so the reverse return gets the identical push.
+    const minD = eff < 0.2 ? 0.31 : 0.31 - (eff - 0.2) * 0.7;
     if (d < minD && d > 1e-4) {
       const push = (minD - d) / d;
       body.grip = body.grip.clone();
@@ -606,14 +630,19 @@ function swingPose(s: number, aimX: number, aimY: number, state: SceneState): Jo
       body.handR = body.handR.clone(); body.handR.x += dx * push; body.handR.z += dz * push;
     }
   }
-  // Balanced hold: tiny settle breathing on top of the spline.
-  if (s >= 0.3 && s < 0.62) {
+  // Balanced hold: tiny settle breathing on top of the spline,
+  // only while actually holding the follow-through.
+  if (s >= 0.3 && s <= 0.46) {
     const settle = Math.exp(-(s - 0.3) * 6) * Math.sin((s - 0.3) * 18);
     body.pelvis.y += Math.sin(s * 5) * 0.005;
     body.chest.y += Math.sin(s * 5) * 0.007;
     if (body.batDir) { body.batDir = body.batDir.clone(); body.batDir.y += settle * 0.025; body.batDir.normalize(); }
     if (body.grip) { body.grip = body.grip.clone(); body.grip.y += settle * 0.007; }
   }
+  // End of the reverse return: ease the coiled start pose into the
+  // relaxed stance (poses are neighbours, so this short blend
+  // cannot swing the barrel through the body).
+  if (blendToStance > 0) return mixPose(body, stance, blendToStance);
   return body;
 }
 

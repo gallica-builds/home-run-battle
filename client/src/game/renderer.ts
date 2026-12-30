@@ -54,14 +54,38 @@ export interface Particle {
   life: number; maxLife: number; color: string; size: number; gravity: number;
 }
 
-/** Chibi proportions (locked UI-render direction): compact squat body
- *  via group scale + oversized head bone. Pose targets, IK, grip and
- *  gaze all live in local units, so anatomy fixes (hands wrapping the
- *  handle, no clip, natural swing) carry over unchanged — only the
- *  silhouette changes. Customization bodyW/bodyH multiply on top. */
-export const CHIBI_W = 1.13;
-export const CHIBI_H = 0.86;
-export const CHIBI_HEAD = 1.62;
+/** Proper chibi proportions (locked UI-render direction): the head
+ *  is ~40% of total height. Three cooperating pieces, because a
+ *  group squash alone just made a squashed adult ("does not look
+ *  chibi"): (1) the skeleton's segment lengths are remapped in
+ *  adopt() — short torso/neck/legs/arms, thickness retained, so
+ *  limbs read stubby; (2) the Head bone scales ×2.08 (hats, hair,
+ *  glasses, ears ride it, so every customization item follows);
+ *  (3) pose targets are compressed into chibi space in pose()
+ *  (chibiPose) so pelvis/chest/grip/feet match the short skeleton
+ *  while grip wrap, gaze and swing timing carry over unchanged.
+ *  Group scale stays near-uniform so shoes don't shear and soles
+ *  stay flat on the ground plane. Customization bodyW/bodyH
+ *  multiply on top. */
+export const CHIBI_W = 1.02;
+export const CHIBI_H = 0.96;
+export const CHIBI_HEAD = 2.08;
+/** Character base scales (pitcher reads bigger at mound distance). */
+const BATTER_BASE = 1.16;
+const PITCHER_BASE = 1.42;
+/** Sole plane for the batter: the home dirt circle sits at y=0.032,
+ *  so soles rest at 0.03 — on the dirt, not sunk into it. The
+ *  editor podium top is y=0.14 and the mound top y=0.33. */
+const GROUND_Y = 0.03;
+const PODIUM_Y = 0.14;
+const MOUND_Y = 0.338;
+/** Pose-space compression into chibi proportions (see chibiPose). */
+const POSE_XZ_BATTER = 0.82;
+const POSE_XZ_PITCHER = 0.72;
+const POSE_Y_BODY_BATTER = 0.7;
+const POSE_Y_BODY_PITCHER = 0.62;
+const POSE_Y_HAND = 0.7;
+const POSE_Y_FOOT = 0.75;
 
 export type CameraMode = "menu" | "batting" | "flight" | "replay" | "customize" | "grip";
 
@@ -235,9 +259,11 @@ function faceTexture(faceId: string, skin: string, hairColor: string): THREE.Can
   const o = FACE_EXPRS[faceId] ?? FACE_EXPRS["face-calm"] as FaceExpr;
   const tex = canvasTexture(1024, 512, (c) => {
     const cx = 512;
-    const eyeY = 246;
-    const eyeDX = 68;
-    const mouthY = 390;
+    // Chibi face: eyes big and low, mouth small, blush strong —
+    // matches the whimsical renders, not human proportions.
+    const eyeY = 260;
+    const eyeDX = 78;
+    const mouthY = 400;
     const lip = mixHex(skin, "#9c4638", 0.62);
     const lipDark = mixHex(skin, "#6e2f26", 0.72);
     const shadow = shadeHex(skin, 0.78);
@@ -273,11 +299,11 @@ function faceTexture(faceId: string, skin: string, hairColor: string): THREE.Can
     // Chibi blush on every face (stronger on cheeky/starstruck).
     {
       for (const side of [-1, 1]) {
-        const cheek = c.createRadialGradient(cx + side * 112, 332, 4, cx + side * 112, 332, 52);
-        cheek.addColorStop(0, o.cheeks ? "rgba(232,105,85,0.38)" : "rgba(232,120,95,0.22)");
+        const cheek = c.createRadialGradient(cx + side * 130, 350, 4, cx + side * 130, 350, 64);
+        cheek.addColorStop(0, o.cheeks ? "rgba(232,105,85,0.5)" : "rgba(232,120,95,0.32)");
         cheek.addColorStop(1, "rgba(232,120,95,0)");
         c.fillStyle = cheek;
-        c.fillRect(cx + side * 112 - 56, 276, 112, 112);
+        c.fillRect(cx + side * 130 - 68, 282, 136, 136);
       }
     }
     // Nose: bridge highlight, side shadows, tip + nostrils + alar
@@ -285,31 +311,31 @@ function faceTexture(faceId: string, skin: string, hairColor: string): THREE.Can
     c.strokeStyle = "rgba(255,244,226,0.35)";
     c.lineWidth = 9;
     c.lineCap = "round";
-    c.beginPath(); c.moveTo(cx, 272); c.lineTo(cx, 312); c.stroke();
+    c.beginPath(); c.moveTo(cx, 296); c.lineTo(cx, 324); c.stroke();
     c.strokeStyle = "rgba(80,45,25,0.20)";
     c.lineWidth = 7;
     for (const side of [-1, 1]) {
-      c.beginPath(); c.moveTo(cx + side * 15, 272); c.quadraticCurveTo(cx + side * 19, 306, cx + side * 24, 326); c.stroke();
+      c.beginPath(); c.moveTo(cx + side * 13, 296); c.quadraticCurveTo(cx + side * 16, 318, cx + side * 20, 334); c.stroke();
     }
     c.fillStyle = "rgba(80,45,25,0.16)";
-    c.beginPath(); c.ellipse(cx, 338, 30, 10, 0, 0, Math.PI * 2); c.fill();
+    c.beginPath(); c.ellipse(cx, 344, 26, 9, 0, 0, Math.PI * 2); c.fill();
     c.fillStyle = "rgba(45,24,16,0.72)";
     for (const side of [-1, 1]) {
-      c.beginPath(); c.ellipse(cx + side * 13, 334, 5.5, 3.6, side * 0.35, 0, Math.PI * 2); c.fill();
+      c.beginPath(); c.ellipse(cx + side * 11, 341, 5, 3.4, side * 0.35, 0, Math.PI * 2); c.fill();
     }
     c.strokeStyle = "rgba(80,45,25,0.28)";
     c.lineWidth = 4;
     for (const side of [-1, 1]) {
-      c.beginPath(); c.arc(cx + side * 27, 326, 13, side < 0 ? 0.4 : Math.PI - 1.5, side < 0 ? 1.7 : Math.PI - 0.4); c.stroke();
+      c.beginPath(); c.arc(cx + side * 24, 334, 12, side < 0 ? 0.4 : Math.PI - 1.5, side < 0 ? 1.7 : Math.PI - 0.4); c.stroke();
     }
     // Philtrum + chin shadow.
     c.strokeStyle = "rgba(80,45,25,0.16)";
     c.lineWidth = 4;
     for (const side of [-1, 1]) {
-      c.beginPath(); c.moveTo(cx + side * 9, 348); c.lineTo(cx + side * 10, 368); c.stroke();
+      c.beginPath(); c.moveTo(cx + side * 8, 354); c.lineTo(cx + side * 9, 374); c.stroke();
     }
     c.fillStyle = "rgba(80,45,25,0.13)";
-    c.beginPath(); c.ellipse(cx, 440, 34, 10, 0, 0, Math.PI * 2); c.fill();
+    c.beginPath(); c.ellipse(cx, 446, 30, 9, 0, 0, Math.PI * 2); c.fill();
 
     // Eyes: almond whites, iris/pupil/highlight, lash + lid crease.
     for (const side of [-1, 1]) {
@@ -317,17 +343,17 @@ function faceTexture(faceId: string, skin: string, hairColor: string): THREE.Can
       const closed = o.eye === "closed" || (o.eye === "wink" && side === 1);
       // Socket shading above the eye.
       c.fillStyle = "rgba(80,45,25,0.10)";
-      c.beginPath(); c.ellipse(ex, eyeY - 16, 40, 15, 0, Math.PI, Math.PI * 2); c.fill();
+      c.beginPath(); c.ellipse(ex, eyeY - 22, 56, 20, 0, Math.PI, Math.PI * 2); c.fill();
       if (closed) {
         c.strokeStyle = "rgba(40,26,18,0.9)";
         c.lineWidth = 5;
         c.beginPath();
-        c.moveTo(ex - 30, eyeY - 2);
-        c.quadraticCurveTo(ex, eyeY + 10, ex + 30, eyeY - 2);
+        c.moveTo(ex - 42, eyeY - 2);
+        c.quadraticCurveTo(ex, eyeY + 14, ex + 42, eyeY - 2);
         c.stroke();
       } else {
-        const h = o.eye === "narrow" ? 10 : o.eye === "wide" ? 20 : 16;
-        const w = 40;
+        const h = o.eye === "narrow" ? 15 : o.eye === "wide" ? 31 : 25;
+        const w = 55;
         c.beginPath();
         c.moveTo(ex - w, eyeY);
         c.quadraticCurveTo(ex - w * 0.35, eyeY - h * 1.55, ex + w * 0.25, eyeY - h * 1.35);
@@ -340,13 +366,13 @@ function faceTexture(faceId: string, skin: string, hairColor: string): THREE.Can
         c.save();
         c.clip();
         c.fillStyle = "#3a2617";
-        c.beginPath(); c.arc(ex, eyeY - 1, 17.5, 0, Math.PI * 2); c.fill();
+        c.beginPath(); c.arc(ex, eyeY - 1, 26, 0, Math.PI * 2); c.fill();
         c.fillStyle = "#120d0a";
-        c.beginPath(); c.arc(ex, eyeY - 1, 8.4, 0, Math.PI * 2); c.fill();
+        c.beginPath(); c.arc(ex, eyeY - 1, 12.5, 0, Math.PI * 2); c.fill();
         c.fillStyle = "rgba(255,255,255,0.98)";
-        c.beginPath(); c.arc(ex + 6, eyeY - 8, 4.6, 0, Math.PI * 2); c.fill();
+        c.beginPath(); c.arc(ex + 9, eyeY - 12, 7, 0, Math.PI * 2); c.fill();
         c.fillStyle = "rgba(255,255,255,0.75)";
-        c.beginPath(); c.arc(ex - 6, eyeY + 6, 2.6, 0, Math.PI * 2); c.fill();
+        c.beginPath(); c.arc(ex - 9, eyeY + 9, 4, 0, Math.PI * 2); c.fill();
         if (o.star) {
           c.fillStyle = "#f5b301";
           c.beginPath();
@@ -365,7 +391,7 @@ function faceTexture(faceId: string, skin: string, hairColor: string): THREE.Can
         c.restore();
         // Lash line + lower lid + crease.
         c.strokeStyle = "rgba(35,22,15,0.92)";
-        c.lineWidth = 6.5;
+        c.lineWidth = 8.5;
         c.beginPath();
         c.moveTo(ex - w, eyeY);
         c.quadraticCurveTo(ex - w * 0.35, eyeY - h * 1.55, ex + w * 0.25, eyeY - h * 1.35);
@@ -384,13 +410,13 @@ function faceTexture(faceId: string, skin: string, hairColor: string): THREE.Can
         c.stroke();
       }
       // Brow: tapered, following the brow bone; angle per expression.
-      const browY = eyeY - (o.brow === "up" ? 50 : o.brow === "angry" ? 40 : 46);
+      const browY = eyeY - (o.brow === "up" ? 66 : o.brow === "angry" ? 54 : 60);
       const tilt = o.brow === "angry" ? side * 13 : o.brow === "soft" ? side * -5 : side * 2;
       c.fillStyle = mixHex(hairColor.startsWith("#") ? hairColor : "#1c1c22", skin, 0.12);
       c.beginPath();
-      c.moveTo(ex - side * 34, browY + tilt);
-      c.quadraticCurveTo(ex - side * 6, browY - 9 + tilt * 0.4, ex + side * 38, browY + 3 - tilt * 0.3);
-      c.quadraticCurveTo(ex + side * 10, browY + 8, ex - side * 30, browY + 9 + tilt);
+      c.moveTo(ex - side * 46, browY + tilt);
+      c.quadraticCurveTo(ex - side * 8, browY - 11 + tilt * 0.4, ex + side * 50, browY + 3 - tilt * 0.3);
+      c.quadraticCurveTo(ex + side * 12, browY + 10, ex - side * 42, browY + 11 + tilt);
       c.closePath();
       c.fill();
     }
@@ -399,32 +425,32 @@ function faceTexture(faceId: string, skin: string, hairColor: string): THREE.Can
     const lipShape = (smile: number, openH = 0) => {
       c.fillStyle = lip;
       c.beginPath();
-      c.moveTo(cx - 52, mouthY - smile * 10);
+      c.moveTo(cx - 42, mouthY - smile * 10);
       c.quadraticCurveTo(cx - 18, mouthY - 13 - smile * 4, cx, mouthY - 8);
-      c.quadraticCurveTo(cx + 18, mouthY - 13 - smile * 4, cx + 52, mouthY - smile * 10);
+      c.quadraticCurveTo(cx + 18, mouthY - 13 - smile * 4, cx + 42, mouthY - smile * 10);
       c.quadraticCurveTo(cx + 26, mouthY + 13 + openH, cx, mouthY + 15 + openH);
-      c.quadraticCurveTo(cx - 26, mouthY + 13 + openH, cx - 52, mouthY - smile * 10);
+      c.quadraticCurveTo(cx - 26, mouthY + 13 + openH, cx - 42, mouthY - smile * 10);
       c.fill();
       c.strokeStyle = lipDark;
       c.lineWidth = 4;
       c.beginPath();
-      c.moveTo(cx - 52, mouthY - smile * 10);
-      c.quadraticCurveTo(cx, mouthY + 3 - smile * 7, cx + 52, mouthY - smile * 10);
+      c.moveTo(cx - 42, mouthY - smile * 10);
+      c.quadraticCurveTo(cx, mouthY + 3 - smile * 7, cx + 42, mouthY - smile * 10);
       c.stroke();
     };
     if (o.mouth === "grin") {
       // Smile with a modest strip of upper teeth.
       c.fillStyle = "#f6f1e7";
       c.beginPath();
-      c.moveTo(cx - 46, mouthY - 8);
-      c.quadraticCurveTo(cx, mouthY + 20, cx + 46, mouthY - 8);
-      c.quadraticCurveTo(cx, mouthY + 2, cx - 46, mouthY - 8);
+      c.moveTo(cx - 38, mouthY - 8);
+      c.quadraticCurveTo(cx, mouthY + 20, cx + 38, mouthY - 8);
+      c.quadraticCurveTo(cx, mouthY + 2, cx - 38, mouthY - 8);
       c.fill();
       c.strokeStyle = lipDark;
       c.lineWidth = 5;
       c.beginPath();
-      c.moveTo(cx - 52, mouthY - 10);
-      c.quadraticCurveTo(cx, mouthY + 24, cx + 52, mouthY - 10);
+      c.moveTo(cx - 42, mouthY - 10);
+      c.quadraticCurveTo(cx, mouthY + 24, cx + 42, mouthY - 10);
       c.stroke();
       c.strokeStyle = "rgba(120,90,70,0.35)";
       c.lineWidth = 2.5;
@@ -438,21 +464,21 @@ function faceTexture(faceId: string, skin: string, hairColor: string): THREE.Can
     } else if (o.mouth === "smirk") {
       c.fillStyle = lip;
       c.beginPath();
-      c.moveTo(cx - 48, mouthY + 2);
-      c.quadraticCurveTo(cx + 6, mouthY - 12, cx + 54, mouthY - 16);
+      c.moveTo(cx - 40, mouthY + 2);
+      c.quadraticCurveTo(cx + 6, mouthY - 12, cx + 37, mouthY - 16);
       c.quadraticCurveTo(cx + 20, mouthY + 12, cx - 30, mouthY + 13);
-      c.quadraticCurveTo(cx - 46, mouthY + 10, cx - 48, mouthY + 2);
+      c.quadraticCurveTo(cx - 38, mouthY + 10, cx - 40, mouthY + 2);
       c.fill();
       c.strokeStyle = lipDark;
       c.lineWidth = 4;
       c.beginPath();
-      c.moveTo(cx - 48, mouthY + 2);
-      c.quadraticCurveTo(cx + 8, mouthY - 2, cx + 54, mouthY - 16);
+      c.moveTo(cx - 40, mouthY + 2);
+      c.quadraticCurveTo(cx + 8, mouthY - 2, cx + 37, mouthY - 16);
       c.stroke();
     } else if (o.mouth === "grit") {
       c.fillStyle = "#f2ecdf";
       c.beginPath();
-      c.roundRect(cx - 44, mouthY - 11, 88, 24, 9);
+      c.roundRect(cx - 37, mouthY - 11, 74, 24, 9);
       c.fill();
       c.strokeStyle = lipDark;
       c.lineWidth = 5;
@@ -462,7 +488,7 @@ function faceTexture(faceId: string, skin: string, hairColor: string): THREE.Can
       for (const dx of [-27, -9, 9, 27]) {
         c.beginPath(); c.moveTo(cx + dx, mouthY - 10); c.lineTo(cx + dx, mouthY + 12); c.stroke();
       }
-      c.beginPath(); c.moveTo(cx - 44, mouthY + 1); c.lineTo(cx + 44, mouthY + 1); c.stroke();
+      c.beginPath(); c.moveTo(cx - 37, mouthY + 1); c.lineTo(cx + 37, mouthY + 1); c.stroke();
     } else if (o.mouth === "shout" || o.mouth === "o") {
       const w = o.mouth === "shout" ? 30 : 20;
       const h = o.mouth === "shout" ? 38 : 26;
@@ -1018,6 +1044,30 @@ class GlbCharacter {
     this.group.add(root);
     const hips = this.bones.get("Hips");
     if (hips) this.restHips.copy(hips.position);
+    // Chibi skeleton remap: shorten every segment (torso, neck,
+    // arms, legs) while keeping mesh thickness, so the body reads
+    // compact and stubby instead of a squashed adult. Skinning
+    // follows the bones, so jersey/pants/sleeves/socks compress
+    // along their segments and every customization design survives.
+    // Head scales up ×CHIBI_HEAD; accessories ride the Head bone.
+    const seg = (name: BoneName, fx: number, fy: number) => {
+      const b = this.bones.get(name);
+      if (b) b.position.set(b.position.x * fx, b.position.y * fy, b.position.z);
+    };
+    seg("Spine", 1, 0.62);
+    seg("Chest", 1, 0.58);
+    seg("Neck", 1, 0.3);
+    seg("Head", 1, 0.38);
+    for (const side of ["L", "R"] as const) {
+      seg(`UpperArm_${side}`, 1.04, 0.55);
+      seg(`LowerArm_${side}`, 0.78, 0.78);
+      seg(`Hand_${side}`, 0.8, 0.8);
+      seg(`UpperLeg_${side}`, 1.08, 1);
+      seg(`LowerLeg_${side}`, 1, 0.74);
+      seg(`Foot_${side}`, 1, 0.72);
+    }
+    const headBone = this.bones.get("Head");
+    if (headBone) headBone.scale.setScalar(CHIBI_HEAD);
     this.group.updateMatrixWorld(true);
     const wp = (n: BoneName) => {
       const v = new THREE.Vector3();
@@ -1034,20 +1084,6 @@ class GlbCharacter {
     this.limbLen.set("armR", limb("UpperArm_R", "LowerArm_R", "Hand_R"));
     this.limbLen.set("legL", limb("UpperLeg_L", "LowerLeg_L", "Foot_L"));
     this.limbLen.set("legR", limb("UpperLeg_R", "LowerLeg_R", "Foot_R"));
-    // Shorten the model's long neck: chest->neck 0.247 + neck->head
-    // 0.099 put the skull ~8 cm too high above the shoulder line
-    // ("why is his neck so long?"). Pull both joints down; head
-    // accessories ride the Head bone so they follow.
-    const neckBone = this.bones.get("Neck");
-    const headBone = this.bones.get("Head");
-    if (neckBone) neckBone.position.y *= 0.76;
-    if (headBone) {
-      headBone.position.y *= 0.72;
-      // Chibi: oversized head. Accessories (hats/hair/glasses/ears)
-      // ride the Head bone, so every customization item scales with
-      // the skull and stays seated exactly as before.
-      headBone.scale.setScalar(CHIBI_HEAD);
-    }
     this.buildAccessories();
     this.ready = true;
     if (this.pendingLook) this.setLook(this.pendingLook.look, this.pendingLook.front);
@@ -1625,20 +1661,25 @@ class GlbCharacter {
         polygonOffset: true, polygonOffsetFactor: -2,
       });
       const num = new THREE.Mesh(curvedPlane(0.3, 0.28, -1.35, -0.75), this.numberMat);
-      num.position.set(0, 0.07, -0.128);
+      // Chibi torso is ~60% as tall: squash the number onto it so
+      // name/number stay on the jersey, not over the head/hips.
+      num.scale.set(1, 0.6, 1);
+      num.position.set(0, 0.015, -0.128);
       num.rotation.y = Math.PI;
       chest.add(num);
       // Sponsor chest patch (front), same bone, curved onto the chest
       // (front surface z≈0.118 at patch height; old plane floated 3 cm).
       const chestPatch = this.sponsorPlane(0.2, 0.08, -1.4);
-      chestPatch.position.set(0, 0.05, 0.138);
+      chestPatch.scale.set(1, 0.8, 1);
+      chestPatch.position.set(0, 0.025, 0.138);
       chest.add(chestPatch);
     }
     // Sponsor sleeve patch on the front (left) upper arm, facing out.
     const upperArmL = this.bones.get("UpperArm_L");
     if (upperArmL) {
       const sleeve = this.sponsorPlane(0.1, 0.065, -3);
-      sleeve.position.set(0.06, -0.12, 0);
+      sleeve.scale.setScalar(0.85);
+      sleeve.position.set(0.06, -0.09, 0);
       sleeve.rotation.y = Math.PI / 2;
       upperArmL.add(sleeve);
     }
@@ -1651,9 +1692,10 @@ class GlbCharacter {
     for (const side of ["L", "R"] as const) {
       const lower = this.bones.get(`LowerArm_${side}` as BoneName);
       if (!lower) continue;
-      const dir = new THREE.Vector3(side === "L" ? 0.174 : -0.174, -0.208, 0);
+      // Forearm vector after the chibi segment remap (×0.8).
+      const dir = new THREE.Vector3(side === "L" ? 0.139 : -0.139, -0.166, 0);
       const band = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.052, 0.055, 0.085, 18), this.wristbandMat);
+        new THREE.CylinderGeometry(0.058, 0.061, 0.07, 18), this.wristbandMat);
       band.position.copy(dir.clone().multiplyScalar(0.74));
       band.quaternion.setFromUnitVectors(UP, dir.clone().normalize());
       band.visible = false;
@@ -1972,8 +2014,9 @@ class GlbCharacter {
     bone.updateWorldMatrix(false, true);
   }
 
-  pose(p: JointPose) {
+  pose(pRaw: JointPose) {
     if (!this.ready) return;
+    const p = chibiPose(pRaw, this.isPitcher);
     // Reset to rest, then pose from targets.
     for (const b of this.bones.values()) b.quaternion.identity();
     // Batter's model hands are hidden (collapsed): the sculpted
@@ -2029,7 +2072,10 @@ class GlbCharacter {
     if (head) head.quaternion.setFromEuler(new THREE.Euler(headPitch * 0.6, neckYaw * 0.62, 0));
     this.group.updateMatrixWorld(true);
 
-    // Legs: feet on their marks, knees toward facing.
+    // Legs: feet on their marks, knees toward facing. The foot
+    // bone sits 0.09 above the sole in the model, so a planted
+    // foot (y=0) puts the sole exactly on the group ground plane
+    // (dirt / podium / mound — see GROUND_Y/PODIUM_Y/MOUND_Y).
     const kneePole = facingVec.clone().add(new THREE.Vector3(0, -0.25, 0));
     this.solveLimb("UpperLeg_L", "LowerLeg_L", "Foot_L",
       p.footL.clone().add(new THREE.Vector3(0, 0.09, 0)), kneePole, "legL");
@@ -2179,6 +2225,48 @@ interface JointPose {
 }
 
 const V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
+
+/** Compress an authored pose (adult proportions, the space every
+ *  keyframe/spline/sanitize guard was tuned in) into chibi space
+ *  matching the remapped skeleton: pelvis/chest drop, stance and
+ *  stride narrow around the character anchor, grip/hands drop
+ *  less so the barrel still reaches the zone, and foot lifts
+ *  shrink. Foot y is clamped at 0 — the swing spline's Hermite
+ *  tangents could dip a planted foot below the dirt between keys
+ *  ("feet going into the ground"); a planted sole now rests
+ *  exactly on the ground plane in every pose and mode. */
+function chibiPose(p: JointPose, isPitcher: boolean): JointPose {
+  const anchorX = isPitcher ? 0 : Math.sign(p.pelvis.x || -1) * 0.95;
+  const xz = isPitcher ? POSE_XZ_PITCHER : POSE_XZ_BATTER;
+  const bodyY = isPitcher ? POSE_Y_BODY_PITCHER : POSE_Y_BODY_BATTER;
+  const body = (v: THREE.Vector3) =>
+    V(anchorX + (v.x - anchorX) * xz, v.y * bodyY, v.z * xz);
+  const hand = (v: THREE.Vector3) =>
+    V(anchorX + (v.x - anchorX) * xz, v.y * POSE_Y_HAND, v.z * xz);
+  const foot = (v: THREE.Vector3) =>
+    V(anchorX + (v.x - anchorX) * xz, Math.max(0, v.y) * POSE_Y_FOOT, v.z * xz);
+  return {
+    ...p,
+    pelvis: body(p.pelvis),
+    chest: body(p.chest),
+    footL: foot(p.footL),
+    footR: foot(p.footR),
+    grip: p.grip ? hand(p.grip) : null,
+    handL: hand(p.handL),
+    handR: hand(p.handR),
+  };
+}
+
+/** Grip point in chibi local space (what pose() uses), so the
+ *  renderer anchors bat + gloves exactly where the hands are. */
+function chibiGripLocal(grip: THREE.Vector3, batterHand: "R" | "L"): THREE.Vector3 {
+  const anchorX = (batterHand === "L" ? 1 : -1) * 0.95;
+  return V(
+    anchorX + (grip.x - anchorX) * POSE_XZ_BATTER,
+    grip.y * POSE_Y_HAND,
+    grip.z * POSE_XZ_BATTER,
+  );
+}
 
 /** Anatomical guard on every bat pose: the wrist targets derived from
  *  the grip must sit within a real arm's reach of the shoulders —
@@ -2380,7 +2468,21 @@ function contactPose(aimX: number, aimY: number): JointPose {
   // crosses at z=-0.40 in three.js space): the barrel surface meets
   // the ball instead of the axis spearing through it.
   const sweet = V(aimX * 0.74, 0.55 + aimY * 0.8, -0.5);
-  const grip = sweet.clone().addScaledVector(batDir, -0.72);
+  // Inverse chibi transform: choose the authored grip so that
+  // after chibiPose compression + group scale, the barrel sweet
+  // spot (0.72 up the bat, bat group scale 1.04) lands exactly on
+  // the oval centre in world space — bat visibly meets ball.
+  const gripWorld = sweet.clone().addScaledVector(batDir, -0.72 * 1.04);
+  const local = V(
+    gripWorld.x / (BATTER_BASE * CHIBI_W),
+    (gripWorld.y - GROUND_Y) / (BATTER_BASE * CHIBI_H),
+    gripWorld.z / (BATTER_BASE * CHIBI_W),
+  );
+  const grip = V(
+    -0.95 + (local.x + 0.95) / POSE_XZ_BATTER,
+    local.y / POSE_Y_HAND,
+    local.z / POSE_XZ_BATTER,
+  );
   return pose({
     // Hips/chest open toward the pitcher and shift with the aim so
     // both wrists stay inside arm reach at contact — with the old
@@ -2540,6 +2642,7 @@ function swingPose(s: number, aimX: number, aimY: number, state: SceneState): Jo
 export function sampleSwing(aimX = 0, aimY = 0.5): {
   t: number; grip: number[]; batDir: number[]; palmLead: number[];
   palmRear: number[]; sweet: number[]; leadReach: number; rearReach: number;
+  footLY: number; footRY: number;
 }[] {
   const state = {
     time: 0, aimX, aimY, batterHand: "R", camera: "batting",
@@ -2557,11 +2660,19 @@ export function sampleSwing(aimX = 0, aimY = 0.5): {
     const wristBack = wristOffsetDir(dir).multiplyScalar(0.072);
     const palmLead = grip.clone().addScaledVector(dir, 0.1);
     const palmRear = grip.clone().addScaledVector(dir, 0.225);
+    const cp = chibiPose(p, false);
+    const gl = chibiGripLocal(grip, "R");
+    const sweetWorld = V(
+      gl.x * BATTER_BASE * CHIBI_W,
+      gl.y * BATTER_BASE * CHIBI_H + GROUND_Y,
+      gl.z * BATTER_BASE * CHIBI_W,
+    ).addScaledVector(dir, 0.72 * 1.04);
     out.push({
       t: Math.round(t * 1000) / 1000,
       grip: grip.toArray(), batDir: dir.toArray(),
       palmLead: palmLead.toArray(), palmRear: palmRear.toArray(),
-      sweet: grip.clone().addScaledVector(dir, 0.72).toArray(),
+      sweet: sweetWorld.toArray(),
+      footLY: cp.footL.y, footRY: cp.footR.y,
       leadReach: palmLead.clone().add(wristBack).distanceTo(centre.clone().addScaledVector(side, 0.189)),
       rearReach: palmRear.clone().add(wristBack).distanceTo(centre.clone().addScaledVector(side, -0.189)),
     });
@@ -2620,7 +2731,7 @@ function batterPoseRaw(state: SceneState): JointPose {
     // (also drives the replay gaze — same pose path).
     if (state.flightBall && state.swingT > 0.11) {
       const ball = vis(state.flightBall.x, Math.max(0.9, state.flightBall.y), state.flightBall.z);
-      const toBall = ball.sub(V(-0.88, 1.55, 0)).normalize();
+      const toBall = ball.sub(V(-1.05, 1.28, 0)).normalize();
       const w = clamp((state.swingT - 0.11) / 0.18, 0, 1);
       p.headLook = p.headLook.clone().lerp(toBall, w).normalize();
     }
@@ -2646,7 +2757,7 @@ function batterPoseRaw(state: SceneState): JointPose {
   if (state.pitchBall) {
     const m = zoneToMetres(state.pitchBall.x, state.pitchBall.y);
     const ball = vis(m.x, m.y, state.pitchBall.z);
-    p.headLook = ball.sub(V(-0.88, 1.55, 0)).normalize();
+    p.headLook = ball.sub(V(-1.05, 1.28, 0)).normalize();
   }
   return p;
 }
@@ -3110,7 +3221,7 @@ function buildStadium(cfg: StadiumConfig): Stadium {
   mound.receiveShadow = true;
   group.add(mound);
   const rubber = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.05, 0.16), std("#f8fafc", 0.8));
-  rubber.position.copy(vis(0, 0.35, FIELD.moundZ));
+  rubber.position.copy(vis(0, 0.325, FIELD.moundZ));
   group.add(rubber);
   group.add(flatShape([[-2.7, -3.4], [2.7, -3.4], [1.9, 1.5], [-1.9, 1.5]], 0.026, dirtMat));
   const homeCircle = new THREE.Mesh(new THREE.CircleGeometry(1.08, 32), dirtMat);
@@ -3132,12 +3243,12 @@ function buildStadium(cfg: StadiumConfig): Stadium {
     const poleVis = vis(pole.x, 0, pole.z);
     const lineLen = Math.hypot(poleVis.x, poleVis.z);
     const line = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.02, lineLen), white);
-    line.position.set(poleVis.x / 2, 0.04, poleVis.z / 2);
+    line.position.set(poleVis.x / 2, 0.03, poleVis.z / 2);
     line.rotation.y = side * Math.PI / 4;
     group.add(line);
     const mkBar = (w: number, d: number, x: number, z: number) => {
       const bar = new THREE.Mesh(new THREE.BoxGeometry(w, 0.02, d), white);
-      bar.position.copy(vis(x, 0.045, z));
+      bar.position.copy(vis(x, 0.032, z));
       group.add(bar);
     };
     const x0 = side * 0.55;
@@ -3147,7 +3258,7 @@ function buildStadium(cfg: StadiumConfig): Stadium {
     mkBar(0.07, 2.1, x1, 0);
     mkBar(0.07, 2.1, x0, 0);
   }
-  group.add(flatShape([[-0.36, -0.28], [0.36, -0.28], [0.36, 0.22], [0, 0.52], [-0.36, 0.22]], 0.05, white));
+  group.add(flatShape([[-0.36, -0.28], [0.36, -0.28], [0.36, 0.22], [0, 0.52], [-0.36, 0.22]], 0.038, white));
 
   // ---- Outfield wall: ONE smooth padded curve at the physics radius,
   // consistent height, integrated ads, trim cap, true distance markers.
@@ -4017,11 +4128,12 @@ export class Renderer {
     this.scene.add(this.stadium.group);
 
     this.batter = new GlbCharacter(false);
-    this.batter.group.scale.set(1.04 * CHIBI_W, 1.04 * CHIBI_H, 1.04 * CHIBI_W);
+    this.batter.group.position.y = GROUND_Y;
+    this.batter.group.scale.set(BATTER_BASE * CHIBI_W, BATTER_BASE * CHIBI_H, BATTER_BASE * CHIBI_W);
     this.scene.add(this.batter.group);
     this.pitcher = new GlbCharacter(true);
-    this.pitcher.group.position.copy(vis(0, 0.33, FIELD.moundZ - 1.3));
-    this.pitcher.group.scale.set(1.3 * CHIBI_W, 1.3 * CHIBI_H, 1.3 * CHIBI_W);
+    this.pitcher.group.position.copy(vis(0, MOUND_Y, FIELD.moundZ - 1.3));
+    this.pitcher.group.scale.set(PITCHER_BASE * CHIBI_W, PITCHER_BASE * CHIBI_H, PITCHER_BASE * CHIBI_W);
     this.pitcher.setLook(PITCHER_LOOK, true);
     this.scene.add(this.pitcher.group);
 
@@ -4030,15 +4142,17 @@ export class Renderer {
     const blobMat = new THREE.MeshBasicMaterial({
       map: shadowTexture(), transparent: true, depthWrite: false,
     });
-    const batterBlob = new THREE.Mesh(new THREE.PlaneGeometry(1.9, 1.9), blobMat);
+    const batterBlob = new THREE.Mesh(new THREE.PlaneGeometry(2.2, 2.2), blobMat);
     batterBlob.rotation.x = -Math.PI / 2;
-    batterBlob.position.set(-0.95, 0.055, 0.05);
+    // Just above the dirt circle (0.032), below the soles (0.03
+    // group plane + shoe) so it grounds without clipping shoes.
+    batterBlob.position.set(-1.08, 0.036, 0.05);
     this.batterBlob = batterBlob;
     this.scene.add(batterBlob);
-    const pitcherBlob = new THREE.Mesh(new THREE.PlaneGeometry(1.7, 1.7), blobMat);
+    const pitcherBlob = new THREE.Mesh(new THREE.PlaneGeometry(2.0, 2.0), blobMat);
     pitcherBlob.rotation.x = -Math.PI / 2;
     const moundPos = vis(0, 0, FIELD.moundZ);
-    pitcherBlob.position.set(moundPos.x, 0.36, moundPos.z);
+    pitcherBlob.position.set(moundPos.x, 0.334, moundPos.z + 0.45);
     this.scene.add(pitcherBlob);
 
     // Customize podium
@@ -4495,9 +4609,13 @@ export class Renderer {
     this.podium.position.x = sideSign * 0.95;
     this.backdrop.visible = front && Math.abs(Math.atan2(Math.sin(state.customizeOrbit), Math.cos(state.customizeOrbit))) < 0.85;
     this.backdrop.position.x = sideSign * 0.9;
-    this.batterBlob.position.x = sideSign * 0.95;
-    this.batter.group.position.y = front ? 0.14 : 0;
-    this.batter.group.scale.set(1.04 * CHIBI_W * state.look.bodyW, 1.04 * CHIBI_H * state.look.bodyH, 1.04 * CHIBI_W * state.look.bodyW);
+    this.batterBlob.position.x = sideSign * 1.08;
+    this.batterBlob.position.y = front ? PODIUM_Y + 0.0015 : 0.036;
+    this.batterBlob.scale.setScalar(front ? 0.82 : 1);
+    // Soles rest exactly on the podium top in the editor and on
+    // the home dirt in play — never sunk, never floating.
+    this.batter.group.position.y = front ? PODIUM_Y : GROUND_Y;
+    this.batter.group.scale.set(BATTER_BASE * CHIBI_W * state.look.bodyW, BATTER_BASE * CHIBI_H * state.look.bodyH, BATTER_BASE * CHIBI_W * state.look.bodyW);
     // Bat flame aura by combo tier + element colour.
     const tier = state.combo >= 5 ? 3 : state.combo >= 3 ? 2 : state.combo >= 2 ? 1 : 0;
     const elem = ELEMENT_COLORS[state.element];
@@ -4522,9 +4640,9 @@ export class Renderer {
       this.pitcherLookKey = pKey;
       this.pitcher.setLook(state.pitcherLook, true);
       this.pitcher.group.scale.set(
-        1.3 * CHIBI_W * state.pitcherLook.bodyW,
-        1.3 * CHIBI_H * state.pitcherLook.bodyH,
-        1.3 * CHIBI_W * state.pitcherLook.bodyW);
+        PITCHER_BASE * CHIBI_W * state.pitcherLook.bodyW,
+        PITCHER_BASE * CHIBI_H * state.pitcherLook.bodyH,
+        PITCHER_BASE * CHIBI_W * state.pitcherLook.bodyW);
     }
     // Temporal smoothing: piecewise keyframe joins had velocity
     // discontinuities (janky delivery). Critically-damped follow —
@@ -4544,10 +4662,11 @@ export class Renderer {
       this.batGroup.visible = true;
       // Grip world must use the same body scale as the character
       // group, or gloves drift off the wrists for non-athletic builds.
+      const gl = chibiGripLocal(bPose.grip, state.batterHand);
       this.batGroup.position.set(
-        bPose.grip.x * 1.04 * CHIBI_W * state.look.bodyW,
-        bPose.grip.y * 1.04 * CHIBI_H * state.look.bodyH + (front ? 0.14 : 0),
-        bPose.grip.z * 1.04 * CHIBI_W * state.look.bodyW,
+        gl.x * BATTER_BASE * CHIBI_W * state.look.bodyW,
+        gl.y * BATTER_BASE * CHIBI_H * state.look.bodyH + (front ? PODIUM_Y : GROUND_Y),
+        gl.z * BATTER_BASE * CHIBI_W * state.look.bodyW,
       );
       // Full basis, not just up-vector alignment: +Y up the bat,
       // +Z toward the wrists (palm side), so the sculpted fingers
@@ -4607,10 +4726,11 @@ export class Renderer {
       const rawGhost = swingPose(gt, state.aimX, state.aimY, state);
       const gp = sanitizePose(state.batterHand === "L" ? mirrorPose(rawGhost) : rawGhost);
       if (gp.grip && gp.batDir) {
+        const ggl = chibiGripLocal(gp.grip, state.batterHand);
         ghost.position.set(
-          gp.grip.x * 1.04 * CHIBI_W * state.look.bodyW,
-          gp.grip.y * 1.04 * CHIBI_H * state.look.bodyH + (front ? 0.14 : 0),
-          gp.grip.z * 1.04 * CHIBI_W * state.look.bodyW,
+          ggl.x * BATTER_BASE * CHIBI_W * state.look.bodyW,
+          ggl.y * BATTER_BASE * CHIBI_H * state.look.bodyH + (front ? PODIUM_Y : GROUND_Y),
+          ggl.z * BATTER_BASE * CHIBI_W * state.look.bodyW,
         );
         ghost.quaternion.setFromUnitVectors(UP, gp.batDir.clone().normalize());
       }
@@ -5093,8 +5213,8 @@ export class Renderer {
         const drift = Math.sin(t * 0.12) * 0.2;
         // Landscape: hero left, menu panel right — camera shifts so
         // the slugger clears the panel instead of hiding behind it.
-        targetPos = V(-bs * (portrait ? 0.95 : 0.9) + drift, 1.95, portrait ? 7.5 : 9.2);
-        targetLook = V(bs * (portrait ? 0.6 : 0.35), -0.62, -12);
+        targetPos = V(-bs * (portrait ? 0.95 : 0.9) + drift, 1.8, portrait ? 6.8 : 8.6);
+        targetLook = V(bs * (portrait ? 0.6 : 0.35), -0.55, -12);
         break;
       }
       case "customize": {
@@ -5110,7 +5230,7 @@ export class Renderer {
         const ang = state.customizeOrbit;
         const polar = clamp(state.customizePolar, -0.5, 0.9);
         const cx = bs * 0.92;
-        const dist = (portrait ? 7.2 : 5.4) / zoom;
+        const dist = (portrait ? 6.3 : 4.9) / zoom;
         const ox = (-bs * 0.24) * dist;
         const oz = Math.sqrt(Math.max(0.5, dist * dist - ox * ox));
         const panX = clamp(state.customizePanX, -1.2, 1.2);
@@ -5120,8 +5240,8 @@ export class Renderer {
         // preset) levels the camera at head height instead of
         // staring down at the crown.
         const zoomK = clamp((zoom - 1) / 1.6, 0, 1);
-        const lookY = (portrait ? -0.55 : 0.55) + zoomK * 1.15 + panY;
-        const camY = 1.6 + zoomK * 0.35 + panY + Math.sin(polar) * dist * 0.72;
+        const lookY = (portrait ? -0.38 : 0.42) + zoomK * 1.3 + panY;
+        const camY = 1.45 + zoomK * 0.35 + panY + Math.sin(polar) * dist * 0.72;
         const horiz = Math.cos(polar);
         targetPos = V(
           cx + (ox * Math.cos(ang) + oz * Math.sin(ang)) * horiz + panX,
@@ -5194,7 +5314,7 @@ export class Renderer {
             targetPos = V(-bs * 11, 2.3, -4.2);
             targetLook = ballV && state.replayT > 0.55
               ? ballV.clone()
-              : V(bs * 0.7, 1.1, -0.5);
+              : V(bs * 0.7, 0.92, -0.5);
             break;
           case "centreField":
             // Reverse broadcast angle from behind the pitcher: swing
@@ -5202,7 +5322,7 @@ export class Renderer {
             targetPos = V(5.6, 4.4, -29);
             targetLook = ballV && state.replayT > 0.7
               ? ballV.clone()
-              : V(bs * 0.6, 1.15, 0);
+              : V(bs * 0.6, 0.95, 0);
             break;
           case "crane": {
             // High crane swoop: starts above the plate looking down
@@ -5240,12 +5360,12 @@ export class Renderer {
             const radius = 3.6 - sweep * 1.05;
             targetPos = V(
               bs * 0.85 + Math.sin(ang) * radius,
-              1.35 + sweep * 0.35,
+              1.2 + sweep * 0.35,
               Math.cos(ang) * radius,
             );
             targetLook = ballV && state.replayT > 0.62
               ? ballV.clone()
-              : V(bs * 0.55, 1.05, -0.1);
+              : V(bs * 0.55, 0.9, -0.1);
             break;
           }
         }
@@ -5257,10 +5377,10 @@ export class Renderer {
         const push = state.pitchT > 0 ? state.pitchT * 0.32 : 0;
         targetPos = V(
           bs * 0.12 + state.aimX * 0.1,
-          1.62 + (state.aimY - 0.5) * 0.1,
-          (portrait ? 5.7 : 4.9) - push,
+          1.52 + (state.aimY - 0.5) * 0.1,
+          (portrait ? 5.35 : 4.7) - push,
         );
-        targetLook = V(bs * 0.52 + state.aimX * 0.2, 0.3, -15);
+        targetLook = V(bs * 0.52 + state.aimX * 0.2, 0.24, -15);
         cut = modeChanged && this.lastCamera !== "flight" && this.lastCamera !== "replay";
         if (modeChanged) this.flightCut = false;
       }

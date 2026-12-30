@@ -1,5 +1,5 @@
 {
-  "description": "A home run derby baseball game inspired by Homerun Battle 3D, with a customizable slugger, multiple modes, and slow-motion replays.",
+  "description": "A cute home-run derby game: aim the oval, tap to swing, earn Gold Balls, and customize your slugger. No purchases.",
   "entry": "client/dist/index.html",
   "name": "Home Run Battle",
   "platformVersion": 33,

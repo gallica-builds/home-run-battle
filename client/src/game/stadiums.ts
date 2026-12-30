@@ -189,6 +189,13 @@ export interface BonusBoard {
   index: 0 | 1 | 2;
   label: string;
   angleDeg: number;
+  /** Angular half-span: the board is a curved arc segment hugging
+   *  the grandstand roof edge, not a flat slab — a flat side board's
+   *  inner end sat in front of the roof and its outer end metres
+   *  behind it ("misaligned to the stadium edges"). Renderer and
+   *  physics both use this arc, so the face follows the stands. */
+  halfSpanDeg: number;
+  yBot: number; yTop: number;
   x: number; y: number; z: number; w: number; h: number; depth: number;
 }
 
@@ -205,18 +212,21 @@ export function bonusBoards(cfg: StadiumConfig): BonusBoard[] {
   ): BonusBoard => {
     const rad = (deg * Math.PI) / 180;
     const r = grandstandTopR(deg, cfg) + 1.2;
+    const y = ROOF_Y_M + h / 2 - 1.1;
     return {
       index, label, angleDeg: deg,
+      halfSpanDeg: (Math.atan((w / 2) / r) * 180) / Math.PI,
+      yBot: y - h / 2, yTop: y + h / 2,
       x: Math.sin(rad) * r,
-      y: ROOF_Y_M + h / 2 - 0.4,
+      y,
       z: Math.cos(rad) * r,
       w, h, depth,
     };
   };
   return [
     at(0, "JUMBOTRON", cfg.board.angleDeg, cfg.board.w, cfg.board.h, cfg.board.depth),
-    at(1, "LEFT BOARD", -28, 26, 13, 2),
-    at(2, "RIGHT BOARD", 28, 26, 13, 2),
+    at(1, "LEFT BOARD", -28, 24, 11.5, 2),
+    at(2, "RIGHT BOARD", 28, 24, 11.5, 2),
   ];
 }
 

@@ -1,6 +1,6 @@
 // Three.js WebGL renderer — the presentation layer only.
 // Pure logic (physics, pitches, modes, catalog) knows nothing about this
-// file, so a future Godot/Rust port replaces only this layer + input glue.
+// file; this layer only draws what the logic decides.
 //
 // World mapping: logic space is metres with home plate at the origin and
 // +z toward centre field, x negative = left field. Three.js space flips z
@@ -54,25 +54,26 @@ export interface Particle {
   life: number; maxLife: number; color: string; size: number; gravity: number;
 }
 
-/** Proper chibi proportions (locked UI-render direction): the head
- *  is ~40% of total height. Three cooperating pieces, because a
- *  group squash alone just made a squashed adult ("does not look
- *  chibi"): (1) the skeleton's segment lengths are remapped in
- *  adopt() — short torso/neck/legs/arms, thickness retained, so
- *  limbs read stubby; (2) the Head bone scales ×2.08 (hats, hair,
- *  glasses, ears ride it, so every customization item follows);
- *  (3) pose targets are compressed into chibi space in pose()
- *  (chibiPose) so pelvis/chest/grip/feet match the short skeleton
+/** Cute chibi proportions (locked UI-render direction), rebuilt
+ *  after the ×2.08-head / crushed-torso version read as Humpty
+ *  Dumpty — one egg from helmet to hips with long straight legs.
+ *  The fix is separation, not just scale: head ~1/3 of height
+ *  (×1.68, slightly wider than tall), a real neck gap, a torso
+ *  long enough to read as a jersey (belt + collar break it from
+ *  the pants), short legs, stubby arms, chunky shoes and a
+ *  chunkier bat. Three cooperating pieces: (1) skeleton segment
+ *  lengths remapped in adopt(); (2) Head bone scale (hats, hair,
+ *  glasses ride it, so every customization item follows);
+ *  (3) pose targets compressed into chibi space in pose()
+ *  (chibiPose) so pelvis/chest/grip/feet match the skeleton
  *  while grip wrap, gaze and swing timing carry over unchanged.
- *  Group scale stays near-uniform so shoes don't shear and soles
- *  stay flat on the ground plane. Customization bodyW/bodyH
- *  multiply on top. */
+ *  Customization bodyW/bodyH multiply on top. */
 export const CHIBI_W = 1.02;
 export const CHIBI_H = 0.96;
-export const CHIBI_HEAD = 2.08;
+export const CHIBI_HEAD = 1.92;
 /** Character base scales (pitcher reads bigger at mound distance). */
-const BATTER_BASE = 1.16;
-const PITCHER_BASE = 1.42;
+const BATTER_BASE = 1.22;
+const PITCHER_BASE = 1.48;
 /** Sole plane for the batter: the home dirt circle sits at y=0.032,
  *  so soles rest at 0.03 — on the dirt, not sunk into it. The
  *  editor podium top is y=0.14 and the mound top y=0.33. */
@@ -81,11 +82,11 @@ const PODIUM_Y = 0.14;
 const MOUND_Y = 0.338;
 /** Pose-space compression into chibi proportions (see chibiPose). */
 const POSE_XZ_BATTER = 0.82;
-const POSE_XZ_PITCHER = 0.72;
-const POSE_Y_BODY_BATTER = 0.7;
-const POSE_Y_BODY_PITCHER = 0.62;
-const POSE_Y_HAND = 0.7;
-const POSE_Y_FOOT = 0.75;
+const POSE_XZ_PITCHER = 0.68;
+const POSE_Y_BODY_BATTER = 0.58;
+const POSE_Y_BODY_PITCHER = 0.56;
+const POSE_Y_HAND = 0.76;
+const POSE_Y_FOOT = 0.62;
 
 export type CameraMode = "menu" | "batting" | "flight" | "replay" | "customize" | "grip";
 
@@ -1054,20 +1055,25 @@ class GlbCharacter {
       const b = this.bones.get(name);
       if (b) b.position.set(b.position.x * fx, b.position.y * fy, b.position.z);
     };
-    seg("Spine", 1, 0.62);
-    seg("Chest", 1, 0.58);
-    seg("Neck", 1, 0.3);
-    seg("Head", 1, 0.38);
+    // Distinct segments: torso and neck keep enough length to read
+    // (jersey, then a neck gap, then head); legs shorten the most.
+    seg("Spine", 1, 0.72);
+    seg("Chest", 1, 0.7);
+    seg("Neck", 1, 0.55);
+    seg("Head", 1, 0.6);
     for (const side of ["L", "R"] as const) {
-      seg(`UpperArm_${side}`, 1.04, 0.55);
-      seg(`LowerArm_${side}`, 0.78, 0.78);
-      seg(`Hand_${side}`, 0.8, 0.8);
-      seg(`UpperLeg_${side}`, 1.08, 1);
-      seg(`LowerLeg_${side}`, 1, 0.74);
-      seg(`Foot_${side}`, 1, 0.72);
+      seg(`UpperArm_${side}`, 1.08, 0.72);
+      seg(`LowerArm_${side}`, 0.7, 0.7);
+      seg(`Hand_${side}`, 0.72, 0.72);
+      seg(`UpperLeg_${side}`, 1.12, 1);
+      seg(`LowerLeg_${side}`, 1, 0.58);
+      seg(`Foot_${side}`, 1, 0.56);
+      // Chunky cleats: the shoe is an end bone, so scaling it only
+      // fattens the shoe (sole offset in pose() compensates).
+      this.bones.get(`Foot_${side}` as BoneName)?.scale.set(1.28, 1.12, 1.38);
     }
     const headBone = this.bones.get("Head");
-    if (headBone) headBone.scale.setScalar(CHIBI_HEAD);
+    if (headBone) headBone.scale.set(CHIBI_HEAD, CHIBI_HEAD * 0.94, CHIBI_HEAD);
     this.group.updateMatrixWorld(true);
     const wp = (n: BoneName) => {
       const v = new THREE.Vector3();
@@ -1653,6 +1659,30 @@ class GlbCharacter {
         g.scale.set(0.88, 0.96, 0.96); g.position.set(0, 0.004, 0.002);
       }
     }
+    // Belt + collar: hard visual breaks between jersey/pants and
+    // torso/head, so the body reads as segments, not one egg.
+    const beltMat = new THREE.MeshStandardMaterial({ color: "#1d4ed8", roughness: 0.7 });
+    this.mats.set("__beltAcc", beltMat);
+    const hipsBone = this.bones.get("Hips");
+    if (hipsBone) {
+      const belt = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.182, 0.194, 0.078, 24, 1, true), beltMat);
+      belt.scale.set(1, 1, 0.76);
+      belt.position.y = 0.035;
+      hipsBone.add(belt);
+      const buckle = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.05, 0.02),
+        new THREE.MeshStandardMaterial({ color: "#f5c542", roughness: 0.35, metalness: 0.5 }));
+      buckle.position.set(0, 0.035, 0.145);
+      hipsBone.add(buckle);
+    }
+    const chestBoneForCollar = this.bones.get("Chest");
+    if (chestBoneForCollar) {
+      const collar = new THREE.Mesh(new THREE.TorusGeometry(0.104, 0.03, 10, 24), beltMat);
+      collar.rotation.x = Math.PI / 2;
+      collar.scale.set(1, 0.8, 1);
+      collar.position.y = 0.165;
+      chestBoneForCollar.add(collar);
+    }
     // Back number + nameplate, curved flush onto the jersey back.
     const chest = this.bones.get("Chest");
     if (chest) {
@@ -1661,9 +1691,9 @@ class GlbCharacter {
         polygonOffset: true, polygonOffsetFactor: -2,
       });
       const num = new THREE.Mesh(curvedPlane(0.3, 0.28, -1.35, -0.75), this.numberMat);
-      // Chibi torso is ~60% as tall: squash the number onto it so
-      // name/number stay on the jersey, not over the head/hips.
-      num.scale.set(1, 0.6, 1);
+      // Squash the number onto the chibi torso so name/number stay
+      // on the jersey, not over the head/hips.
+      num.scale.set(1, 0.72, 1);
       num.position.set(0, 0.015, -0.128);
       num.rotation.y = Math.PI;
       chest.add(num);
@@ -1851,6 +1881,7 @@ class GlbCharacter {
       hatAcc.needsUpdate = true;
     }
     set("__hatAccent", look.helmetAccent);
+    set("__beltAcc", look.jerseyAccent);
     set("__skinShade", look.skin);
     const skinShade = this.mats.get("__skinShade");
     if (skinShade) skinShade.color.multiplyScalar(0.82);
@@ -2078,9 +2109,9 @@ class GlbCharacter {
     // (dirt / podium / mound — see GROUND_Y/PODIUM_Y/MOUND_Y).
     const kneePole = facingVec.clone().add(new THREE.Vector3(0, -0.25, 0));
     this.solveLimb("UpperLeg_L", "LowerLeg_L", "Foot_L",
-      p.footL.clone().add(new THREE.Vector3(0, 0.09, 0)), kneePole, "legL");
+      p.footL.clone().add(new THREE.Vector3(0, 0.102, 0)), kneePole, "legL");
     this.solveLimb("UpperLeg_R", "LowerLeg_R", "Foot_R",
-      p.footR.clone().add(new THREE.Vector3(0, 0.09, 0)), kneePole, "legR");
+      p.footR.clone().add(new THREE.Vector3(0, 0.102, 0)), kneePole, "legR");
     for (const [footName, footPos, footYaw] of [
       ["Foot_L", p.footL, p.footYawL],
       ["Foot_R", p.footR, p.footYawR],
@@ -2288,6 +2319,7 @@ function sanitizePose(p: JointPose): JointPose {
   const shoulderR = centre.clone().addScaledVector(side, -0.189);
   const wristBack = wristOffsetDir(dir).multiplyScalar(0.072);
   const grip = p.grip.clone();
+  let batDir = dir.clone();
   for (let iter = 0; iter < 8; iter++) {
     let moved = false;
     // Lead arm wraps across the front (needs reach, keeps a bend);
@@ -2312,7 +2344,22 @@ function sanitizePose(p: JointPose): JointPose {
     }
     if (!moved) break;
   }
-  return { ...p, grip };
+  // Head clearance: the barrel segment must never pass through the
+  // head/helmet — idle and present poses had it spearing the skull
+  // ("even idle the bat clips the head"), and the follow-through
+  // wrap grazed it. Rotate the barrel away from the head sphere
+  // (centre ~34 cm above the chest) until it clears, every pose.
+  const headCentre = p.chest.clone().add(V(0, 0.34, 0));
+  for (let iter = 0; iter < 6; iter++) {
+    const toHead = headCentre.clone().sub(grip);
+    const along = clamp(toHead.dot(batDir), 0.16, 0.92);
+    const closest = grip.clone().addScaledVector(batDir, along);
+    const away = closest.sub(headCentre);
+    const dist = away.length();
+    if (dist >= 0.35 || dist < 1e-4) break;
+    batDir = batDir.addScaledVector(away.normalize(), (0.35 - dist) * 1.6).normalize();
+  }
+  return { ...p, grip, batDir };
 }
 
 function pose(p: Partial<JointPose> & Pick<JointPose, "pelvis" | "chest" | "facing" | "footL" | "footR">): JointPose {
@@ -2378,7 +2425,7 @@ const B_STANCE = pose({
   // the way a right-handed hitter actually holds the bat. (The old
   // grip sat behind the chest plane, which folded both elbows
   // backward.) Barrel angled up and back over the rear shoulder.
-  grip: V(-0.62, 1.06, 0.14), batDir: V(-0.28, 0.82, 0.42),
+  grip: V(-0.58, 1.08, 0.18), batDir: V(-0.34, 0.78, 0.48),
   headLook: V(0.05, 0, -1),
 });
 // Idle (menu / between pitches): relaxed, bat resting back over the
@@ -2388,7 +2435,7 @@ const B_IDLE = pose({
   pelvis: V(-0.97, 0.86, 0.02), chest: V(-0.89, 1.29, 0.0), facing: 0.14, torsoTwist: 0.05,
   footL: V(-1.0, 0, -0.29), footR: V(-0.93, 0, 0.32),
   footYawL: 1.72, footYawR: 1.58,
-  grip: V(-0.66, 1.02, 0.12), batDir: V(-0.38, 0.62, 0.52),
+  grip: V(-0.60, 1.04, 0.16), batDir: V(-0.44, 0.60, 0.58),
   headLook: V(0.15, 0.02, -1),
 });
 // Load/coil: hips and shoulders turn in a touch, hands drift back and
@@ -2397,7 +2444,7 @@ const B_LOAD = pose({
   pelvis: V(-0.99, 0.8, 0.09), chest: V(-0.89, 1.23, 0.06), facing: 0.18, torsoTwist: 0.32,
   footL: V(-1.0, 0.04, -0.31), footR: V(-0.92, 0, 0.35),
   footYawL: 1.78, footYawR: 1.62,
-  grip: V(-0.64, 1.1, 0.2), batDir: V(-0.34, 0.78, 0.42),
+  grip: V(-0.60, 1.12, 0.24), batDir: V(-0.40, 0.74, 0.48),
   headLook: V(0.05, 0, -1),
 });
 // Stride + hip fire: front foot plants toward the pitcher, hips start
@@ -2406,7 +2453,7 @@ const B_STRIDE = pose({
   pelvis: V(-0.96, 0.85, 0.0), chest: V(-0.88, 1.28, 0.0), facing: 0.1, torsoTwist: 0.38,
   footL: V(-1.0, 0, -0.52), footR: V(-0.92, 0.01, 0.36),
   footYawL: 1.72, footYawR: 1.78,
-  grip: V(-0.66, 1.12, 0.15), batDir: V(-0.44, 0.68, 0.44),
+  grip: V(-0.62, 1.14, 0.20), batDir: V(-0.50, 0.64, 0.48),
   headLook: V(0.03, 0, -1),
 });
 // Lag: hips nearly open, torso unwinding, barrel still behind the hands.
@@ -2414,7 +2461,7 @@ const B_LAG = pose({
   pelvis: V(-0.95, 0.86, -0.03), chest: V(-0.85, 1.29, -0.03), facing: -0.45, torsoTwist: 0.18,
   footL: V(-1.0, 0, -0.52), footR: V(-0.91, 0.05, 0.34),
   footYawL: 1.72, footYawR: 2.0,
-  grip: V(-0.61, 1.09, 0.08), batDir: V(-0.42, 0.58, 0.44),
+  grip: V(-0.58, 1.10, 0.12), batDir: V(-0.46, 0.56, 0.48),
   headLook: V(0, 0, -1),
 });
 // Extension: arms long through the zone just after contact.
@@ -2441,7 +2488,7 @@ const B_PRESENT = pose({
   pelvis: V(-0.95, 0.84, 0.05), chest: V(-0.9, 1.27, 0.08), facing: 0.85, torsoTwist: 0.08,
   footL: V(-0.8, 0, -0.22), footR: V(-1.1, 0, 0.32),
   footYawL: 0.95, footYawR: 0.8,
-  grip: V(-0.56, 1.02, 0.22), batDir: V(-0.46, 0.8, 0.3),
+  grip: V(-0.42, 0.98, 0.30), batDir: V(-0.58, 0.66, 0.34),
   headLook: V(0.1, 0.05, 1),
 });
 
@@ -2470,9 +2517,9 @@ function contactPose(aimX: number, aimY: number): JointPose {
   const sweet = V(aimX * 0.74, 0.55 + aimY * 0.8, -0.5);
   // Inverse chibi transform: choose the authored grip so that
   // after chibiPose compression + group scale, the barrel sweet
-  // spot (0.72 up the bat, bat group scale 1.04) lands exactly on
+  // spot (0.72 up the bat, bat group length scale 1.07) lands exactly on
   // the oval centre in world space — bat visibly meets ball.
-  const gripWorld = sweet.clone().addScaledVector(batDir, -0.72 * 1.04);
+  const gripWorld = sweet.clone().addScaledVector(batDir, -0.72 * 1.07);
   const local = V(
     gripWorld.x / (BATTER_BASE * CHIBI_W),
     (gripWorld.y - GROUND_Y) / (BATTER_BASE * CHIBI_H),
@@ -2611,11 +2658,11 @@ function swingPose(s: number, aimX: number, aimY: number, state: SceneState): Jo
   body.handR = bat.handR;
   // Torso clearance: hands/grip never pass through the chest during
   // the arc (right arm clipped the body, worst in test swing).
-  if (body.grip && s > 0.04 && s < 0.4) {
+  if (body.grip && s > 0.02 && s < 0.5) {
     const dx = body.grip.x - body.chest.x;
     const dz = body.grip.z - body.chest.z;
     const d = Math.hypot(dx, dz);
-    const minD = 0.37;
+    const minD = 0.43;
     if (d < minD && d > 1e-4) {
       const push = (minD - d) / d;
       body.grip = body.grip.clone();
@@ -2666,7 +2713,7 @@ export function sampleSwing(aimX = 0, aimY = 0.5): {
       gl.x * BATTER_BASE * CHIBI_W,
       gl.y * BATTER_BASE * CHIBI_H + GROUND_Y,
       gl.z * BATTER_BASE * CHIBI_W,
-    ).addScaledVector(dir, 0.72 * 1.04);
+    ).addScaledVector(dir, 0.72 * 1.07);
     out.push({
       t: Math.round(t * 1000) / 1000,
       grip: grip.toArray(), batDir: dir.toArray(),
@@ -3520,38 +3567,69 @@ function buildStadium(cfg: StadiumConfig): Stadium {
       nextSwapAt: 2.5 + rnd() * 4 + bi * 1.7,
       lastKey: "",
     });
-    const g = new THREE.Group();
-    const frame = new THREE.Mesh(
-      new THREE.BoxGeometry(b.w, b.h, b.depth), std("#101c38", 0.55, 0.25));
-    frame.castShadow = true;
-    const screen = new THREE.Mesh(
-      new THREE.PlaneGeometry(b.w - 0.7, b.h - 0.7),
-      new THREE.MeshBasicMaterial({ map: texture }));
-    screen.position.z = b.depth / 2 + 0.04;
-    g.add(frame, screen);
-    // Short struts down to the roof rim (mounted, not on stilts in
-    // front of the seats).
-    for (const side of [-1, 1]) {
-      const strut = new THREE.Mesh(
-        new THREE.BoxGeometry(1.1, 3.2, 1.1), std("#334155", 0.7, 0.3));
-      strut.position.set(side * (b.w / 2 - 2.5), -(b.h / 2 + 1.1), -0.5);
-      strut.rotation.x = 0.18;
-      g.add(strut);
+    // Curved arc segment hugging the roof edge: every point of the
+    // board sits at grandstandTopR(angle) + a small offset, so the
+    // bottom edge, struts and bulbs all follow the stadium curve.
+    // (The old flat slab's inner end sat in front of the roof and
+    // its outer end metres behind it — visibly misaligned, worst
+    // on the side boards.) Physics tests the same arc slab.
+    const a0 = b.angleDeg - b.halfSpanDeg;
+    const a1 = b.angleDeg + b.halfSpanDeg;
+    const frameMat = std("#101c38", 0.55, 0.25);
+    frameMat.side = THREE.DoubleSide;
+    // Backing frame, slightly larger than the screen on every side.
+    group.add(curvedBand(a0 - 0.35, a1 + 0.35,
+      (deg) => arcPt(deg, grandstandTopR(deg, cfg) + 1.55, b.yBot - 0.18),
+      (deg) => arcPt(deg, grandstandTopR(deg, cfg) + 1.55, b.yTop + 0.18),
+      frameMat));
+    // Screen face on the physics front surface.
+    const screenMat = new THREE.MeshBasicMaterial({ map: texture, side: THREE.DoubleSide });
+    group.add(curvedBand(a0 + 0.3, a1 - 0.3,
+      (deg) => arcPt(deg, grandstandTopR(deg, cfg) + 1.05, b.yBot + 0.35),
+      (deg) => arcPt(deg, grandstandTopR(deg, cfg) + 1.05, b.yTop - 0.35),
+      screenMat));
+    // Top/bottom rails wrapping the arc (horizontal strips).
+    for (const railY of [b.yBot - 0.18, b.yTop + 0.18]) {
+      group.add(curvedBand(a0 - 0.35, a1 + 0.35,
+        (deg) => arcPt(deg, grandstandTopR(deg, cfg) + 0.8, railY),
+        (deg) => arcPt(deg, grandstandTopR(deg, cfg) + 1.7, railY),
+        frameMat));
     }
+    // Side caps closing the arc ends, tangent to the curve there.
+    for (const endDeg of [a0, a1]) {
+      const rad = (endDeg * Math.PI) / 180;
+      const r = grandstandTopR(endDeg, cfg) + 1.25;
+      const cap = new THREE.Mesh(new THREE.BoxGeometry(0.55, b.h + 0.36, 1.1), frameMat);
+      const pos = vis(Math.sin(rad) * r, b.y, Math.cos(rad) * r);
+      cap.position.copy(pos);
+      cap.rotation.y = faceHome(Math.sin(rad) * r, Math.cos(rad) * r);
+      cap.scale.set(visScale(r), 1, visScale(r));
+      cap.castShadow = true;
+      group.add(cap);
+    }
+    // Struts from the roof rim up to the board back, planted on the
+    // rim at their own angle — mounted, not floating off the edge.
+    const strutMat = std("#334155", 0.7, 0.3);
+    for (const frac of [-0.78, -0.28, 0.28, 0.78]) {
+      const deg = b.angleDeg + frac * b.halfSpanDeg;
+      const foot = arcPt(deg, grandstandTopR(deg, cfg) - 0.6, ROOF_Y_M - 0.25);
+      const top = arcPt(deg, grandstandTopR(deg, cfg) + 1.5, b.yBot + 0.7);
+      const axis = top.clone().sub(foot);
+      const len = Math.max(0.4, axis.length());
+      const strut = new THREE.Mesh(new THREE.BoxGeometry(0.85, len, 0.85), strutMat);
+      strut.position.copy(foot.clone().add(top).multiplyScalar(0.5));
+      strut.quaternion.setFromUnitVectors(UP, axis.normalize());
+      strut.castShadow = true;
+      group.add(strut);
+    }
+    // Bulbs following the top arc.
     const bulbCount = Math.max(8, Math.round(b.w / 2.4));
     for (let i = 0; i < bulbCount; i++) {
+      const deg = a0 + ((a1 - a0) * i) / (bulbCount - 1);
       const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.3, 8, 6), bulbMat);
-      bulb.position.set(
-        -(b.w / 2 - 0.8) + ((b.w - 1.6) * i) / (bulbCount - 1),
-        b.h / 2 + 0.55, 0.4);
-      g.add(bulb);
+      bulb.position.copy(arcPt(deg, grandstandTopR(deg, cfg) + 1.05, b.yTop + 0.62));
+      group.add(bulb);
     }
-    const r = Math.hypot(b.x, b.z);
-    const scale = visScale(r);
-    g.scale.set(scale, 1, scale);
-    g.position.copy(vis(b.x, b.y, b.z));
-    g.rotation.y = faceHome(b.x, b.z);
-    group.add(g);
   });
 
   // Tree line beyond the wall at the corners (open-air parks)
@@ -4028,7 +4106,6 @@ export class Renderer {
   private reticle: THREE.Group;
   private reticleMats: THREE.MeshBasicMaterial[] = [];
   private calledMarker: THREE.Group;
-  private ghostBats: THREE.Mesh[] = [];
   private batGroup = new THREE.Group();
   private batFlames: THREE.Sprite[] = [];
   private batterBlob: THREE.Mesh;
@@ -4398,7 +4475,7 @@ export class Renderer {
     };
     this.batGroup.add(buildHand(0.1, true)); // lead, by the knob
     this.batGroup.add(buildHand(0.225, false)); // rear, stacked on top
-    this.batGroup.scale.setScalar(1.04);
+    this.batGroup.scale.set(1.32, 1.07, 1.32);
     this.scene.add(this.batGroup);
     // Glove-to-wrist bridges: tapered cuffs stretched every frame
     // from each sculpted glove's palm to the actual wrist/forearm,
@@ -4434,20 +4511,6 @@ export class Renderer {
     this.contactFlashSprite.visible = false;
     this.scene.add(this.contactFlashSprite);
 
-    // Swing motion ghosts: translucent barrel echoes that make the whip
-    // read as speed instead of a slow rotating prop.
-    for (let i = 0; i < 4; i++) {
-      const ghost = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.012, 0.045, 0.92, 10),
-        new THREE.MeshBasicMaterial({
-          color: "#ffe9a8", transparent: true, opacity: 0, depthWrite: false,
-        }),
-      );
-      ghost.geometry.translate(0, 0.46, 0);
-      ghost.visible = false;
-      this.scene.add(ghost);
-      this.ghostBats.push(ghost);
-    }
 
     // Called-shot marker: pulsing gold ring over the called third.
     this.calledMarker = new THREE.Group();
@@ -4693,7 +4756,7 @@ export class Renderer {
         const palm = new THREE.Vector3(0, palmLocalY[i] as number, 0.045)
           .applyMatrix4(new THREE.Matrix4().compose(
             this.batGroup.position, this.batGroup.quaternion,
-            new THREE.Vector3(1.04, 1.04, 1.04)));
+            new THREE.Vector3(1.32, 1.07, 1.32)));
         const forearm = w.wrist.clone().lerp(w.elbow, 0.22);
         const mid = palm.clone().add(forearm).multiplyScalar(0.5);
         const axis = forearm.clone().sub(palm);
@@ -4717,25 +4780,10 @@ export class Renderer {
     } else {
       this.contactFlashSprite.visible = false;
     }
-    // Barrel ghosts trailing the whip (only through the fast phase)
-    this.ghostBats.forEach((ghost, i) => {
-      const gt = state.swingT - 0.016 * (i + 1);
-      const show = state.swingT > 0.03 && state.swingT < 0.24 && gt > 0.02;
-      ghost.visible = show;
-      if (!show) return;
-      const rawGhost = swingPose(gt, state.aimX, state.aimY, state);
-      const gp = sanitizePose(state.batterHand === "L" ? mirrorPose(rawGhost) : rawGhost);
-      if (gp.grip && gp.batDir) {
-        const ggl = chibiGripLocal(gp.grip, state.batterHand);
-        ghost.position.set(
-          ggl.x * BATTER_BASE * CHIBI_W * state.look.bodyW,
-          ggl.y * BATTER_BASE * CHIBI_H * state.look.bodyH + (front ? PODIUM_Y : GROUND_Y),
-          ggl.z * BATTER_BASE * CHIBI_W * state.look.bodyW,
-        );
-        ghost.quaternion.setFromUnitVectors(UP, gp.batDir.clone().normalize());
-      }
-      (ghost.material as THREE.MeshBasicMaterial).opacity = 0.34 - i * 0.075;
-    });
+    // No swing ghost/outline echoes: they rendered through the
+    // body and, in the editor, ahead of the real bat ("some weird
+    // outline moves first and then it clips through everything").
+    // The bat itself, chunky and fast, carries the swing read.
 
     // Boards loop brand ads in random order, each on its own timer.
     // A board canvas is redrawn ONLY when its ad swaps or its hit
@@ -5230,7 +5278,7 @@ export class Renderer {
         const ang = state.customizeOrbit;
         const polar = clamp(state.customizePolar, -0.5, 0.9);
         const cx = bs * 0.92;
-        const dist = (portrait ? 6.3 : 4.9) / zoom;
+        const dist = (portrait ? 5.4 : 4.6) / zoom;
         const ox = (-bs * 0.24) * dist;
         const oz = Math.sqrt(Math.max(0.5, dist * dist - ox * ox));
         const panX = clamp(state.customizePanX, -1.2, 1.2);
@@ -5240,7 +5288,7 @@ export class Renderer {
         // preset) levels the camera at head height instead of
         // staring down at the crown.
         const zoomK = clamp((zoom - 1) / 1.6, 0, 1);
-        const lookY = (portrait ? -0.38 : 0.42) + zoomK * 1.3 + panY;
+        const lookY = (portrait ? -0.52 : 0.42) + zoomK * 1.3 + panY;
         const camY = 1.45 + zoomK * 0.35 + panY + Math.sin(polar) * dist * 0.72;
         const horiz = Math.cos(polar);
         targetPos = V(

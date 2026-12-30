@@ -280,10 +280,50 @@ function targetsFor(stadium: StadiumConfig) {
   return t;
 }
 
+/** Swept test against a curved arc board: the face follows the
+ *  grandstand roof edge (radius = grandstandTopR(angle) + ~1 m), so
+ *  the hit test checks the segment against that arc slab — angle
+ *  within the board's span, radius within the slab, height within
+ *  the board — instead of a flat box whose ends floated off the
+ *  stadium curve. Sub-sampled so a fast ball can't tunnel. */
+function segmentArcBoardHit(
+  prev: FlightState, cur: FlightState,
+  b: ReturnType<typeof bonusBoards>[number], stadium: StadiumConfig,
+): BoxHit | null {
+  // Quick reject: nowhere near this board.
+  if (cur.y < b.yBot - 1 || cur.y > b.yTop + 1) return null;
+  if (Math.hypot(cur.x - b.x, cur.z - b.z) > b.w / 2 + 4 &&
+      Math.hypot(prev.x - b.x, prev.z - b.z) > b.w / 2 + 4) return null;
+  const pad = 0.28;
+  const steps = 16;
+  for (let i = 1; i <= steps; i++) {
+    const t = i / steps;
+    const x = prev.x + (cur.x - prev.x) * t;
+    const y = prev.y + (cur.y - prev.y) * t;
+    const z = prev.z + (cur.z - prev.z) * t;
+    if (y < b.yBot - pad || y > b.yTop + pad) continue;
+    const deg = Math.atan2(x, z) / DEG;
+    if (Math.abs(deg - b.angleDeg) > b.halfSpanDeg + 0.2) continue;
+    const radial = Math.hypot(x, z);
+    const frontR = grandstandTopR(deg, stadium) + 0.85;
+    if (radial < frontR - pad || radial > frontR + b.depth + pad) continue;
+    const rad = deg * DEG;
+    // Dropping onto the top edge bounces up; face hits bounce home.
+    const topHit = prev.y >= b.yTop && cur.vy < 0 && y > b.yTop - pad;
+    return {
+      px: x, py: y, pz: z,
+      nx: topHit ? 0 : -Math.sin(rad),
+      ny: topHit ? 1 : 0,
+      nz: topHit ? 0 : -Math.cos(rad),
+    };
+  }
+  return null;
+}
+
 function targetHit(prev: FlightState, cur: FlightState, stadium: StadiumConfig): TargetHit | null {
   const { boards, lights } = targetsFor(stadium);
   for (const b of boards) {
-    const hit = segmentBoxHit(prev, cur, b);
+    const hit = segmentArcBoardHit(prev, cur, b, stadium);
     if (hit) return { kind: "board", index: b.index, ...hit };
   }
   for (const f of lights) {

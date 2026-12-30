@@ -156,11 +156,19 @@ export class PlayerModel {
   private patch: THREE.Mesh;
   private backPrint: THREE.Mesh;
   private collarMat = new THREE.MeshStandardMaterial({ roughness: 0.8 });
+  private beltMat = new THREE.MeshStandardMaterial({ roughness: 0.65 });
+  /** "catcher" keeps hands + field glove like a pitcher but wears
+   *  the batter-side accessories (backwards cap under the mask). */
+  readonly role: "batter" | "pitcher" | "catcher";
   private lookKey = "";
   readonly isPitcher: boolean;
 
-  constructor(template: PlayerTemplate, isPitcher: boolean, plain = false) {
+  constructor(
+    template: PlayerTemplate, isPitcher: boolean, plain = false,
+    role: "batter" | "pitcher" | "catcher" = isPitcher ? "pitcher" : "batter",
+  ) {
     this.isPitcher = isPitcher;
+    this.role = role;
     const body = cloneSkinned(template.body) as THREE.Object3D;
     this.group.add(body);
     body.traverse((o) => {
@@ -232,6 +240,17 @@ export class PlayerModel {
     collar.castShadow = true;
     collar.frustumCulled = false;
     this.bone("Chest").add(collar);
+    // Belt ring at the waist in the accent colour: jersey cuts at
+    // the belt, belt + pants read as one bottom garment — the
+    // finishing piece of a real baseball uniform.
+    const belt = new THREE.Mesh(
+      new THREE.TorusGeometry(0.185, 0.03, 10, 32), this.beltMat);
+    belt.position.set(0, 0.145, 0.005);
+    belt.rotation.x = Math.PI / 2;
+    belt.scale.set(1, 0.82, 1);
+    belt.castShadow = true;
+    belt.frustumCulled = false;
+    this.bone("Hips").add(belt);
     // Wristbands are posed onto the forearms each frame.
     for (let i = 0; i < 2; i++) {
       const band = new THREE.Mesh(
@@ -402,8 +421,9 @@ export class PlayerModel {
     fabric("Cleat_Black", look.cleatsPattern, look.cleats, look.cleatsAccent, 0.55, 0.45);
     set("Sock_Navy", look.jerseyAccent);
     this.collarMat.color.set(look.jerseyAccent);
+    this.beltMat.color.set(look.jerseyAccent);
     set("Sole_White", look.cleatsAccent);
-    this.accessories.apply(look, this.isPitcher);
+    this.accessories.apply(look, this.role === "pitcher");
     // Wristbands.
     const bandsOn = !this.isPitcher && look.wristbands !== "transparent";
     for (const band of this.wristbands) band.visible = bandsOn;
@@ -423,7 +443,7 @@ export class PlayerModel {
       this.wristbandMat.needsUpdate = true;
     }
     // Sponsor chest patch.
-    const brand = this.isPitcher ? undefined : brandById(look.sponsor);
+    const brand = this.role === "batter" ? brandById(look.sponsor) : undefined;
     this.patch.visible = !!brand;
     if (brand) {
       const canvas = document.createElement("canvas");

@@ -72,7 +72,7 @@ export function nextPitch(
     type = training && training.pitch !== "mixed"
       ? training.pitch
       : pick(["fastball", "fastball", "fastball", "changeup"] as const);
-  } else if (mode === "arcade" || mode === "duel") {
+  } else if (mode === "arcade" || mode === "duel" || mode === "career" || mode === "timeattack" || mode === "longball") {
     type = repertoirePick(pitcher, streak);
     // Special balls — sixteen of them. Attack (fire/bomb/heavy/
     // rocket), defend (freeze), buffs (gold/double/life), assists
@@ -83,9 +83,9 @@ export function nextPitch(
     const roll = Math.random();
     if (mode === "arcade" && outs >= 8 && roll < 0.3) type = "goldball";
     else if (roll < 0.035) type = "doubleball";
-    else if (roll < 0.065 && (mode === "duel" || outs >= 3)) type = "lifeball";
+    else if (roll < 0.065 && (mode !== "arcade" || outs >= 3)) type = "lifeball";
     else if (roll < 0.09) type = "fireball";
-    else if (roll < 0.11 && (mode === "duel" || outs >= 2)) type = "freezeball";
+    else if (roll < 0.11 && (mode !== "arcade" || outs >= 2)) type = "freezeball";
     else if (roll < 0.125) type = "bombball";
     else if (roll < 0.14) type = "twisterball";
     else if (roll < 0.16) type = "heavyball";

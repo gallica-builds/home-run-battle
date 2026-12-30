@@ -1,7 +1,12 @@
 // Mode rules & scoring — pure logic, no renderer imports.
 // Mirrors the original: Classic 1pt/HR 10 outs, Arcade escalating HR bonus
 // with Jumbotron/foul-pole bonuses, Duel race to a points target vs CPU,
-// Training endless gentle pitches.
+// Training endless gentle pitches. Plus: Career ladder (named CPU
+// sluggers, progressively sharper), Time Attack (60 s, every hit
+// scores, clock is the opponent) and Long Ball (10 swings, total
+// feet wins). Duel/Career scoring is deliberately leaner than
+// Arcade — distance pays a third, not a half — so a race is won
+// with homers and bonuses, not dribbling fair hits.
 
 import { SCORING, type ModeId } from "./tuning";
 import { isHomer, sprayZone, type SwingResult } from "./physics";
@@ -15,9 +20,21 @@ export interface ModeState {
   swings: number;
   hits: number;
   longestFt: number;
-  /** Duel only. */
+  /** Duel/Career only. */
   cpuScore: number;
   cpuStreak: number;
+  /** Duel/Career race target + CPU identity/skill (catalog config). */
+  target: number;
+  cpuName: string;
+  cpuSkill: number;
+  difficultyId: string;
+  careerStage: number;
+  /** What the CPU's last simulated at-bat did (PiP + ticker). */
+  cpuLastPoints: number;
+  cpuLastKind: "homer" | "hit" | "whiff" | "frozen" | "";
+  /** Long Ball: pitches remaining. Time Attack: seconds left. */
+  swingsLeft: number;
+  timeLeft: number;
   /** Freeze-ball defence: banked shields that eat one out each. */
   shieldOuts: number;
   /** Duel only: CPU at-bats still frozen by a freeze-ball homer. */
@@ -47,10 +64,28 @@ export interface Bonus {
   points: number;
 }
 
-export function newModeState(mode: ModeId, effects: string[] = []): ModeState {
+export interface DuelConfig {
+  target: number;
+  cpuName: string;
+  cpuSkill: number;
+  difficultyId?: string;
+  careerStage?: number;
+}
+
+export function newModeState(
+  mode: ModeId, effects: string[] = [], duel?: DuelConfig,
+): ModeState {
   return {
     mode, score: 0, outs: 0, streak: 0, homeRuns: 0, swings: 0, hits: 0,
     longestFt: 0, cpuScore: 0, cpuStreak: 0, shieldOuts: 0, cpuFrozen: 0,
+    target: duel?.target ?? SCORING.duelTarget,
+    cpuName: duel?.cpuName ?? "CPU",
+    cpuSkill: duel?.cpuSkill ?? 0.54,
+    difficultyId: duel?.difficultyId ?? "",
+    careerStage: duel?.careerStage ?? -1,
+    cpuLastPoints: 0, cpuLastKind: "",
+    swingsLeft: SCORING.longBallSwings,
+    timeLeft: SCORING.timeAttackSec,
     lastCycleCompleted: false, lastCalledShotHit: false,
     finished: false, won: false,
     lastPoints: 0, lastNote: "", calledShot: null, cycleMask: 0,
@@ -60,6 +95,9 @@ export function newModeState(mode: ModeId, effects: string[] = []): ModeState {
 
 const outLimit = (mode: ModeId) =>
   mode === "classic" ? SCORING.classicOuts : SCORING.arcadeOuts;
+
+/** Duel and Career share the race rules; Career is the ladder. */
+export const isDuelLike = (mode: ModeId) => mode === "duel" || mode === "career";
 
 /** Set (or clear) the called shot for the next pitch. */
 export function setCalledShot(state: ModeState, dir: -1 | 0 | 1 | null): ModeState {
@@ -167,6 +205,47 @@ export function applySwing(state: ModeState, result: SwingResult | null): ModeSt
     return s;
   }
 
+  if (s.mode === "longball") {
+    // Long Ball: 10 pitches, score is total feet. Fair balls count
+    // their full carry; boards/poles/floodlights add bonus feet;
+    // fouls, whiffs and takes waste the swing. Pure distance.
+    s.swingsLeft = Math.max(0, s.swingsLeft - 1);
+    if (!result) s.swings += 1; // a take still burns the pitch
+    if (result && hit) {
+      s.hits += 1;
+      let feet = result.distanceFt;
+      s.lastBonuses.push({
+        label: homer ? "HOME RUN" : "DISTANCE",
+        detail: `${result.distanceFt} ft`,
+        points: result.distanceFt,
+      });
+      if (homer) { s.homeRuns += 1; s.streak += 1; } else s.streak = 0;
+      const bonusFeet = (label: string, ft: number) => {
+        feet += ft;
+        s.lastBonuses.push({ label, detail: `+${ft} ft`, points: ft });
+      };
+      if (result.hitsJumbotron) bonusFeet("BOARD HIT!", 100);
+      if (result.hitsFloodlight) bonusFeet("💡 FLOODLIGHT!", 150);
+      if (result.hitsFoulPole) bonusFeet("OFF THE POLE!", 75);
+      if (result.kind === "monster") bonusFeet("MONSTER SHOT!", 50);
+      if (call !== null && call === zone && homer) bonusFeet("CALLED SHOT!", 50);
+      if (result.pitchType === "doubleball" && homer) {
+        s.lastBonuses.push({ label: "🟣 DOUBLE BALL!", detail: `feet doubled +${feet}`, points: feet });
+        feet *= 2;
+      }
+      s.score += feet;
+      s.lastPoints = feet;
+      s.lastNote = `${feet} ft banked · ${s.swingsLeft} swings left`;
+    } else {
+      s.streak = 0;
+      s.lastNote = result?.kind === "foul"
+        ? `Foul — swing wasted · ${s.swingsLeft} left`
+        : `No distance · ${s.swingsLeft} swings left`;
+    }
+    if (s.swingsLeft <= 0) s.finished = true;
+    return s;
+  }
+
   // Arcade & Duel share the points model. Every bonus is itemised in
   // lastBonuses so the popup stack can show exactly what paid out —
   // board, pole, out of the park, cycle, called shot, combo, wall and
@@ -179,7 +258,9 @@ export function applySwing(state: ModeState, result: SwingResult | null): ModeSt
   };
   if (result && hit) {
     s.hits += 1;
-    points = Math.round(result.distanceFt / 2);
+    // Duel/Career pays a third of the carry, Arcade/Time Attack a
+    // half: races are won with homers + bonuses, not fair-hit drip.
+    points = Math.round(result.distanceFt / (isDuelLike(s.mode) ? 3 : 2));
     s.lastBonuses.push({
       label: homer ? "HOME RUN" : "DISTANCE",
       detail: `${result.distanceFt} ft · +${points}`,
@@ -188,7 +269,7 @@ export function applySwing(state: ModeState, result: SwingResult | null): ModeSt
     if (homer) {
       s.homeRuns += 1;
       s.streak += 1;
-      let bonus = SCORING.hrBonusBase * s.streak;
+      let bonus = (isDuelLike(s.mode) ? 70 : SCORING.hrBonusBase) * s.streak;
       if (fx("flame") && s.streak >= 2) bonus += 50 * s.streak;
       add(s.streak >= 2 ? `🔥 COMBO ×${s.streak}` : "HR BONUS", bonus);
       if (fx("flame") && s.streak >= 2) {
@@ -244,6 +325,11 @@ export function applySwing(state: ModeState, result: SwingResult | null): ModeSt
       if (s.mode === "arcade" && s.outs > 0) {
         s.outs -= 1;
         s.lastBonuses.push({ label: "🟢 LIFE BALL!", detail: "out won back", points: 0 });
+      } else if (s.mode === "timeattack") {
+        s.timeLeft += 3;
+        s.lastBonuses.push({ label: "🟢 LIFE BALL!", detail: "+3 seconds", points: 0 });
+      } else if (isDuelLike(s.mode)) {
+        add("🟢 LIFE BALL!", 200);
       } else {
         s.lastBonuses.push({ label: "🟢 LIFE BALL!", detail: "no out to win back", points: 0 });
       }
@@ -252,7 +338,7 @@ export function applySwing(state: ModeState, result: SwingResult | null): ModeSt
     // original's sabotage items; in Arcade they pay bonus points.
     if (homer && result.pitchType === "fireball") {
       add("🔴 FIRE BALL!", SCORING.fireBonus);
-      if (s.mode === "duel" && s.cpuScore > 0) {
+      if (isDuelLike(s.mode) && s.cpuScore > 0) {
         const burned = Math.min(s.cpuScore, SCORING.fireBonus);
         s.cpuScore -= burned;
         s.cpuStreak = 0;
@@ -261,7 +347,7 @@ export function applySwing(state: ModeState, result: SwingResult | null): ModeSt
     }
     if (homer && result.pitchType === "bombball") {
       add("💣 BOMB BALL!", SCORING.bombBonus);
-      if (s.mode === "duel") {
+      if (isDuelLike(s.mode)) {
         const blown = Math.min(s.cpuScore, SCORING.bombCpuPenalty);
         s.cpuScore -= blown;
         s.cpuStreak = 0;
@@ -274,9 +360,12 @@ export function applySwing(state: ModeState, result: SwingResult | null): ModeSt
     // Defend ball: freeze banks a shield in Arcade (next out eaten),
     // or freezes the CPU's ticker in Duel.
     if (homer && result.pitchType === "freezeball") {
-      if (s.mode === "duel") {
+      if (isDuelLike(s.mode)) {
         s.cpuFrozen += SCORING.freezeCpuAtBats;
         s.lastBonuses.push({ label: "🧊 CPU FROZEN!", detail: `CPU sits out ${SCORING.freezeCpuAtBats} at-bats`, points: 0 });
+      } else if (s.mode === "timeattack") {
+        s.timeLeft += 2;
+        s.lastBonuses.push({ label: "🧊 FREEZE BALL!", detail: "+2 seconds", points: 0 });
       } else {
         s.shieldOuts = Math.min(2, s.shieldOuts + 1);
         s.lastBonuses.push({ label: "🧊 SHIELD BANKED", detail: "next whiff/foul/taken costs no out", points: 0 });
@@ -285,7 +374,7 @@ export function applySwing(state: ModeState, result: SwingResult | null): ModeSt
     // Special balls, round two.
     if (homer && result.pitchType === "heavyball") {
       add("🪨 HEAVY BALL!", SCORING.heavyBonus);
-      if (s.mode === "duel" && s.cpuScore > 0) {
+      if (isDuelLike(s.mode) && s.cpuScore > 0) {
         const shocked = Math.min(s.cpuScore, SCORING.heavyCpuPenalty);
         s.cpuScore -= shocked;
         s.lastBonuses.push({ label: "💥 CPU SHOCKWAVE", detail: `CPU −${shocked}`, points: 0 });
@@ -294,7 +383,7 @@ export function applySwing(state: ModeState, result: SwingResult | null): ModeSt
     if (homer && result.pitchType === "ghostball") add("👻 GHOST BALL!", SCORING.ghostBonus);
     if (homer && result.pitchType === "multiball" && result.multiCount > 1) {
       add(`🔱 MULTI ×${result.multiCount}!`, SCORING.multiPerExtra * (result.multiCount - 1));
-      if (s.mode === "duel" && s.cpuScore > 0) {
+      if (isDuelLike(s.mode) && s.cpuScore > 0) {
         const extra = Math.min(s.cpuScore, 50 * (result.multiCount - 1));
         s.cpuScore -= extra;
         s.lastBonuses.push({ label: "🔱 EXTRA BALLS", detail: `CPU −${extra}`, points: 0 });
@@ -303,7 +392,7 @@ export function applySwing(state: ModeState, result: SwingResult | null): ModeSt
     if (homer && result.pitchType === "magnetball") add("🧲 MAGNET BALL!", SCORING.magnetBonus);
     if (homer && result.pitchType === "rocketball") {
       add("🚀 ROCKET BALL!", SCORING.rocketBonus);
-      if (s.mode === "duel" && s.cpuStreak > 0) {
+      if (isDuelLike(s.mode) && s.cpuStreak > 0) {
         s.cpuStreak = 0;
         s.lastBonuses.push({ label: "🚀 CPU STREAK WIPED", detail: "too fast for them", points: 0 });
       }
@@ -331,34 +420,49 @@ export function applySwing(state: ModeState, result: SwingResult | null): ModeSt
   s.lastPoints = points;
 
   if (s.mode === "arcade" && s.outs >= outLimit(s.mode)) s.finished = true;
-  if (s.mode === "duel" && s.score >= SCORING.duelTarget) {
+  if (isDuelLike(s.mode) && s.score >= s.target) {
     s.finished = true;
     s.won = true;
   }
   return s;
 }
 
-/** One CPU at-bat in Duel, resolved on a ticker while you hit. */
-export function cpuAtBat(state: ModeState, cpuSkill = 0.52): ModeState {
+/** One simulated CPU at-bat in Duel/Career. Resolved while the
+ *  player's ball is in flight; the PiP screen shows the CPU slugger
+ *  swing and the outcome lands at his contact moment. Skill drives
+ *  homer/hit rates and carry; scoring mirrors the player's leaner
+ *  duel model (a third of the carry + 70/streak) so neither side
+ *  wins by drip. */
+export function cpuAtBat(state: ModeState): ModeState {
   const s = { ...state };
-  if (s.finished || s.mode !== "duel") return s;
-  // Freeze-ball defence: the CPU's ticker is iced for this at-bat.
+  if (s.finished || !isDuelLike(s.mode)) return s;
+  // Freeze-ball defence: the CPU's at-bat is iced.
   if (s.cpuFrozen > 0) {
     s.cpuFrozen -= 1;
+    s.cpuLastPoints = 0;
+    s.cpuLastKind = "frozen";
     return s;
   }
+  const skill = Math.min(0.92, Math.max(0.1, s.cpuSkill));
   const roll = Math.random();
-  if (roll < cpuSkill * 0.55) {
+  const homerRate = skill * 0.52;
+  const hitRate = homerRate + 0.16 + skill * 0.14;
+  if (roll < homerRate) {
     s.cpuStreak += 1;
-    const dist = 380 + Math.random() * 110;
-    s.cpuScore += Math.round(dist / 2) + SCORING.hrBonusBase * s.cpuStreak;
-  } else if (roll < cpuSkill + 0.2) {
+    const dist = 372 + skill * 70 + Math.random() * 95;
+    s.cpuLastPoints = Math.round(dist / 3) + 70 * s.cpuStreak;
+    s.cpuLastKind = "homer";
+  } else if (roll < hitRate) {
     s.cpuStreak = 0;
-    s.cpuScore += Math.round(60 + Math.random() * 140);
+    s.cpuLastPoints = Math.round((150 + Math.random() * 190) / 3);
+    s.cpuLastKind = "hit";
   } else {
     s.cpuStreak = 0;
+    s.cpuLastPoints = 0;
+    s.cpuLastKind = "whiff";
   }
-  if (s.cpuScore >= SCORING.duelTarget) {
+  s.cpuScore += s.cpuLastPoints;
+  if (s.cpuScore >= s.target) {
     s.finished = true;
     s.won = false;
   }
@@ -383,7 +487,22 @@ export const MODE_INFO: Record<ModeId, { name: string; blurb: string; hint: stri
   },
   duel: {
     name: "Duel vs CPU",
-    blurb: `Race the CPU to ${SCORING.duelTarget}`,
-    hint: `Duel: first to ${SCORING.duelTarget}. Fair hits score — call your shot for +${SCORING.calledShotBonus}.`,
+    blurb: "Pick a difficulty · race the CPU",
+    hint: "Duel: homers win races — fair hits pay lean. Watch the CPU in the PiP.",
+  },
+  career: {
+    name: "Career Ladder",
+    blurb: "8 CPU sluggers · beat them in order",
+    hint: "Career: beat the next slugger to unlock the one after.",
+  },
+  timeattack: {
+    name: "Time Attack",
+    blurb: `${SCORING.timeAttackSec} seconds · every hit scores`,
+    hint: "Time Attack: no outs, just the clock — swing fast, homers pay.",
+  },
+  longball: {
+    name: "Long Ball",
+    blurb: `${SCORING.longBallSwings} swings · total feet wins`,
+    hint: "Long Ball: every fair ball banks its full carry in feet.",
   },
 };

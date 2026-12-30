@@ -106,7 +106,24 @@ export interface SceneState {
   followBall: boolean;
   /** Where the ball touched down (logic metres), for the landing
    *  ring; null until touchdown. */
+  /** Touchdown spot — camera settle target only (no ring/ripple). */
   landingSpot: { x: number; y: number; z: number } | null;
+  /** Keeper (catcher) behind the plate. gloveX/gloveY in zone
+   *  units; catch = mitt recoil envelope; toss 0..1 throw-back;
+   *  rise 0 = deep crouch, 1 = standing between pitches. */
+  keeper: {
+    show: boolean; gloveX: number; gloveY: number;
+    catch: number; toss: number; rise: number;
+  };
+  /** CPU slugger PiP (Duel/Career): swingT -1 idle waggle, else
+   *  0..1 through his swing; ball flight shown in the mini scene. */
+  cpuPip: {
+    show: boolean; look: Look; hand: "R" | "L";
+    swingT: number;
+    /** 0..1 load/coil while his pitch is on its way in. */
+    coil: number;
+    ball: { kind: "pitch" | "homer" | "hit" | "whiff" | "frozen"; t: number } | null;
+  };
   poleFlash: number;
   /** 0..1 contact flash at the plate, scaled by contact quality. */
   contactFlash: number;
@@ -1071,6 +1088,92 @@ function pitcherPose(state: SceneState): JointPose {
     }
   }
   return state.pitcherHand === "L" ? mirrorPose(p) : p;
+}
+
+/** Keeper (catcher) pose: deep crouch behind the plate, glove
+ *  presented to the pitch target, throwing hand tucked behind the
+ *  thigh, rising between pitches and standing to throw the ball
+ *  back. Authored facing the pitcher (-z three.js). gloveX/gloveY
+ *  are zone units; the group itself shifts with the target so the
+ *  glove arm never has to reach across the whole plate. */
+function keeperPose(state: SceneState, glove: { x: number; y: number }): JointPose {
+  const k = state.keeper;
+  const rise = clamp(k.rise, 0, 1);
+  const breathe = Math.sin(state.time * 2.4) * 0.006;
+  const gm = zoneToMetres(glove.x, glove.y);
+  const groupX = (state.batterHand === "L" ? -0.18 : 0.18) + gm.x * 0.35;
+  // Glove target in keeper-local authored space: world catch point
+  // sits just behind the plate; recoil pulls it into the chest.
+  const recoil = Math.sin(clamp(k.catch, 0, 1) * Math.PI) * 0.09;
+  const gloveHand = V(
+    (gm.x - groupX) / 0.94,
+    (gm.y - GROUND_Y) / 0.94,
+    (0.56 - 1.06) / 0.94 + recoil,
+  );
+  // Throwing hand: tucked, then the toss back to the mound.
+  let throwHand = V(0.3, 0.52, 0.3);
+  let throwElbow = V(0.44, 0.62, 0.34);
+  if (k.toss >= 0) {
+    const t = clamp(k.toss, 0, 1);
+    if (t < 0.45) {
+      const u = easeInOutCubic(t / 0.45);
+      throwHand = throwHand.lerp(V(0.34, 1.42, 0.34), u);
+      throwElbow = throwElbow.lerp(V(0.5, 1.18, 0.3), u);
+    } else {
+      const u = easeOut((t - 0.45) / 0.55);
+      throwHand = V(0.34, 1.42, 0.34).lerp(V(-0.05, 0.78, -0.52), u);
+      throwElbow = V(0.5, 1.18, 0.3).lerp(V(0.3, 0.85, -0.2), u);
+    }
+  }
+  const crouch = pose({
+    pelvis: V(0, 0.54 + breathe, 0.12), chest: V(0, 0.94 + breathe, -0.08),
+    facing: -Math.PI / 2, torsoTwist: 0,
+    footL: V(-0.44, 0, -0.06), footR: V(0.44, 0, 0.02),
+    footYawL: -2.64, footYawR: 2.64,
+    handL: gloveHand, handR: throwHand,
+    elbowL: V(gloveHand.x - 0.3, gloveHand.y - 0.34, gloveHand.z + 0.22),
+    elbowR: throwElbow,
+    kneeL: V(-0.58, 0.42, -0.3), kneeR: V(0.58, 0.42, -0.3),
+    headLook: V(glove.x * 0.3, 0.12, -1),
+  });
+  const stand = pose({
+    pelvis: V(0, 0.9, 0.04), chest: V(0, 1.34, 0.0),
+    facing: -Math.PI / 2, torsoTwist: 0,
+    footL: V(-0.24, 0, -0.02), footR: V(0.24, 0, 0.06),
+    footYawL: -2.9, footYawR: 2.9,
+    handL: V(-0.34, 0.72, -0.14), handR: throwHand,
+    elbowL: V(-0.46, 0.95, 0.05), elbowR: throwElbow,
+    kneeL: V(-0.28, 0.48, -0.16), kneeR: V(0.28, 0.48, -0.16),
+    headLook: V(0, 0.18, -1),
+  });
+  const p = mixPose(crouch, stand, rise);
+  // Glove stays presented while rising part-way (flight), only
+  // drops to his side when fully standing between pitches.
+  if (rise < 0.85) p.handL = gloveHand.clone().lerp(p.handL, rise * 0.35);
+  return p;
+}
+
+/** CPU slugger pose for the PiP: stance waggle, then the same
+ *  swing spline the player uses, mirrored for left-handers. */
+function cpuPose(state: SceneState): JointPose {
+  const fake = {
+    time: state.time, aimX: 0, aimY: 0.55,
+    batterHand: state.cpuPip.hand,
+  } as SceneState;
+  const t = state.cpuPip.swingT;
+  let p: JointPose;
+  if (t < 0) {
+    // Idle waggle, coiling up as his pitch comes in so the swing
+    // reads as a response to a ball, not a random flail.
+    const coil = clamp(state.cpuPip.coil, 0, 1);
+    p = stanceWithAim(fake, 0.3 + coil * 0.7
+      + Math.sin(state.time * 1.6) * 0.15 * (1 - coil));
+  } else if (t < 0.88) {
+    p = swingPose(t, 0, 0.55, fake);
+  } else {
+    p = mixPose(swingPose(0.88, 0, 0.55, fake), stanceWithAim(fake, 0), easeInOutCubic(clamp((t - 0.88) / 0.3, 0, 1)));
+  }
+  return sanitizePose(state.cpuPip.hand === "L" ? mirrorPose(p) : p);
 }
 
 function applyJointPose(ch: PlayerModel | null, p: JointPose) {
@@ -2592,20 +2695,42 @@ function buildStadium(cfg: StadiumConfig): Stadium {
 
 const PITCHER_LOOK: Look = {
   skin: "#8a5a3b", hairStyle: "hair-buzz", hairColor: "#14141a", face: "face-focus",
-  jersey: "#a31f2d", jerseyAccent: "#f8fafc", jerseyPattern: "pinstripe",
-  pants: "#e8ecf2", pantsAccent: "#a31f2d", pantsPattern: "pinstripe",
-  cleats: "#1c1c22", cleatsAccent: "#f8fafc", cleatsPattern: "stripe",
+  jersey: "#a31f2d", jerseyAccent: "#f8fafc", jerseyPattern: "uniform",
+  pants: "#e8ecf2", pantsAccent: "#a31f2d", pantsPattern: "uniform",
+  cleats: "#1c1c22", cleatsAccent: "#f8fafc", cleatsPattern: "plain",
   glasses: "glasses-none", glassesColor: "#111827",
   eyePatch: "patch-none", eyePatchColor: "#111827", eyePatchAccent: "#f8fafc",
-  helmet: "#a31f2d", helmetAccent: "#f8fafc", helmetPattern: "stripe",
+  helmet: "#a31f2d", helmetAccent: "#f8fafc", helmetPattern: "plain",
   bat: "#c98a4b", batAccent: "#8a5a2b", batPattern: "woodgrain",
-  gloves: "#a31f2d", glovesAccent: "#f8fafc", glovesPattern: "stripe",
+  gloves: "#a31f2d", glovesAccent: "#f8fafc", glovesPattern: "plain",
   wristbands: "transparent", wristbandsAccent: "#f8fafc", wristbandsPattern: "hoops",
-  sleeves: "#a31f2d", sleevesAccent: "#f8fafc", sleevesPattern: "solid",
-  tape: "#18181b", tapeAccent: "#f8fafc", tapePattern: "solid",
+  sleeves: "#a31f2d", sleevesAccent: "#f8fafc", sleevesPattern: "plain",
+  tape: "#18181b", tapeAccent: "#f8fafc", tapePattern: "plain",
   jerseyNumber: "34", nameplate: "", facialHair: "fh-none",
   helmetStyle: "helmet-blue", batShape: "bat-wood",
   bodyW: 1, bodyH: 1,
+  sponsor: "",
+};
+
+
+/** The keeper behind the plate: navy home uniform, backwards cap
+ *  under the mask, chest protector + shin guards drawn in-scene. */
+const KEEPER_LOOK: Look = {
+  skin: "#96603a", hairStyle: "hair-buzz", hairColor: "#14141a", face: "face-focus",
+  jersey: "#1e3a8a", jerseyAccent: "#f8fafc", jerseyPattern: "uniform",
+  pants: "#e8ecf2", pantsAccent: "#1e3a8a", pantsPattern: "uniform",
+  cleats: "#1c1c22", cleatsAccent: "#f8fafc", cleatsPattern: "plain",
+  glasses: "glasses-none", glassesColor: "#111827",
+  eyePatch: "patch-none", eyePatchColor: "#111827", eyePatchAccent: "#f8fafc",
+  helmet: "#1e3a8a", helmetAccent: "#f8fafc", helmetPattern: "plain",
+  bat: "#c98a4b", batAccent: "#8a5a2b", batPattern: "woodgrain",
+  gloves: "#7c4a21", glovesAccent: "#f8fafc", glovesPattern: "plain",
+  wristbands: "transparent", wristbandsAccent: "#f8fafc", wristbandsPattern: "hoops",
+  sleeves: "#1e3a8a", sleevesAccent: "#f8fafc", sleevesPattern: "plain",
+  tape: "#18181b", tapeAccent: "#f8fafc", tapePattern: "plain",
+  jerseyNumber: "2", nameplate: "", facialHair: "fh-none",
+  helmetStyle: "cap-backwards", batShape: "bat-wood",
+  bodyW: 1.04, bodyH: 0.97,
   sponsor: "",
 };
 
@@ -2628,6 +2753,38 @@ export class Renderer {
   private camera: THREE.PerspectiveCamera;
   private batter: PlayerModel | null = null;
   private pitcher: PlayerModel | null = null;
+  private keeper: PlayerModel | null = null;
+  private keeperMask: THREE.Group | null = null;
+  private keeperProtector: THREE.Group | null = null;
+  private keeperShins: THREE.Mesh[] = [];
+  private prevKeeperPose: JointPose | null = null;
+  private keeperGlove = { x: 0, y: 0.55 };
+  /** Keeper fade 0..1: he is never rendered in the pitch lane
+   *  (batting camera, windup/pitch/flight) — he fades in for the
+   *  catch/toss and on the other cameras (replay, margin cam). */
+  private keeperFade = 0;
+  private keeperMats: { mat: THREE.Material; opacity: number;
+    transparent: boolean; depthWrite: boolean }[] = [];
+  private keeperMeshes: THREE.Mesh[] = [];
+  /** CPU slugger PiP mini-scene (Duel/Career split-screen). */
+  private cpuModel: PlayerModel | null = null;
+  private cpuBat = new THREE.Group();
+  private cpuScene: THREE.Scene | null = null;
+  private cpuCamera: THREE.PerspectiveCamera | null = null;
+  private cpuBall: THREE.Mesh | null = null;
+  private cpuBallGlow: THREE.Sprite | null = null;
+  /** Dedicated PiP renderer on its own small canvas: the HTML
+   *  frame clips it with border-radius + overflow hidden (a
+   *  scissored rect on the main canvas could never round its
+   *  corners) and CSS opacity fades it out during your flight. */
+  private pipRenderer: THREE.WebGLRenderer | null = null;
+  private cpuLookKey = "";
+  private prevCpuPose: JointPose | null = null;
+  private prevBatterPose: JointPose | null = null;
+  private prevFlightPos: THREE.Vector3 | null = null;
+  private camVel = new THREE.Vector3();
+  private lookVel = new THREE.Vector3();
+  private landBlend = 0;
   private scaleLineup: THREE.Group | null = null;
   private stadium: Stadium;
   private ball: THREE.Mesh;
@@ -2644,7 +2801,6 @@ export class Renderer {
   private batAuthored: THREE.Mesh | null = null;
   private batShapes = new Map<string, THREE.Mesh>();
   private tapeWrap: THREE.Mesh | null = null;
-  private landingRing: THREE.Mesh | null = null;
   private gloveAccentMat = new THREE.MeshStandardMaterial({ roughness: 0.75 });
   private gloveSolidMat = new THREE.MeshStandardMaterial({ roughness: 0.82 });
   private gloveShadeMat = new THREE.MeshStandardMaterial({ roughness: 0.88 });
@@ -2721,7 +2877,7 @@ export class Renderer {
   private w = 0;
   private h = 0;
 
-  constructor(canvas: HTMLCanvasElement) {
+  constructor(canvas: HTMLCanvasElement, pipCanvas?: HTMLCanvasElement | null) {
     // Probe the GPU on a throwaway context first: MSAA is very
     // expensive on software renderers, so weak GPUs skip it.
     let weakGpu = false;
@@ -2753,6 +2909,19 @@ export class Renderer {
     this.renderer.toneMappingExposure = 1.3;
     this.reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
 
+    if (pipCanvas) {
+      try {
+        this.pipRenderer = new THREE.WebGLRenderer({
+          canvas: pipCanvas, antialias: !weakGpu,
+          powerPreference: "high-performance",
+        });
+        this.pipRenderer.setPixelRatio(
+          Math.min(2, window.devicePixelRatio || 1));
+        this.pipRenderer.setSize(264, 206, false);
+        this.pipRenderer.toneMapping = THREE.ACESFilmicToneMapping;
+        this.pipRenderer.toneMappingExposure = 1.3;
+      } catch { this.pipRenderer = null; }
+    }
     this.camera = new THREE.PerspectiveCamera(58, 1, 0.1, 1000);
     this.scene.fog = new THREE.Fog("#f7c489", 230, 640);
 
@@ -2790,9 +2959,9 @@ export class Renderer {
       // Construction fallback: if the kit split / hand removal ever
       // throws on a model variant, rebuild plain rather than leave
       // an empty plate with a floating bat.
-      const build = (isPitcher: boolean) => {
-        try { return new PlayerModel(template, isPitcher); }
-        catch { return new PlayerModel(template, isPitcher, true); }
+      const build = (isPitcher: boolean, role?: "batter" | "pitcher" | "catcher") => {
+        try { return new PlayerModel(template, isPitcher, false, role); }
+        catch { return new PlayerModel(template, isPitcher, true, role); }
       };
       this.batter = build(false);
       this.batter.group.position.y = GROUND_Y;
@@ -2803,6 +2972,16 @@ export class Renderer {
       this.pitcher.group.scale.setScalar(PITCHER_SCALE);
       this.pitcher.setLook(PITCHER_LOOK);
       this.scene.add(this.pitcher.group);
+      // Keeper behind the plate: same authored model, catcher role
+      // (hands + field glove kept, backwards cap under the mask).
+      this.keeper = build(true, "catcher");
+      this.keeper.group.position.set(0.18, GROUND_Y, 1.06);
+      this.keeper.group.scale.setScalar(0.94);
+      this.keeper.setLook(KEEPER_LOOK);
+      this.scene.add(this.keeper.group);
+      this.buildKeeperGear();
+      this.collectKeeperMaterials();
+      this.buildCpuPip(template, build);
       if (template.bat) {
         const batMesh = template.bat.clone();
         batMesh.castShadow = true;
@@ -3168,16 +3347,6 @@ export class Renderer {
       this.batGroup.add(mesh);
     }
     this.batGroup.scale.set(1.07, 1.07, 1.07);
-    // Landing ring: pulses where the ball touched down so the
-    // result reads at a glance during the 0.5 s hold.
-    this.landingRing = new THREE.Mesh(
-      new THREE.TorusGeometry(1, 0.07, 10, 40),
-      new THREE.MeshBasicMaterial({
-        color: "#ffd23e", transparent: true, opacity: 0, depthWrite: false,
-      }));
-    this.landingRing.rotation.x = -Math.PI / 2;
-    this.landingRing.visible = false;
-    this.scene.add(this.landingRing);
     this.scene.add(this.batGroup);
     // Glove-to-wrist bridges: tapered cuffs stretched every frame
     // from each sculpted glove's palm to the actual wrist/forearm,
@@ -3259,6 +3428,174 @@ export class Renderer {
     }));
     this.particles.frustumCulled = false;
     this.scene.add(this.particles);
+  }
+
+  /** Catcher gear: wire mask, chest protector, shin guards —
+   *  positioned from the keeper pose every frame in draw(). */
+  private buildKeeperGear() {
+    if (!this.keeper) return;
+    const navy = std("#1e3a8a", 0.7);
+    const steel = std("#cbd5e1", 0.35);
+    const mask = new THREE.Group();
+    const frame = new THREE.Mesh(new THREE.TorusGeometry(0.155, 0.016, 8, 28), steel);
+    frame.scale.set(0.88, 1.12, 1);
+    mask.add(frame);
+    for (const bx of [-0.07, 0, 0.07]) {
+      const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.3, 6), steel);
+      bar.position.set(bx, 0, -0.012);
+      mask.add(bar);
+    }
+    for (const by of [-0.08, 0.02, 0.11]) {
+      const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.26, 6), steel);
+      bar.rotation.z = Math.PI / 2;
+      bar.position.set(0, by, -0.012);
+      mask.add(bar);
+    }
+    const throat = new THREE.Mesh(new THREE.SphereGeometry(1, 14, 10), navy);
+    throat.scale.set(0.11, 0.13, 0.045);
+    throat.position.set(0, -0.22, 0.01);
+    mask.add(throat);
+    mask.traverse((o) => { o.frustumCulled = false; });
+    this.keeperMask = mask;
+    this.keeper.group.add(mask);
+    const protector = new THREE.Group();
+    const chestPad = new THREE.Mesh(new THREE.SphereGeometry(1, 18, 14), navy);
+    chestPad.scale.set(0.27, 0.34, 0.11);
+    chestPad.castShadow = true;
+    protector.add(chestPad);
+    const bellyPad = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 12), navy);
+    bellyPad.scale.set(0.23, 0.24, 0.1);
+    bellyPad.position.set(0, -0.34, 0.015);
+    protector.add(bellyPad);
+    const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.52, 0.02), std("#f8fafc", 0.7));
+    stripe.position.set(0, -0.1, -0.1);
+    protector.add(stripe);
+    protector.traverse((o) => { o.frustumCulled = false; });
+    this.keeperProtector = protector;
+    this.keeper.group.add(protector);
+    for (let i = 0; i < 2; i++) {
+      const shin = new THREE.Mesh(new THREE.SphereGeometry(1, 14, 10), navy);
+      shin.scale.set(0.11, 0.26, 0.07);
+      shin.castShadow = true;
+      shin.frustumCulled = false;
+      this.keeperShins.push(shin);
+      this.keeper.group.add(shin);
+    }
+  }
+
+  /** Clone every keeper material (the field glove shares the
+   *  template's with the pitcher) and record base opacity so the
+   *  keeper can fade in/out without touching anyone else. */
+  private collectKeeperMaterials() {
+    if (!this.keeper) return;
+    const clones = new Map<THREE.Material, THREE.Material>();
+    this.keeper.group.traverse((o) => {
+      if (!(o instanceof THREE.Mesh)) return;
+      this.keeperMeshes.push(o);
+      const mats = Array.isArray(o.material) ? o.material : [o.material];
+      const replaced = mats.map((m): THREE.Material => {
+        const existing = clones.get(m);
+        if (existing) return existing;
+        const c = m.clone();
+        clones.set(m, c);
+        this.keeperMats.push({
+          mat: c, opacity: c.opacity,
+          transparent: c.transparent, depthWrite: c.depthWrite,
+        });
+        return c;
+      });
+      o.material = Array.isArray(o.material) ? replaced : (replaced[0] as THREE.Material);
+    });
+    this.keeper.group.visible = false;
+  }
+
+  /** CPU PiP: a tiny second scene — the simulated slugger at his
+   *  own plate, rendered into a scissored corner of the canvas
+   *  during Duel/Career. Same authored model + bat, mini field. */
+  private buildCpuPip(
+    template: PlayerTemplate,
+    build: (isPitcher: boolean, role?: "batter" | "pitcher" | "catcher") => PlayerModel,
+  ) {
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color("#8ec9ee");
+    scene.fog = new THREE.Fog("#bfe3f7", 26, 70);
+    scene.add(new THREE.HemisphereLight("#fff2dd", "#2f6b35", 1.15));
+    const sun = new THREE.DirectionalLight("#ffd9a0", 2.6);
+    sun.position.set(-8, 12, 6);
+    scene.add(sun);
+    const grass = new THREE.Mesh(
+      new THREE.CircleGeometry(46, 36), std("#3f9e4d", 0.95));
+    grass.rotation.x = -Math.PI / 2;
+    grass.position.set(0, -0.02, -18);
+    scene.add(grass);
+    const dirt = new THREE.Mesh(
+      new THREE.CircleGeometry(2.6, 28), std("#b5793f", 0.95));
+    dirt.rotation.x = -Math.PI / 2;
+    dirt.position.set(0, 0.0, 0.4);
+    scene.add(dirt);
+    const plate = new THREE.Mesh(
+      new THREE.BoxGeometry(0.44, 0.03, 0.44), std("#f8fafc", 0.6));
+    plate.position.set(0, 0.015, 0);
+    scene.add(plate);
+    const mound = new THREE.Mesh(
+      new THREE.CylinderGeometry(1.5, 2.1, 0.34, 24), std("#a96f38", 0.95));
+    mound.position.set(0, 0.1, -17.1);
+    scene.add(mound);
+    const wall = new THREE.Mesh(
+      new THREE.BoxGeometry(64, 4.6, 1), std("#14532d", 0.9));
+    wall.position.set(0, 2.3, -42);
+    scene.add(wall);
+    const board = new THREE.Mesh(
+      new THREE.BoxGeometry(15, 2.6, 0.6), std("#0e2f6e", 0.8));
+    board.position.set(0, 6.2, -43);
+    scene.add(board);
+    for (const sx of [-1, 1]) {
+      const pole = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.09, 0.09, 15, 8), std("#f5c542", 0.6));
+      pole.position.set(sx * 21, 7.5, -36);
+      scene.add(pole);
+    }
+    this.cpuModel = build(false);
+    this.cpuModel.group.position.y = GROUND_Y;
+    this.cpuModel.group.scale.setScalar(BATTER_SCALE);
+    scene.add(this.cpuModel.group);
+    if (template.bat) {
+      const bat = template.bat.clone();
+      bat.frustumCulled = false;
+      this.cpuBat.add(bat);
+    }
+    // Batting gloves on the handle (batter construction removes
+    // the sculpted hands; simple mitt spheres read at PiP size).
+    const gloveMat = std("#f8fafc", 0.8);
+    for (const gy of [0.075, 0.19]) {
+      const hand = new THREE.Mesh(new THREE.SphereGeometry(0.05, 12, 10), gloveMat);
+      hand.scale.set(0.9, 1.25, 0.9);
+      hand.position.set(0, gy, 0.02);
+      hand.frustumCulled = false;
+      this.cpuBat.add(hand);
+    }
+    this.cpuBat.scale.setScalar(1.07);
+    scene.add(this.cpuBat);
+    // Oversized ball + glow: at PiP size a true-scale ball is a
+    // 2px dot and his hit never reads. This one tracks visually
+    // from the mound, off the bat, and out to the wall.
+    const ball = new THREE.Mesh(
+      new THREE.SphereGeometry(0.09, 16, 12),
+      new THREE.MeshStandardMaterial({ map: ballTexture(), roughness: 0.45 }));
+    ball.visible = false;
+    ball.frustumCulled = false;
+    this.cpuBall = ball;
+    scene.add(ball);
+    const glow = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: glowTexture(), color: "#fff3c4", transparent: true,
+      opacity: 0.85, depthWrite: false,
+    }));
+    glow.scale.setScalar(0.55);
+    glow.visible = false;
+    this.cpuBallGlow = glow;
+    scene.add(glow);
+    this.cpuScene = scene;
+    this.cpuCamera = new THREE.PerspectiveCamera(46, 1.28, 0.1, 140);
   }
 
   /** Scale-evidence lineup (captureScale camera, playtest hook):
@@ -3403,6 +3740,17 @@ export class Renderer {
       }
     });
     this.renderer.dispose();
+    if (this.cpuScene) {
+      this.cpuScene.traverse((o) => {
+        if (o instanceof THREE.Mesh) {
+          o.geometry.dispose();
+          const mat = o.material as THREE.Material | THREE.Material[];
+          if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
+          else mat.dispose();
+        }
+      });
+    }
+    this.pipRenderer?.dispose();
   }
 
   draw(state: SceneState, dt: number) {
@@ -3511,19 +3859,6 @@ export class Renderer {
       this.gloveAccentMat.needsUpdate = true;
     }
 
-    // Landing ring pulse at the touchdown spot.
-    if (this.landingRing) {
-      const spot = state.landingSpot;
-      this.landingRing.visible = !!spot;
-      if (spot) {
-        const p = vis(spot.x, spot.y, spot.z);
-        this.landingRing.position.set(p.x, Math.max(0.06, p.y + 0.05), p.z);
-        const pulse = 1 + Math.sin(state.time * 7) * 0.18;
-        const r = clamp(0.9 + Math.hypot(spot.x, spot.z) * 0.012, 0.9, 2.4);
-        this.landingRing.scale.set(r * pulse, r * pulse, 1);
-        (this.landingRing.material as THREE.MeshBasicMaterial).opacity = 0.85;
-      }
-    }
     // Crowd density by mode: Training is a sparse practice park,
     // Classic moderate, Arcade/Duel a full house. Instances were
     // scattered randomly, so showing a prefix thins evenly.
@@ -3575,7 +3910,23 @@ export class Renderer {
       mat.opacity = (tier === 0 ? 0.22 : 0.34 + tier * 0.16) * (1 - i * 0.13);
       flame.position.x = Math.sin(state.time * 17 + i * 1.7) * 0.02 * (tier + 1);
     });
-    const bPose = batterPose(state);
+    // Batter temporal smoothing (the pitcher already had it; the
+    // batter didn't, which read as post-hit jank): critically
+    // damped follow, near-transparent through the swing itself so
+    // the barrel still meets the ball, softer on the return and
+    // in stance so keyframe joins and waggle never step.
+    const bTarget = batterPose(state);
+    if (!this.prevBatterPose || dt <= 0) {
+      this.prevBatterPose = bTarget;
+    } else {
+      const rate = state.swingT >= 0 && state.swingT < 0.3 ? 90
+        : state.swingT >= 0.3 ? 34
+        : state.camera === "menu" || state.camera === "customize" ? 18
+        : 24;
+      const k = 1 - Math.exp(-Math.min(dt, 0.05) * rate);
+      this.prevBatterPose = sanitizePose(mixPose(this.prevBatterPose, bTarget, k));
+    }
+    const bPose = this.prevBatterPose;
     applyJointPose(this.batter, bPose);
     // Bullpen identity: uniform + build follow whoever is on the mound.
     const pKey = Object.values(state.pitcherLook).join("|");
@@ -3599,6 +3950,66 @@ export class Renderer {
       this.prevPitcherPose = mixPose(this.prevPitcherPose, targetPose, k);
     }
     applyJointPose(this.pitcher, this.prevPitcherPose);
+    // Keeper behind the plate: glove tracks the pitch target with
+    // damped follow, body shifts with it, gear rides the pose.
+    if (this.keeper) {
+      // Fade, never pop: out before the pitch comes in (he was
+      // standing dead-centre in the pitch lane, blocking the ball),
+      // back in for the catch/toss and on replay/margin cameras.
+      const want = state.keeper.show && state.camera !== "captureScale" ? 1 : 0;
+      const step = Math.min(Math.max(dt, 1 / 240), 0.05)
+        / (want > this.keeperFade ? 0.22 : 0.15);
+      this.keeperFade += clamp(want - this.keeperFade, -step, step);
+      const fade = clamp(this.keeperFade, 0, 1);
+      const show = fade > 0.02;
+      this.keeper.group.visible = show;
+      if (show) {
+        for (const k of this.keeperMats) {
+          k.mat.opacity = k.opacity * fade;
+          k.mat.transparent = k.transparent || fade < 0.999;
+          k.mat.depthWrite = fade > 0.6 ? k.depthWrite : false;
+        }
+        for (const mesh of this.keeperMeshes) mesh.castShadow = fade > 0.5;
+        const gk = 1 - Math.exp(-Math.min(Math.max(dt, 1 / 240), 0.05) * 16);
+        this.keeperGlove.x += (state.keeper.gloveX - this.keeperGlove.x) * gk;
+        this.keeperGlove.y += (state.keeper.gloveY - this.keeperGlove.y) * gk;
+        const kTarget = keeperPose(state, this.keeperGlove);
+        if (!this.prevKeeperPose || dt <= 0) {
+          this.prevKeeperPose = kTarget;
+        } else {
+          const rate = state.keeper.toss >= 0 ? 30 : 20;
+          const kk = 1 - Math.exp(-Math.min(dt, 0.05) * rate);
+          this.prevKeeperPose = mixPose(this.prevKeeperPose, kTarget, kk);
+        }
+        const kp = this.prevKeeperPose;
+        applyJointPose(this.keeper, kp);
+        const gm = zoneToMetres(this.keeperGlove.x, this.keeperGlove.y);
+        this.keeper.group.position.set(
+          (state.batterHand === "L" ? -0.18 : 0.18) + gm.x * 0.35,
+          GROUND_Y, 1.06);
+        const lean = Math.atan2(kp.chest.z - kp.pelvis.z, Math.max(0.2, kp.chest.y - kp.pelvis.y));
+        if (this.keeperMask) {
+          this.keeperMask.position.set(
+            kp.chest.x, kp.chest.y + 0.38, kp.chest.z - 0.2);
+          this.keeperMask.rotation.x = lean * 0.75;
+        }
+        if (this.keeperProtector) {
+          this.keeperProtector.position.set(
+            kp.chest.x, kp.chest.y - 0.04, kp.chest.z - 0.21);
+          this.keeperProtector.rotation.x = lean * 0.8;
+        }
+        this.keeperShins.forEach((shin, i) => {
+          const knee = i === 0 ? kp.kneeL : kp.kneeR;
+          const foot = i === 0 ? kp.footL : kp.footR;
+          if (knee) {
+            shin.position.set(
+              (knee.x + foot.x) / 2, (knee.y + foot.y) / 2 + 0.04,
+              (knee.z + foot.z) / 2 - 0.1);
+            shin.rotation.x = lean * 0.35;
+          }
+        });
+      }
+    }
     // Anchor the bat to the grip: knob at the grip point, barrel along
     // batDir, hands stacked on the tape above it.
     if (bPose.grip && bPose.batDir && this.batter) {
@@ -3880,7 +4291,13 @@ export class Renderer {
       // travels: start at contact size, decay toward true size.
       const s = (1.42 - 0.47 * clamp(state.flightBall.z / 90, 0, 1)) * sizeMul;
       this.flightBallMesh.scale.set(s, s, s);
-      this.flightBallMesh.rotation.x -= dt * 18;
+      // Spin tied to distance travelled, not wall-clock: slow-mo
+      // and replay speed ramps keep the same rotation per metre
+      // instead of the ball spinning on the spot.
+      if (this.prevFlightPos) {
+        this.flightBallMesh.rotation.x -= pos.distanceTo(this.prevFlightPos) * 2.4;
+      }
+      this.prevFlightPos = pos.clone();
       this.flightGlow.visible = true;
       // Multi crush: the extra balls fly out alongside, fanning apart.
       this.decoyBalls.forEach((decoy, i) => {
@@ -3914,6 +4331,7 @@ export class Renderer {
       this.flightGlow.scale.set(gs, gs, 1);
     } else {
       this.flightBallMesh.visible = false;
+      this.prevFlightPos = null;
       this.flightGlow.visible = false;
       if (!state.pitchBall) for (const d of this.decoyBalls) d.visible = false;
     }
@@ -4030,6 +4448,121 @@ export class Renderer {
 
     this.updateCamera(state, dt);
     this.renderer.render(this.scene, this.camera);
+    this.drawCpuPip(state, dt);
+  }
+
+  /** Duel/Career PiP: the CPU slugger's simulated at-bat on its
+   *  own small canvas inside the rounded HTML frame (right 12px,
+   *  top 34%, w min(132px,34vw), aspect 1.28). */
+  private drawCpuPip(state: SceneState, dt: number) {
+    if (!state.cpuPip.show || !this.cpuScene || !this.cpuCamera || !this.cpuModel) return;
+    const key = Object.values(state.cpuPip.look).join("|");
+    if (key !== this.cpuLookKey) {
+      this.cpuLookKey = key;
+      this.cpuModel.setLook(state.cpuPip.look);
+    }
+    const target = cpuPose(state);
+    if (!this.prevCpuPose || dt <= 0) {
+      this.prevCpuPose = target;
+    } else {
+      const rate = state.cpuPip.swingT >= 0 && state.cpuPip.swingT < 0.3 ? 80 : 26;
+      const k = 1 - Math.exp(-Math.min(dt, 0.05) * rate);
+      this.prevCpuPose = sanitizePose(mixPose(this.prevCpuPose, target, k));
+    }
+    const p = this.prevCpuPose;
+    applyJointPose(this.cpuModel, p);
+    if (p.grip && p.batDir) {
+      this.cpuBat.visible = true;
+      this.cpuBat.position.set(
+        p.grip.x * BATTER_SCALE,
+        p.grip.y * BATTER_SCALE + GROUND_Y,
+        p.grip.z * BATTER_SCALE);
+      const dir = p.batDir.clone().normalize();
+      const wristSide = wristOffsetDir(dir, V(-Math.cos(p.facing), 0, -Math.sin(p.facing)));
+      const xAxis = new THREE.Vector3().crossVectors(dir, wristSide).normalize();
+      const zAxis = new THREE.Vector3().crossVectors(xAxis, dir).normalize();
+      this.cpuBat.quaternion.setFromRotationMatrix(
+        new THREE.Matrix4().makeBasis(xAxis, dir, zAxis));
+    } else {
+      this.cpuBat.visible = false;
+    }
+    // His at-bat, readable end to end: pitch comes in from the
+    // mound, he swings at it, and the ball either tears out to
+    // the wall (camera pans with it) or pops into the mitt on a
+    // whiff. Points land at contact, while you can see why.
+    let flightT = -1;
+    if (this.cpuBall) {
+      const b = state.cpuPip.ball;
+      this.cpuBall.visible = !!b;
+      if (this.cpuBallGlow) this.cpuBallGlow.visible = !!b;
+      if (b) {
+        const t = clamp(b.t, 0, 1);
+        const dirSign = state.cpuPip.hand === "L" ? -1 : 1;
+        if (b.kind === "pitch") {
+          // Incoming: mound to plate, growing as it arrives.
+          const e = t * t * (3 - 2 * t) * 0.35 + t * 0.65;
+          this.cpuBall.position.set(0, 1.7 - e * 0.62, -16.6 + e * 16.25);
+          this.cpuBall.scale.setScalar(0.85 + e * 0.75);
+        } else if (b.kind === "homer" || b.kind === "hit") {
+          flightT = t;
+          const depth = b.kind === "homer" ? 40 : 22;
+          const peak = b.kind === "homer" ? 11 : 5;
+          this.cpuBall.position.set(
+            dirSign * t * (b.kind === "homer" ? 5.5 : 3.2),
+            1.08 + Math.sin(Math.min(1, t * 1.12) * Math.PI * 0.62) * peak
+              - Math.max(0, t - 0.82) * 14,
+            -0.35 - t * depth);
+          this.cpuBall.scale.setScalar(1.6 - t * 0.75);
+        } else if (b.kind === "whiff") {
+          // Past the bat, into the mitt behind the plate.
+          this.cpuBall.position.set(0, 1.08 - t * 0.18, -0.35 + t * 1.05);
+          this.cpuBall.scale.setScalar(1.6 - t * 0.35);
+        } else {
+          this.cpuBall.position.set(0, 1.55, -16.9);
+          this.cpuBall.scale.setScalar(1.1);
+        }
+        this.cpuBall.rotation.x -= dt * 16;
+        if (this.cpuBallGlow) {
+          this.cpuBallGlow.position.copy(this.cpuBall.position);
+          this.cpuBallGlow.scale.setScalar(
+            0.5 * this.cpuBall.scale.x
+            * (b.kind === "homer" || b.kind === "hit" ? 1.5 : 1));
+        }
+      }
+    }
+    const hs = state.cpuPip.hand === "L" ? -1 : 1;
+    this.cpuCamera.position.set(hs * 0.95, 1.68, 5.0);
+    const look = V(-hs * 0.3, 0.82, -8);
+    if (flightT >= 0 && this.cpuBall) {
+      // Pan up and out with his drive so the landing reads, then
+      // settle back to the plate for the next at-bat.
+      const k = smoothstep(0.04, 0.4, flightT)
+        * (1 - smoothstep(0.92, 1, flightT) * 0.55);
+      look.lerp(V(
+        this.cpuBall.position.x * 0.62,
+        Math.max(1.1, this.cpuBall.position.y * 0.62),
+        this.cpuBall.position.z * 0.72), k);
+      this.cpuCamera.position.y += k * 0.85;
+    }
+    this.cpuCamera.lookAt(look);
+    this.cpuCamera.aspect = 1.28;
+    this.cpuCamera.updateProjectionMatrix();
+    if (this.pipRenderer) {
+      // Own canvas inside the rounded HTML frame — real rounded
+      // corners, CSS fade, no square scissor rect on the stadium.
+      this.pipRenderer.render(this.cpuScene, this.cpuCamera);
+    } else {
+      const pw = Math.min(132, this.w * 0.34);
+      const ph = pw / 1.28;
+      const px = this.w - pw - 12;
+      const py = this.h - (this.h * 0.34 + ph);
+      this.renderer.setScissorTest(true);
+      this.renderer.setViewport(px, py, pw, ph);
+      this.renderer.setScissor(px, py, pw, ph);
+      this.renderer.render(this.cpuScene, this.cpuCamera);
+      this.renderer.setScissorTest(false);
+      this.renderer.setViewport(0, 0, this.w, this.h);
+    }
   }
 
   /** Bat barrel design texture: pattern down the barrel plus the
@@ -4457,9 +4990,16 @@ export class Renderer {
             1.5 + k * (2.6 + clamp(b.y, 0, 30) * 0.1),
             4.5 + k * 3.2,
           );
+          // Landing settle blends in over ~0.35 s instead of
+          // snapping the look target at touchdown (a visible jerk
+          // right where the eye is resting).
+          this.landBlend += ((state.landingSpot ? 1 : 0) - this.landBlend) *
+            Math.min(1, dt * 4.5);
           targetLook = targetLook.lerp(
-            landV.clone().add(V(0, -0.8 * k, 0)), Math.max(k, state.landingSpot ? 0.92 : 0));
+            landV.clone().add(V(0, -0.8 * k, 0)),
+            Math.max(k, this.landBlend * 0.92));
         }
+        if (!state.followBall) this.landBlend = 0;
         cut = modeChanged && this.lastCamera !== "flight" && this.lastCamera !== "replay";
       }
     }
@@ -4490,23 +5030,46 @@ export class Renderer {
       const bt = smootherstep(clamp(this.camBlend.t, 0, 1));
       this.camPos.lerpVectors(this.camBlend.fromPos, targetPos, bt);
       this.camLook.lerpVectors(this.camBlend.fromLook, targetLook, bt);
+      this.camVel.set(0, 0, 0);
+      this.lookVel.set(0, 0, 0);
       if (this.camBlend.t >= 1) this.camBlend = null;
+    } else if (cut || this.reducedMotion || dt <= 0) {
+      this.camPos.copy(targetPos);
+      this.camLook.copy(targetLook);
+      this.camVel.set(0, 0, 0);
+      this.lookVel.set(0, 0, 0);
     } else {
-      // The margin chase cam must keep up with the ball; the
-      // batting/replay cameras ease at the calmer rate.
-      const k = cut || this.reducedMotion ? 1
-        : state.camera === "flight"
-          ? 1 - Math.pow(1e-11, Math.min(dt, 0.05))
-          : 1 - Math.pow(0.0001, Math.min(dt, 0.05));
-      // Look and position smooth at matched rates in flight/replay:
-      // a look that snaps while the position lags bends the ball's
-      // apparent path.
-      const lookK = cut || this.reducedMotion ? 1
-        : state.camera === "flight"
-          ? 1 - Math.pow(1e-9, Math.min(dt, 0.05))
-          : 1 - Math.pow(0.000001, Math.min(dt, 0.05));
-      this.camPos.lerp(targetPos, k);
-      this.camLook.lerp(targetLook, lookK);
+      // Critically damped springs for position and look (exact
+      // integration, frame-rate independent): velocity is
+      // continuous through target changes — pitch push-in, the
+      // post-hit pan, landing settle, replay handback — where the
+      // old exponential lerp changed speed abruptly at every
+      // retarget and read as jank. The margin chase runs stiffer
+      // so it keeps up with the ball.
+      const omega = state.camera === "flight" ? 15
+        : state.camera === "replay" ? 11
+        : state.camera === "menu" || state.camera === "customize" ? 9
+        : 7.5;
+      const spring = (
+        pos: THREE.Vector3, vel: THREE.Vector3,
+        target: THREE.Vector3, w: number,
+      ) => {
+        const d = Math.min(dt, 0.05);
+        const f = 1 + 2 * d * w;
+        const oo = w * w;
+        const hoo = d * oo;
+        const hhoo = d * hoo;
+        const detInv = 1 / (f + hhoo);
+        for (const ax of ["x", "y", "z"] as const) {
+          const cur = pos[ax];
+          const tgt = target[ax];
+          const v = vel[ax];
+          pos[ax] = (f * cur + d * v + hhoo * tgt) * detInv;
+          vel[ax] = (v + hoo * (tgt - cur)) * detInv;
+        }
+      };
+      spring(this.camPos, this.camVel, targetPos, omega);
+      spring(this.camLook, this.lookVel, targetLook, omega * 1.35);
     }
 
     // Lens: base FOV by aspect; the margin chase cam zooms in hard
@@ -4527,9 +5090,11 @@ export class Renderer {
     }
     this.camera.position.copy(this.camPos);
     if (state.shake > 0 && !this.reducedMotion) {
-      const amp = state.shake * 0.006;
-      this.camera.position.x += (Math.random() - 0.5) * amp;
-      this.camera.position.y += (Math.random() - 0.5) * amp;
+      // Smooth sinusoidal shake, not per-frame random: random
+      // offsets at 60 Hz read as jitter, not impact.
+      const amp = state.shake * 0.008;
+      this.camera.position.x += Math.sin(t * 61) * amp + Math.sin(t * 37 + 1.3) * amp * 0.6;
+      this.camera.position.y += Math.cos(t * 53 + 0.7) * amp + Math.sin(t * 43) * amp * 0.6;
     }
     this.camera.lookAt(this.camLook);
   }

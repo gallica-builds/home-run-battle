@@ -373,6 +373,40 @@ export function patternTexture(pattern: string, base: string, accent: string): T
     let seed = 41;
     const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
     switch (pattern) {
+      case "uniform": {
+        // A real baseball uniform: clean cloth, thin pinstripes,
+        // faint fabric weave and soft shading — no print, no
+        // emblems. This is the default home kit.
+        const g = c.createLinearGradient(0, 0, 0, 512);
+        g.addColorStop(0, "rgba(255,255,255,0.10)");
+        g.addColorStop(0.55, "rgba(255,255,255,0)");
+        g.addColorStop(1, "rgba(15,23,42,0.07)");
+        c.fillStyle = g;
+        c.fillRect(0, 0, 512, 512);
+        c.globalAlpha = 0.5;
+        for (let x = 22; x < 512; x += 46) c.fillRect(x, 0, 3, 512);
+        c.globalAlpha = 0.05;
+        c.fillStyle = "#0f172a";
+        for (let y = 0; y < 512; y += 6) c.fillRect(0, y, 512, 1);
+        c.globalAlpha = 1;
+        break;
+      }
+      case "plain": {
+        // Clean solid garment: soft shading + one stitched seam
+        // line in the accent. Undersleeves, gloves, tape, cleats.
+        const g = c.createLinearGradient(0, 0, 512, 512);
+        g.addColorStop(0, "rgba(255,255,255,0.14)");
+        g.addColorStop(0.5, "rgba(255,255,255,0)");
+        g.addColorStop(1, "rgba(0,0,0,0.12)");
+        c.fillStyle = g;
+        c.fillRect(0, 0, 512, 512);
+        c.globalAlpha = 0.55;
+        c.fillRect(0, 492, 512, 5);
+        c.globalAlpha = 0.3;
+        c.fillRect(0, 478, 512, 3);
+        c.globalAlpha = 1;
+        break;
+      }
       case "pinstripe": {
         // Star-and-crossed-bats print over whisper pinlines: the
         // "home whites" artwork, not bare vertical stripes.

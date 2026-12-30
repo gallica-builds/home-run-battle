@@ -96,7 +96,7 @@ export const CATALOG: Item[] = [
   item("face-beard", "face", "Beard", 400, "#3a2a1c"),
 
   // Jerseys — patterns and designs, small stat nudges
-  item("jersey-home", "jersey", "Home star whites", 0, "#f8fafc", "#1d4ed8", 0, 1, "pinstripe"),
+  item("jersey-home", "jersey", "Home whites", 0, "#f8fafc", "#1d4ed8", 0, 1, "uniform"),
   item("jersey-navy", "jersey", "Midnight stars", 300, "#1e3a8a", "#f8fafc", 1, 0, "pinstripe"),
   item("jersey-red", "jersey", "Crimson chevrons", 300, "#b91c1c", "#f8fafc", 1, 1, "hoops"),
   item("jersey-sash", "jersey", "Sash of stars", 450, "#f8fafc", "#c81e3a", 1, 1, "sash"),
@@ -109,7 +109,7 @@ export const CATALOG: Item[] = [
   item("jersey-gold", "jersey", "Gold star print", 2500, "#f59e0b", "#78350f", 4, 3, "pinstripe"),
 
   // Pants — patterns too
-  item("pants-white", "pants", "Classic star white", 0, "#f1f5f9", "#1d4ed8", 0, 0, "pinstripe"),
+  item("pants-white", "pants", "Home white pants", 0, "#f1f5f9", "#1d4ed8", 0, 0, "uniform"),
   item("pants-grey", "pants", "Road star grey", 200, "#94a3b8", "#64748b", 0, 1, "pinstripe"),
   item("pants-black", "pants", "Blackout", 500, "#18181b", "#3f3f46", 1, 1, "solid"),
   item("pants-stripe", "pants", "Gold ribbon", 900, "#f8fafc", "#f59e0b", 1, 2, "sash"),
@@ -119,7 +119,7 @@ export const CATALOG: Item[] = [
   item("pants-flames", "pants", "Flame legs", 1500, "#27272a", "#ef4444", 3, 2, "flames"),
 
   // Cleats / shoes — designs, not just colours
-  item("cleats-basic", "cleats", "Club cleats", 0, "#334155", "#f8fafc", 0, 0, "stripe"),
+  item("cleats-basic", "cleats", "Club cleats", 0, "#1f2937", "#f8fafc", 0, 0, "plain"),
   item("cleats-red", "cleats", "Speed red", 350, "#dc2626", "#ffffff", 1, 1, "stripe"),
   item("cleats-neon", "cleats", "Neon volt", 700, "#a3e635", "#18181b", 2, 1, "neon"),
   item("cleats-checker", "cleats", "Checker kicks", 850, "#f8fafc", "#18181b", 2, 2, "checker"),
@@ -128,7 +128,7 @@ export const CATALOG: Item[] = [
   item("cleats-gold", "cleats", "Golden boots", 1600, "#f59e0b", "#451a03", 3, 2, "stripe"),
 
   // Batting gloves — wrapped on the handle, designs + grip stats
-  item("gloves-team", "gloves", "Team star gloves", 0, "#f8fafc", "#1d4ed8", 0, 0, "stripe"),
+  item("gloves-team", "gloves", "Team batting gloves", 0, "#f8fafc", "#1d4ed8", 0, 0, "plain"),
   item("gloves-red", "gloves", "Crimson ribbon grip", 300, "#b91c1c", "#f8fafc", 0, 1, "stripe"),
   item("gloves-black", "gloves", "Blackout grip", 550, "#18181b", "#f59e0b", 1, 1, "carbon"),
   item("gloves-neon", "gloves", "Neon grip", 800, "#22d3ee", "#0f172a", 1, 2, "neon"),
@@ -171,7 +171,7 @@ export const CATALOG: Item[] = [
   item("patch-skull", "eyePatch", "Skull patch", 900, "#e2e8f0", "#111827", 2, 1),
 
   // Hats / helmets — designs with decals
-  item("helmet-blue", "helmet", "Team blue star helmet", 0, "#1d4ed8", "#f8fafc", 0, 1, "stripe"),
+  item("helmet-blue", "helmet", "Team blue helmet", 0, "#1d4ed8", "#f8fafc", 0, 1, "plain"),
   item("cap-navy", "helmet", "Classic navy cap", 250, "#1e3a8a", "#f8fafc", 0, 2, "stripe"),
   item("cap-red", "helmet", "Rally red cap", 550, "#dc2626", "#ffffff", 1, 2, "stripe"),
   item("helmet-red", "helmet", "Crimson ribbon shell", 400, "#b91c1c", "#ffffff", 1, 1, "stripe"),
@@ -251,7 +251,7 @@ export const CATALOG: Item[] = [
     text: n,
   })),
   // Bat tape / grip designs
-  item("tape-classic", "tape", "Classic black tape", 0, "#18181b", "#f8fafc", 0, 0, "solid"),
+  item("tape-classic", "tape", "Classic black tape", 0, "#18181b", "#f8fafc", 0, 0, "plain"),
   item("tape-red", "tape", "Rally red tape", 250, "#dc2626", "#ffffff", 0, 1, "hoops"),
   item("tape-camo", "tape", "Camo grip tape", 450, "#3f6212", "#1a2e05", 1, 1, "camo"),
   item("tape-neon", "tape", "Neon grip tape", 600, "#22d3ee", "#0f172a", 1, 2, "neon"),
@@ -260,7 +260,7 @@ export const CATALOG: Item[] = [
   item("tape-gold", "tape", "Gold foil tape", 1200, "#f59e0b", "#78350f", 2, 2, "stripe"),
   item("tape-rainbow", "tape", "Rainbow tape", 900, "#ec4899", "#22d3ee", 1, 3, "gradient"),
   // Compression sleeves
-  item("sleeves-team", "sleeves", "Team sleeves", 0, "#1d4ed8", "#f8fafc", 0, 0, "solid"),
+  item("sleeves-team", "sleeves", "Team undersleeves", 0, "#1d4ed8", "#f8fafc", 0, 0, "plain"),
   item("sleeves-white", "sleeves", "White sleeves", 200, "#f8fafc", "#1d4ed8", 0, 1, "solid"),
   item("sleeves-black", "sleeves", "Blackout sleeves", 400, "#18181b", "#3f3f46", 1, 1, "carbon"),
   item("sleeves-red", "sleeves", "Crimson chevron sleeves", 450, "#b91c1c", "#f8fafc", 1, 1, "hoops"),
@@ -616,3 +616,66 @@ export function batShapeFor(itemId: string | undefined): string {
     default: return "standard";
   }
 }
+
+/* ------------------------------------------------------------------ */
+/* Duel difficulties + Career ladder — shared by client (menu, HUD,   */
+/* CPU simulation) and server (reward scaling, ladder progression).   */
+/* Harder duel = faster pitches, sharper CPU, higher target, and     */
+/* Gold Balls / rank scaled to match. Career opponents are named     */
+/* CPU sluggers you meet in order; beating the next one unlocks the  */
+/* one after.                                                        */
+/* ------------------------------------------------------------------ */
+
+export type DuelDifficultyId = "rookie" | "pro" | "allstar" | "legend";
+
+export interface DuelDifficulty {
+  id: DuelDifficultyId;
+  name: string;
+  blurb: string;
+  /** Points race target. */
+  target: number;
+  /** CPU slugger skill 0..1 (homer/hit rates in modes.ts). */
+  cpuSkill: number;
+  /** Pitch speed multiplier vs the arm's normal stuff. */
+  pitchDifficulty: number;
+  /** Gold Balls + rank multiplier on the result. */
+  rewardMult: number;
+}
+
+export const DUEL_DIFFICULTIES: DuelDifficulty[] = [
+  { id: "rookie", name: "Rookie", blurb: "Gentle CPU · learn the race", target: 1800, cpuSkill: 0.36, pitchDifficulty: 0.96, rewardMult: 0.7 },
+  { id: "pro", name: "Pro", blurb: "A real race · honest pitches", target: 2400, cpuSkill: 0.54, pitchDifficulty: 1.06, rewardMult: 1.2 },
+  { id: "allstar", name: "All-Star", blurb: "Sharp CPU · heat on the edges", target: 3200, cpuSkill: 0.67, pitchDifficulty: 1.14, rewardMult: 1.9 },
+  { id: "legend", name: "Legend", blurb: "Relentless CPU · bring your best gear", target: 4200, cpuSkill: 0.8, pitchDifficulty: 1.22, rewardMult: 3 },
+];
+
+export const duelDifficultyById = (id: string | undefined): DuelDifficulty =>
+  DUEL_DIFFICULTIES.find((d) => d.id === id) ?? (DUEL_DIFFICULTIES[1] as DuelDifficulty);
+
+export interface CareerOpponent {
+  id: string;
+  name: string;
+  title: string;
+  blurb: string;
+  hand: "R" | "L";
+  target: number;
+  cpuSkill: number;
+  pitchDifficulty: number;
+  /** Gold Balls for a win (before score bonus / first-clear bonus). */
+  reward: number;
+  jersey: string;
+  accent: string;
+  skin: string;
+  number: string;
+}
+
+export const CAREER_OPPONENTS: CareerOpponent[] = [
+  { id: "rico", name: "Rico Alvarez", title: "“Rookie”", blurb: "Sandlot kid with a big swing and bigger dreams", hand: "R", target: 1600, cpuSkill: 0.34, pitchDifficulty: 0.94, reward: 180, jersey: "#0f766e", accent: "#f8fafc", skin: "#b97a4e", number: "3" },
+  { id: "june", name: "June Park", title: "“Sparky”", blurb: "Quick hands, quicker feet — sprays it everywhere", hand: "L", target: 1900, cpuSkill: 0.42, pitchDifficulty: 0.98, reward: 260, jersey: "#be185d", accent: "#fde68a", skin: "#eec39a", number: "11" },
+  { id: "dan", name: "Dan Osei", title: "“Dinger”", blurb: "All-or-nothing power. When he connects, it goes", hand: "R", target: 2200, cpuSkill: 0.5, pitchDifficulty: 1.02, reward: 360, jersey: "#c2410c", accent: "#f8fafc", skin: "#5a3420", number: "44" },
+  { id: "mika", name: "Mika Tanaka", title: "“Moonshot”", blurb: "Launches moonshots with a metronome swing", hand: "L", target: 2500, cpuSkill: 0.57, pitchDifficulty: 1.06, reward: 480, jersey: "#3730a3", accent: "#a5f3fc", skin: "#f2c79b", number: "27" },
+  { id: "carla", name: "Carla Reyes", title: "“Captain”", blurb: "Veteran captain — never wastes a swing", hand: "R", target: 2800, cpuSkill: 0.64, pitchDifficulty: 1.1, reward: 640, jersey: "#b91c1c", accent: "#fde68a", skin: "#c98d64", number: "8" },
+  { id: "viktor", name: "Viktor Petrov", title: "“The Wall”", blurb: "Built like the outfield wall, hits over it", hand: "R", target: 3100, cpuSkill: 0.7, pitchDifficulty: 1.14, reward: 850, jersey: "#334155", accent: "#f5c542", skin: "#e3b48f", number: "66" },
+  { id: "zara", name: "Zara Khan", title: "“Comet”", blurb: "Fastest bat in the league — blink and it's gone", hand: "L", target: 3500, cpuSkill: 0.76, pitchDifficulty: 1.18, reward: 1100, jersey: "#7e22ce", accent: "#f0abfc", skin: "#96603a", number: "19" },
+  { id: "solomon", name: "Solomon Adeyemi", title: "“King”", blurb: "Reigning Slugfest champion. The final exam", hand: "R", target: 4000, cpuSkill: 0.83, pitchDifficulty: 1.24, reward: 1600, jersey: "#18181b", accent: "#f5c542", skin: "#40240f", number: "1" },
+];

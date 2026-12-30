@@ -1,7 +1,7 @@
 import { defineAction, z, type ActionsModule, type Ctx } from "@hatch/space-sdk";
 import { eq } from "drizzle-orm";
 import * as schema from "./schema";
-import { DEFAULT_SLUGGER, findItem, rankFor, sluggerStats } from "./catalog";
+import { CAREER_OPPONENTS, DEFAULT_SLUGGER, duelDifficultyById, findItem, rankFor, sluggerStats } from "./catalog";
 
 const sluggerSchema = z.record(z.string(), z.string());
 const statsSchema = z.object({
@@ -14,6 +14,10 @@ const statsSchema = z.object({
   duelLosses: z.number().int().min(0).default(0),
   bestArcade: z.number().int().min(0).default(0),
   bestClassic: z.number().int().min(0).default(0),
+  bestTimeAttack: z.number().int().min(0).default(0),
+  bestLongBall: z.number().int().min(0).default(0),
+  /** Career ladder: how many opponents beaten (next stage index). */
+  careerBeaten: z.number().int().min(0).max(64).default(0),
   goldEarned: z.number().int().min(0).default(0),
 });
 type Stats = z.infer<typeof statsSchema>;
@@ -139,7 +143,9 @@ export const Actions = {
   recordGame: defineAction({
     description: "Records a finished game, awards Gold Balls and rank points, and updates lifetime stats.",
     request: z.object({
-      mode: z.enum(["training", "classic", "arcade", "duel"]),
+      mode: z.enum(["training", "classic", "arcade", "duel", "career", "timeattack", "longball"]),
+      difficulty: z.enum(["rookie", "pro", "allstar", "legend"]).optional(),
+      careerStage: z.number().int().min(0).max(63).optional(),
       score: z.number().int().min(0).max(100000),
       homeRuns: z.number().int().min(0).max(200),
       swings: z.number().int().min(0).max(500),
@@ -166,17 +172,41 @@ export const Actions = {
       } else if (args.mode === "arcade") {
         gold = Math.round(args.score / 12) + args.homeRuns * 8;
         rank = Math.round(args.score / 60);
+      } else if (args.mode === "timeattack") {
+        gold = Math.round(args.score / 14) + args.homeRuns * 6;
+        rank = Math.round(args.score / 70);
+      } else if (args.mode === "longball") {
+        gold = Math.round(args.score / 18) + args.homeRuns * 8;
+        rank = Math.round(args.score / 90);
+      } else if (args.mode === "career") {
+        // Ladder prize from the opponent table; first-clear pays
+        // half again. Stages beyond the unlocked one pay as a
+        // plain exhibition and never advance the ladder.
+        const stage = args.careerStage ?? -1;
+        const opp = CAREER_OPPONENTS[stage];
+        const unlocked = stage >= 0 && stage <= profile.stats.careerBeaten;
+        if (args.won && opp && unlocked) {
+          const firstClear = stage === profile.stats.careerBeaten;
+          gold = Math.round((opp.reward + args.score / 30) * (firstClear ? 1.5 : 1));
+          rank = 40 + stage * 18;
+        } else {
+          gold = 50 + Math.round(args.score / 50);
+          rank = 10;
+        }
       } else {
-        gold = args.won ? 220 + Math.round(args.score / 25) : 40 + Math.round(args.score / 40);
-        rank = args.won ? 60 : 12;
+        // Duel: difficulty scales the prize — Legend pays triple
+        // Rookie for the same scoreline.
+        const mult = duelDifficultyById(args.difficulty).rewardMult;
+        gold = Math.round((args.won ? 220 + args.score / 25 : 40 + args.score / 40) * mult);
+        rank = Math.round((args.won ? 60 : 12) * mult);
       }
       // Sponsor deal pays a per-game appearance bonus in Gold Balls.
       const sponsor = findItem(profile.slugger.sponsor ?? "");
       if (sponsor && sponsor.price > 0 && args.mode !== "training") {
         gold += sponsor.power * 4 + sponsor.contact * 3;
       }
-      gold = Math.max(0, Math.min(gold, 1500));
-      rank = Math.max(0, Math.min(rank, 300));
+      gold = Math.max(0, Math.min(gold, 3000));
+      rank = Math.max(0, Math.min(rank, 420));
 
       const s = profile.stats;
       const stats: Stats = {
@@ -190,6 +220,12 @@ export const Actions = {
         duelLosses: s.duelLosses + (args.mode === "duel" && !args.won ? 1 : 0),
         bestArcade: args.mode === "arcade" ? Math.max(s.bestArcade, args.score) : s.bestArcade,
         bestClassic: args.mode === "classic" ? Math.max(s.bestClassic, args.score) : s.bestClassic,
+        bestTimeAttack: args.mode === "timeattack" ? Math.max(s.bestTimeAttack, args.score) : s.bestTimeAttack,
+        bestLongBall: args.mode === "longball" ? Math.max(s.bestLongBall, args.score) : s.bestLongBall,
+        careerBeaten: args.mode === "career" && args.won &&
+            (args.careerStage ?? -1) === s.careerBeaten
+          ? Math.min(CAREER_OPPONENTS.length, s.careerBeaten + 1)
+          : s.careerBeaten,
         goldEarned: s.goldEarned + gold,
       };
       const updated = await save(ctx, {

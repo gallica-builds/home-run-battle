@@ -33,3 +33,8 @@ concept sheets kept in the private repo at `reference/outfits/`
 (media.image_gen, 2026-12-30); the in-game artwork is original
 canvas pattern drawing in `client/src/game/textures.ts` derived
 from those renders. No scraped imagery.
+
+Keeper (catcher) and the Duel/Career CPU PiP slugger reuse the same
+bundled authored player GLB (catcher role + mini-scene clone); mask,
+chest protector and shin guards are simple in-scene gear geometry.
+No new external assets or data sources this round.

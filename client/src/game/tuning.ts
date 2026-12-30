@@ -49,7 +49,9 @@ export const SCORING = {
   /** Carry that counts as out of the park (bonus on top of the homer). */
   outOfParkFt: 485,
   outOfParkBonus: 250,
-  duelTarget: 3000,
+  duelTarget: 2400, // Pro default; difficulty ladder in catalog.ts
+  timeAttackSec: 60,
+  longBallSwings: 10,
   // Item balls (attack / defend — see modes.ts). Gold/double/life were
   // the self-buffs; fire/bomb attack the Duel CPU, freeze defends,
   // twister is risk/reward. Seven item balls, like the original.
@@ -85,7 +87,7 @@ export const FEEL = {
   flightTimeScale: 1.32,
 } as const;
 
-export type ModeId = "training" | "classic" | "arcade" | "duel";
+export type ModeId = "training" | "classic" | "arcade" | "duel" | "career" | "timeattack" | "longball";
 export type PitchType =
   | "fastball" | "curveball" | "screwball" | "changeup"
   | "slider" | "splitter" | "knuckleball"

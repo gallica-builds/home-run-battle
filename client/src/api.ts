@@ -13,7 +13,10 @@
 
 import type { Actions } from "../../server/src/actions";
 import { createActionClient } from "@hatch/space-sdk/client";
-import { DEFAULT_SLUGGER, findItem, rankFor, sluggerStats } from "../../server/src/catalog";
+import {
+  CAREER_OPPONENTS, DEFAULT_SLUGGER, duelDifficultyById,
+  findItem, rankFor, sluggerStats,
+} from "../../server/src/catalog";
 
 const remote = createActionClient<typeof Actions>();
 
@@ -36,7 +39,8 @@ interface LocalState {
 
 const emptyStats = (): Stats => ({
   games: 0, swings: 0, hits: 0, homeRuns: 0, longestFt: 0,
-  duelWins: 0, duelLosses: 0, bestArcade: 0, bestClassic: 0, goldEarned: 0,
+  duelWins: 0, duelLosses: 0, bestArcade: 0, bestClassic: 0,
+  bestTimeAttack: 0, bestLongBall: 0, careerBeaten: 0, goldEarned: 0,
 });
 
 function loadLocal(): LocalState {
@@ -129,16 +133,35 @@ const local = {
     } else if (args.mode === "arcade") {
       gold = Math.round(args.score / 12) + args.homeRuns * 8;
       rank = Math.round(args.score / 60);
+    } else if (args.mode === "timeattack") {
+      gold = Math.round(args.score / 14) + args.homeRuns * 6;
+      rank = Math.round(args.score / 70);
+    } else if (args.mode === "longball") {
+      gold = Math.round(args.score / 18) + args.homeRuns * 8;
+      rank = Math.round(args.score / 90);
+    } else if (args.mode === "career") {
+      const stage = args.careerStage ?? -1;
+      const opp = CAREER_OPPONENTS[stage];
+      const unlocked = stage >= 0 && stage <= state.stats.careerBeaten;
+      if (args.won && opp && unlocked) {
+        const firstClear = stage === state.stats.careerBeaten;
+        gold = Math.round((opp.reward + args.score / 30) * (firstClear ? 1.5 : 1));
+        rank = 40 + stage * 18;
+      } else {
+        gold = 50 + Math.round(args.score / 50);
+        rank = 10;
+      }
     } else {
-      gold = args.won ? 220 + Math.round(args.score / 25) : 40 + Math.round(args.score / 40);
-      rank = args.won ? 60 : 12;
+      const mult = duelDifficultyById(args.difficulty).rewardMult;
+      gold = Math.round((args.won ? 220 + args.score / 25 : 40 + args.score / 40) * mult);
+      rank = Math.round((args.won ? 60 : 12) * mult);
     }
     const sponsor = findItem(state.slugger.sponsor ?? "");
     if (sponsor && sponsor.price > 0 && args.mode !== "training") {
       gold += sponsor.power * 4 + sponsor.contact * 3;
     }
-    gold = Math.max(0, Math.min(gold, 1500));
-    rank = Math.max(0, Math.min(rank, 300));
+    gold = Math.max(0, Math.min(gold, 3000));
+    rank = Math.max(0, Math.min(rank, 420));
 
     const s = state.stats;
     state.stats = {
@@ -152,6 +175,12 @@ const local = {
       duelLosses: s.duelLosses + (args.mode === "duel" && !args.won ? 1 : 0),
       bestArcade: args.mode === "arcade" ? Math.max(s.bestArcade, args.score) : s.bestArcade,
       bestClassic: args.mode === "classic" ? Math.max(s.bestClassic, args.score) : s.bestClassic,
+      bestTimeAttack: args.mode === "timeattack" ? Math.max(s.bestTimeAttack, args.score) : s.bestTimeAttack,
+      bestLongBall: args.mode === "longball" ? Math.max(s.bestLongBall, args.score) : s.bestLongBall,
+      careerBeaten: args.mode === "career" && args.won
+          && (args.careerStage ?? -1) === s.careerBeaten
+        ? Math.min(CAREER_OPPONENTS.length, s.careerBeaten + 1)
+        : s.careerBeaten,
       goldEarned: s.goldEarned + gold,
     };
     state.goldBalls += gold;

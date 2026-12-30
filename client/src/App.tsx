@@ -301,6 +301,7 @@ export function App() {
     hitStopUntil: 0,
     lastResult: null as SwingResult | null,
     replayDone: false,
+    ballcamDone: false,
     perfectTiming: false,
     replayT: 0,
     replayShot: -1,
@@ -490,6 +491,7 @@ export function App() {
       setTimeout(() => { setHitCard(null); setHitCardFading(false); }, 1100);
     }
     e.replayDone = false;
+    e.ballcamDone = false;
     e.replayShot = -1;
     e.replayLaunched = false;
     const special = isItemBall(e.pitch.type);
@@ -563,6 +565,27 @@ export function App() {
     e.pendingBonuses = [];
   }, []);
 
+  /** Critical sequence: director replay right at the hit, THEN the
+   *  ballcam flight segment (critical homers only). Tap skips each
+   *  segment. Non-critical balls get neither. */
+  const startBallcam = useCallback((): boolean => {
+    const e = engine.current;
+    if (!e.critical?.critical || e.ballcamDone || !e.lastResult ||
+        e.mode === "training") return false;
+    e.ballcamDone = true;
+    e.trackBall = true;
+    e.flight = launchFlight(e.lastResult);
+    e.trail = [];
+    e.standsCheered = false;
+    e.wallCheered = false;
+    e.swingT = 0.3;
+    e.phase = "flight";
+    e.phaseT = 0;
+    setReplaying(false);
+    setBanner({ title: "🎥 BALLCAM", sub: "tap to skip", tone: "gold" });
+    return true;
+  }, []);
+
   const resolvePlay = useCallback((result: SwingResult | null) => {
     const e = engine.current;
     if (!e.state) return;
@@ -590,11 +613,12 @@ export function App() {
         cycleCompleted: e.state.lastCycleCompleted,
       });
       e.critical = critical;
-      // Fast-paced flow: NO ballcam flight. A critical homer goes
-      // straight into the director replay at contact (below, once
-      // the callout fires); every other ball stays on the batting
-      // camera, resolves quickly, next pitch fast. Tap skips.
+      // Fast-paced flow: a critical homer goes straight into the
+      // director replay at contact (below), then the ballcam
+      // segment. Every other ball stays on the batting camera,
+      // resolves quickly, next pitch fast. Tap skips each segment.
       e.trackBall = false;
+      e.ballcamDone = false;
       e.pendingBonuses = critical.critical
         ? [{ label: "⚡ CRITICAL!", detail: critical.reasons[0] ?? "", points: 0 }, ...e.state.lastBonuses]
         : e.state.lastBonuses;
@@ -710,9 +734,11 @@ export function App() {
     sfx.ensureAudio();
     if (screenRef.current !== "game") return;
     if (e.phase === "replay") {
-      // Tap skips the replay, straight to the feedback card.
-      e.swingT = -1;
+      // Tap skips the replay segment -> ballcam segment (tap again
+      // skips that too, straight to the feedback card).
       e.replayShot = -1;
+      if (startBallcam()) return;
+      e.swingT = -1;
       setReplaying(false);
       setBanner(null);
       showHitCard();
@@ -724,6 +750,8 @@ export function App() {
       // straight to the feedback card, next pitch fast.
       e.flight = null;
       e.replayDone = true;
+      e.ballcamDone = true;
+      e.trackBall = false;
       setBanner(null);
       showHitCard();
       afterPlay(1.1);
@@ -749,7 +777,7 @@ export function App() {
     // The result lands when the barrel reaches the plate (~110 ms into
     // the swing) — see the frame loop. Until then the ball keeps coming
     // and meets the bat, instead of teleporting into flight.
-  }, [afterPlay, showHitCard]);
+  }, [afterPlay, showHitCard, startBallcam]);
 
   const callShot = useCallback((dir: -1 | 0 | 1) => {
     const e = engine.current;
@@ -1138,12 +1166,14 @@ export function App() {
                   (landed && e.replayT - e.replayShotAt > 0.55) ||
                   e.replayT > 5.6 + (e.critical?.tier ?? 1) * 0.35;
                 if (done) {
-                  e.swingT = -1;
                   e.replayShot = -1;
-                  setReplaying(false);
-                  setBanner(null);
-                  showHitCard();
-                  afterPlay(1.7);
+                  if (!startBallcam()) {
+                    e.swingT = -1;
+                    setReplaying(false);
+                    setBanner(null);
+                    showHitCard();
+                    afterPlay(1.7);
+                  }
                 }
               }
               break;

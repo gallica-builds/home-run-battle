@@ -2258,9 +2258,9 @@ export class Renderer {
    *  denser seat grid; recovers when headroom returns. */
   // Start thinner; adaptive scaling fills the bowl back up when
   // frame headroom proves the GPU can carry the authored crowd.
-  private crowdScale = 0.45;
+  private crowdScale = 0.3;
   private weakGpu = false;
-  private pixelRatioCap = 1.2;
+  private pixelRatioCap = 1.0;
   private perfFrames = 0;
   perf() {
     const info = this.renderer.info;
@@ -2877,22 +2877,25 @@ export class Renderer {
 
   draw(state: SceneState, dt: number) {
     if (this.w === 0) this.resize();
-    if (dt > 0 && dt < 0.25) {
-      this.frameEmaMs = this.frameEmaMs * 0.9 + dt * 1000 * 0.1;
+    if (dt > 0) {
+      // Cap the sample, don't drop it: on very slow/software GPUs
+      // frames exceed 250 ms and dropping them meant adaptive
+      // quality never engaged at all.
+      this.frameEmaMs = this.frameEmaMs * 0.9 + Math.min(dt, 0.5) * 1000 * 0.1;
       if (++this.perfFrames >= 30) {
         this.perfFrames = 0;
         const dpr = window.devicePixelRatio || 1;
-        if (this.frameEmaMs > 24 && this.pixelRatioCap > 0.8) {
-          this.pixelRatioCap = Math.max(0.8, this.pixelRatioCap - 0.18);
+        if (this.frameEmaMs > 24 && this.pixelRatioCap > 0.45) {
+          this.pixelRatioCap = Math.max(0.45, this.pixelRatioCap - 0.18);
           this.renderer.setPixelRatio(Math.min(this.pixelRatioCap, dpr));
           this.renderer.setSize(this.w, this.h, false);
-        } else if (this.frameEmaMs < 13.5 && this.pixelRatioCap < 1.2) {
-          this.pixelRatioCap = Math.min(1.2, this.pixelRatioCap + 0.12);
+        } else if (this.frameEmaMs < 13.5 && this.pixelRatioCap < 1.0) {
+          this.pixelRatioCap = Math.min(1.0, this.pixelRatioCap + 0.12);
           this.renderer.setPixelRatio(Math.min(this.pixelRatioCap, dpr));
           this.renderer.setSize(this.w, this.h, false);
         }
-        if (this.frameEmaMs > 34 && this.crowdScale > 0.3) {
-          this.crowdScale = Math.max(0.3, this.crowdScale * 0.62);
+        if (this.frameEmaMs > 34 && this.crowdScale > 0.08) {
+          this.crowdScale = Math.max(0.08, this.crowdScale * 0.62);
         } else if (this.frameEmaMs < 15 && this.crowdScale < 1) {
           this.crowdScale = Math.min(1, this.crowdScale * 1.25);
         }

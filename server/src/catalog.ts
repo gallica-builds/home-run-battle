@@ -413,6 +413,30 @@ export const CATALOG: Item[] = [
   item("body-lanky", "body", "Lanky reach", 450, "#0f766e", "#fde68a", 1, 2),
   item("body-round", "body", "Round powerhouse", 700, "#7c2d12", "#fbbf24", 4, 0),
 
+  // Render sets — designed from generated outfit/bat concept sheets
+  // (private repo reference/outfits): each jersey, pants and bat is
+  // its own artwork, not a colour swap.
+  item("jersey-wavecrest", "jersey", "Great wave", 1600, "#0f5e6b", "#f0fdfa", 3, 3, "wavecrest"),
+  item("pants-wavecrest", "pants", "Wave hem pants", 1400, "#0f5e6b", "#ccfbf1", 3, 2, "wavecrest"),
+  item("bat-wavecrest", "bat", "Great wave bat", 3200, "#0f5e6b", "#f0fdfa", 7, 5, "wavecrest"),
+  item("jersey-dragon", "jersey", "Gold dragon", 2400, "#111111", "#d4a017", 5, 3, "dragon"),
+  item("pants-dragon", "pants", "Dragon tail pants", 2000, "#111111", "#d4a017", 4, 3, "dragon"),
+  item("bat-dragon", "bat", "Dragon scale bat", 4200, "#111111", "#d4a017", 9, 5, "dragon"),
+  item("jersey-sunrise", "jersey", "Sunrise rays", 1500, "#fff7e6", "#f4512e", 3, 3, "sunburst"),
+  item("pants-sunrise", "pants", "Sunrise navy pants", 1300, "#12275e", "#f4512e", 2, 3, "sunburst"),
+  item("bat-sunrise", "bat", "Sunrise bat", 3000, "#f3e2c2", "#f4512e", 7, 4, "sunburst"),
+  item("jersey-planet", "jersey", "Ringed planet", 2200, "#3b1470", "#c084fc", 4, 4, "planet"),
+  item("pants-planet", "pants", "Starfield pants", 1800, "#241254", "#e9d5ff", 3, 4, "planet"),
+  item("bat-planet", "bat", "Ringed planet bat", 4000, "#2e1065", "#e9d5ff", 8, 6, "planet"),
+  item("jersey-bamboo", "jersey", "Bamboo grove", 1400, "#f8fafc", "#2e7d4f", 2, 4, "bamboo"),
+  item("pants-bamboo", "pants", "Sage bamboo pants", 1200, "#7fae8d", "#1e5631", 2, 3, "bamboo"),
+  item("bat-bamboo", "bat", "Bamboo stalk bat", 2800, "#d9b878", "#2e7d4f", 6, 6, "bamboo", undefined, "bamboo"),
+  item("jersey-bolt", "jersey", "Lightning split", 1700, "#c81e2b", "#ffffff", 4, 3, "bolt"),
+  item("pants-bolt", "pants", "Bolt leg pants", 1500, "#2b2f36", "#e8321c", 3, 3, "bolt"),
+  item("bat-bolt", "bat", "Lightning split bat", 3400, "#a3121f", "#ffffff", 8, 4, "bolt"),
+  item("bat-lava", "bat", "Lava club", 4400, "#1c0a06", "#f97316", 10, 3, "lava", undefined, "club"),
+  item("bat-frost", "bat", "Frost crystal bat", 4400, "#7dd3fc", "#ffffff", 8, 7, "frost", undefined, "crystal"),
+
   // Stadiums — unlocked with Gold Balls, selected from the main menu.
   // Geometry/palette live in client/src/game/stadiums.ts (ids must match).
   item("stadium-slugger", "stadium", "Slugger Park", 0, "#14532d", "#e8c832"),

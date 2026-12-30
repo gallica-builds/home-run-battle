@@ -123,7 +123,11 @@ export function nextPitch(
   // Break: glove-side stuff (curve/slider) runs away from the arm side,
   // arm-side stuff (screwball) runs toward it — so a left-hander's
   // breaking balls mirror a right-hander's. Splitter/changeup drop.
-  const armSide = pitcher.hand === "R" ? 1 : -1;
+  // Zone +x is the glove side for a right-hander facing the plate
+  // (his throwing hand is at -x, screen-left from behind the plate),
+  // so the arm side sign is negative for R, positive for L — the
+  // release point below sits on the actual throwing hand.
+  const armSide = pitcher.hand === "R" ? -1 : 1;
   const bs = pitcher.breakScale;
   let breakX = 0;
   let breakY = 0;

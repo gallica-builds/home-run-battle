@@ -94,13 +94,20 @@ await shot("batter-grip-contact", { swingT: 0.11, pitcherT: -1, camera: "grip" }
 // release -> follow-through -> recover. Side + batter's-eye front.
 const pitchTimes = [
   ["set", 0.0], ["rock", 0.16], ["lift", 0.38], ["balance", 0.47],
-  ["stride", 0.56], ["release", 0.62], ["follow", 0.9], ["recover", 1.4],
+  ["break", 0.515], ["stride", 0.56], ["release", 0.62], ["follow", 0.9], ["recover", 1.4],
 ];
 for (const [label, t] of pitchTimes) {
-  await shot(`pitcher-side-${label}`, { swingT: -1, pitcherT: t, camera: "capturePitcherSide" });
+  await shot(`pitcher-side-${label}`, { swingT: -1, pitcherT: t, camera: "capturePitcherSide", pitcher: "ace" });
 }
 for (const [label, t] of pitchTimes) {
-  await shot(`pitcher-front-${label}`, { swingT: -1, pitcherT: t, camera: "capturePitcherFront" });
+  await shot(`pitcher-front-${label}`, { swingT: -1, pitcherT: t, camera: "capturePitcherFront", pitcher: "ace" });
+}
+// Every delivery style, key frames, side + front.
+for (const style of ["southpaw", "sidewinder", "flamethrower", "knuckler", "veteran"]) {
+  for (const [label, t] of [["lift", 0.38], ["release", 0.62], ["follow", 0.9]]) {
+    await shot(`pitcher-${style}-side-${label}`, { swingT: -1, pitcherT: t, camera: "capturePitcherSide", pitcher: style });
+  }
+  await shot(`pitcher-${style}-front-release`, { swingT: -1, pitcherT: 0.62, camera: "capturePitcherFront", pitcher: style });
 }
 
 await shot("batter-front-present", { swingT: -1, pitcherT: -1, camera: "captureBatterFront" });
@@ -112,11 +119,22 @@ await shot("ball-over-wall", { swingT: 0.3, pitcherT: -1, camera: "flight", time
 await shot("menu-hero", { swingT: -1, pitcherT: -1, camera: "menu", time: 2.4 });
 await shot("scale-lineup", { swingT: -1, pitcherT: -1, camera: "captureScale", time: 2.4 });
 // UI + missed-ball course, with overlays visible.
-if (!process.env.ONLY) {
+if (!process.env.ONLY || process.env.ONLY.includes("outfit")) {
 await page.reload({ waitUntil: "load" });
 await page.waitForFunction(() => window.__hrb?.freezePose, null, { timeout: 180000 });
 await page.waitForTimeout(3000);
 await page.screenshot({ path: join(OUT, "ui-menu.png"), timeout: 120000 });
+// Render-set outfit previews + back print flush check.
+for (const id of ["jersey-dragon", "jersey-planet", "jersey-wavecrest", "bat-bamboo", "bat-lava"]) {
+  await page.evaluate((i) => window.__hrb.previewItem(i), id);
+  await page.waitForTimeout(1400);
+  await page.screenshot({ path: join(OUT, `outfit-${id}.png`), timeout: 120000 });
+  console.log("outfit", id);
+}
+await page.evaluate(() => { window.__hrb.previewItem("jersey-dragon"); window.__hrb.setView(1.15, 0, Math.PI, 0, 0.1); });
+await page.waitForTimeout(1400);
+await page.screenshot({ path: join(OUT, "outfit-back-print.png"), timeout: 120000 });
+if (!process.env.ONLY) {
 await page.evaluate(() => window.__hrb.result());
 await page.waitForTimeout(900);
 await page.screenshot({ path: join(OUT, "ui-result.png"), timeout: 120000 });
@@ -127,6 +145,7 @@ for (let i = 0; i < 16; i++) {
   await page.screenshot({ path: join(OUT, `miss-${String(i).padStart(2, "0")}-${st.phase}.png`) , timeout: 120000 });
   console.log("miss", i, st.phase);
   if (st.phase === "between" && i > 4) break;
+}
 }
 }
 await browser.close();

@@ -13,12 +13,16 @@ export const FIELD = {
 export const ZONE = { halfWidthM: 0.46, bottomM: 0.55, topM: 1.35 } as const;
 
 export const SWING = {
-  /** Aim-overlap radius (zone units) for any contact at base Contact. */
-  contactRadius: 0.88,
+  /** Aim-overlap radius (zone units) for any contact at base Contact.
+   *  Deliberately tight: the oval has to actually be on the ball.
+   *  Contact upgrades widen it (physics.ts windowScale) — that
+   *  leeway is earned with gear, not given away at rookie stats. */
+  contactRadius: 0.5,
   /** Aim-overlap radius for barrelled contact. */
-  barrelRadius: 0.36,
-  /** Seconds either side of the plate where the bat can still meet the ball. */
-  timingWindowSec: 0.26,
+  barrelRadius: 0.28,
+  /** Seconds either side of the plate where the bat can still meet
+   *  the ball at base Contact; Contact gear stretches it. */
+  timingWindowSec: 0.2,
   hitStopMs: 55,
   /** Long-HR critical trigger (see critical.ts for the full rule set). */
   replayMinFt: 460,

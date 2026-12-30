@@ -104,6 +104,20 @@ function solveTwoBone(
   return { mid, end };
 }
 
+/** Plane bent around a cylinder of radius r (edges curl back toward
+ *  the body) so chest/back prints hug the torso instead of floating
+ *  as flat cards. */
+function curvedPlane(w: number, h: number, r: number): THREE.PlaneGeometry {
+  const geo = new THREE.PlaneGeometry(w, h, 20, 6);
+  const pos = geo.getAttribute("position");
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    pos.setZ(i, -(x * x) / (2 * r));
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
 const ARM_UPPER = 0.314;
 const ARM_FORE = 0.271;
 const LEG_THIGH = 0.446;
@@ -163,19 +177,27 @@ export class PlayerModel {
       const m = this.materials.get(name);
       if (m) m.visible = false;
     }
+    this.splitKitAtBelt(body);
     if (!isPitcher) this.removeBareHands(body);
     this.accessories = buildAccessories();
     this.bone("Head").add(this.accessories.root);
-    // Sponsor chest patch + name/number back print ride the chest.
-    this.patch = new THREE.Mesh(new THREE.PlaneGeometry(0.115, 0.08), this.patchMat);
-    this.patch.position.set(0.088, 0.055, 0.15);
-    this.patch.rotation.x = -0.1;
+    // Sponsor chest patch + name/number back print ride the chest,
+    // curved to the torso ellipse and seated flush on the fabric —
+    // printed on the jersey, never a floating card.
+    this.patch = new THREE.Mesh(curvedPlane(0.115, 0.08, 0.2), this.patchMat);
+    this.patch.position.set(0.088, 0.055, 0.144);
+    this.patch.rotation.set(-0.08, 0.38, 0);
     this.patch.frustumCulled = false;
-    this.backPrint = new THREE.Mesh(new THREE.PlaneGeometry(0.27, 0.23), this.backMat);
-    this.backPrint.position.set(0, 0.045, -0.152);
+    this.backPrint = new THREE.Mesh(curvedPlane(0.27, 0.23, 0.2), this.backMat);
+    this.backPrint.position.set(0, 0.045, -0.143);
     this.backPrint.rotation.y = Math.PI;
-    this.backPrint.rotation.x = 0.06;
+    this.backPrint.rotation.x = 0.05;
     this.backPrint.frustumCulled = false;
+    for (const m of [this.patchMat, this.backMat]) {
+      m.polygonOffset = true;
+      m.polygonOffsetFactor = -2;
+      m.depthWrite = false;
+    }
     this.bone("Chest").add(this.patch, this.backPrint);
     // Jersey collar ring at the base of the neck: separates neck
     // from chest so the head never melts into the torso.
@@ -197,6 +219,57 @@ export class PlayerModel {
       this.wristbands.push(band);
       this.group.add(band);
     }
+  }
+
+  /** The GLB paints the jersey primitive down over the pelvis
+   *  (briefs under the belt) and the belt itself in the sleeve
+   *  primitive. Re-bucket triangles at the belt line (rest y≈1.09):
+   *  jersey cuts at the belt, belt + everything below is one bottom
+   *  garment in the pants design. No underwear look. */
+  private splitKitAtBelt(body: THREE.Object3D) {
+    body.traverse((o) => {
+      if (!(o instanceof THREE.SkinnedMesh) || !Array.isArray(o.material)) return;
+      const mats = o.material as THREE.MeshStandardMaterial[];
+      const whiteIdx = mats.findIndex((m) => m.name === "Kit_White");
+      const navyIdx = mats.findIndex((m) => m.name === "Kit_Navy");
+      const greyIdx = mats.findIndex((m) => m.name === "Kit_Grey");
+      if (whiteIdx < 0 || navyIdx < 0 || greyIdx < 0) return;
+      const geo = o.geometry.clone();
+      const pos = geo.getAttribute("position");
+      const index = geo.getIndex();
+      if (!pos || !index) return;
+      const bottom = (mats[greyIdx] as THREE.MeshStandardMaterial).clone();
+      bottom.name = "Kit_Bottom";
+      this.materials.set("Kit_Bottom", bottom);
+      const bottomIdx = mats.length;
+      const buckets = new Map<number, number[]>();
+      const push = (mat: number, a: number, b: number, c: number) => {
+        const arr = buckets.get(mat) ?? [];
+        arr.push(a, b, c);
+        buckets.set(mat, arr);
+      };
+      for (const group of geo.groups) {
+        const mat = group.materialIndex ?? 0;
+        for (let i = group.start; i + 2 < group.start + group.count; i += 3) {
+          const a = index.getX(i), b = index.getX(i + 1), c = index.getX(i + 2);
+          const cy = (pos.getY(a) + pos.getY(b) + pos.getY(c)) / 3;
+          const cx = (pos.getX(a) + pos.getX(b) + pos.getX(c)) / 3;
+          const belowBelt =
+            (mat === whiteIdx && cy < 1.095) ||
+            (mat === navyIdx && cy < 1.1 && Math.abs(cx) < 0.26);
+          push(belowBelt ? bottomIdx : mat, a, b, c);
+        }
+      }
+      const merged: number[] = [];
+      geo.clearGroups();
+      for (const [mat, tris] of [...buckets.entries()].sort((x, y) => x[0] - y[0])) {
+        geo.addGroup(merged.length, tris.length, mat);
+        merged.push(...tris);
+      }
+      geo.setIndex(merged);
+      o.geometry = geo;
+      o.material = [...mats, bottom];
+    });
   }
 
   /** Remove the batter's bare skin hands entirely: the sculpted
@@ -285,6 +358,9 @@ export class PlayerModel {
     fabric("Kit_White", look.jerseyPattern, look.jersey, look.jerseyAccent, 3, 2);
     fabric("Kit_Navy", look.sleevesPattern, look.sleeves, look.sleevesAccent, 2, 1);
     fabric("Kit_Grey", look.pantsPattern, look.pants, look.pantsAccent, 2, 2);
+    // Belt + pelvis are the same garment as the pants (see
+    // splitKitAtBelt): one bottom piece, jersey cut at the belt.
+    fabric("Kit_Bottom", look.pantsPattern, look.pants, look.pantsAccent, 2, 2);
     fabric("Cleat_Black", look.cleatsPattern, look.cleats, look.cleatsAccent, 1, 1);
     set("Sock_Navy", look.jerseyAccent);
     this.collarMat.color.set(look.jerseyAccent);
@@ -459,12 +535,14 @@ export class PlayerModel {
     this.setLocalQuat(this.bone("Head"), headQ);
     this.group.updateMatrixWorld(true);
 
-    // Legs: knees toward facing, soles on the pose foot plane.
+    // Legs: knees toward facing (or the authored knee hint — the
+    // pitcher's lifted/bent back leg), soles on the foot plane.
     const kneePole = facingVec.clone().add(new THREE.Vector3(0, -0.15, 0));
-    const leg = (s: "L" | "R", foot: THREE.Vector3, footYaw: number) => {
+    const leg = (s: "L" | "R", foot: THREE.Vector3, footYaw: number, hint?: THREE.Vector3) => {
       const hip = this.localPos(this.bone(`UpperLeg_${s}`));
       const ankle = foot.clone().add(new THREE.Vector3(0, 0.10, 0));
-      const { mid: knee, end } = solveTwoBone(hip, ankle, LEG_THIGH, LEG_SHIN, kneePole);
+      const pole = hint ? hint.clone().sub(hip) : kneePole;
+      const { mid: knee, end } = solveTwoBone(hip, ankle, LEG_THIGH, LEG_SHIN, pole);
       this.aim(`UpperLeg_${s}`, knee);
       this.aim(`LowerLeg_${s}`, end);
       const toeDown = foot.y > 0.03 ? -0.45 : 0;
@@ -473,8 +551,8 @@ export class PlayerModel {
       const y = new THREE.Vector3().crossVectors(fwd, x).normalize();
       this.setBasis(`Foot_${s}`, x, y, fwd);
     };
-    leg("L", p.footL, p.footYawL);
-    leg("R", p.footR, p.footYawR);
+    leg("L", p.footL, p.footYawL, p.kneeL);
+    leg("R", p.footR, p.footYawR, p.kneeR);
 
     // Arms: hands stacked on the handle for the batter (lead by the
     // knob, rear on top), free targets for the pitcher.
@@ -543,10 +621,13 @@ export class PlayerModel {
       if (d < 1e-4) radial.copy(leadSide);
       return pt.clone().addScaledVector(radial.normalize(), radius - d);
     };
-    const arm = (s: "L" | "R", target: THREE.Vector3, pole: THREE.Vector3) => {
+    const arm = (s: "L" | "R", target: THREE.Vector3, pole: THREE.Vector3, hint?: THREE.Vector3) => {
       const shoulder = this.localPos(this.bone(`UpperArm_${s}`));
+      // Authored elbow hint (pitcher) wins over the generic pole:
+      // the elbow travels where a throwing elbow travels.
+      const usePole = hint ? hint.clone().sub(shoulder) : pole;
       let { mid: elbow, end: wrist } =
-        solveTwoBone(shoulder, target, ARM_UPPER, ARM_FORE, pole);
+        solveTwoBone(shoulder, target, ARM_UPPER, ARM_FORE, usePole);
       for (let i = 0; i < 2; i++) {
         elbow = clearOfTorso(elbow, 0.215);
         const midFore = elbow.clone().add(wrist).multiplyScalar(0.5);
@@ -560,8 +641,8 @@ export class PlayerModel {
       this.aim(`LowerArm_${s}`, wrist);
       return { wrist, elbow };
     };
-    const armL = arm("L", handL, poleL);
-    const armR = arm("R", handR, poleR);
+    const armL = arm("L", handL, poleL, p.elbowL);
+    const armR = arm("R", handR, poleR, p.elbowR);
     const wristL = armL.wrist;
     const wristR = armR.wrist;
 

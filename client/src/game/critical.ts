@@ -136,25 +136,28 @@ export type ReplayCam =
 export interface ReplayPackage {
   id: string;
   name: string;
-  /** The one director move for this critical: pan/dolly/jib around
-   *  the batter through the slow-mo freeze at the hit point. After
-   *  it, play returns to the normal behind-batter camera at full
-   *  speed — no ball cam, no trail. */
-  cam: ReplayCam;
-  /** Seconds from replay start until the move hands back to play
-   *  (contact freeze sits inside this window). */
+  /** Three close-up angles on the same hit, cut in sequence: each
+   *  shot re-runs the slow-mo swing into the contact freeze from
+   *  its own camera (orbit / jib / dugout / reverse / shoulder /
+   *  low hero, all tight on the batter), and the last shot lets
+   *  the ball tear away with its trail before play resumes at full
+   *  speed. Tap skips the whole thing. */
+  cams: [ReplayCam, ReplayCam, ReplayCam];
+  /** Seconds from replay start until the package hands back to
+   *  play (three shots of ~1.05 s each). */
   contactHold: number;
 }
 
-/** Six director moves, rotated so consecutive criticals never repeat
- *  the same move. Reasonable variety, not a film festival. */
+/** Six director packages, rotated so consecutive criticals never
+ *  repeat the same sequence. Reasonable variety, not a film
+ *  festival. */
 export const REPLAY_PACKAGES: ReplayPackage[] = [
-  { id: "orbit-dolly", name: "ORBIT DOLLY", cam: "orbit", contactHold: 1.7 },
-  { id: "jib-rise", name: "JIB RISE", cam: "jib", contactHold: 1.8 },
-  { id: "dugout-pan", name: "DUGOUT PAN", cam: "dugout", contactHold: 1.6 },
-  { id: "centre-push", name: "CENTRE PUSH", cam: "centreField", contactHold: 1.7 },
-  { id: "shoulder-punch", name: "SHOULDER PUNCH", cam: "overShoulder", contactHold: 1.55 },
-  { id: "low-hero", name: "LOW HERO", cam: "lowHero", contactHold: 1.75 },
+  { id: "orbit-dolly", name: "ORBIT DOLLY", cams: ["orbit", "overShoulder", "lowHero"], contactHold: 3.15 },
+  { id: "jib-rise", name: "JIB RISE", cams: ["jib", "dugout", "orbit"], contactHold: 3.15 },
+  { id: "dugout-pan", name: "DUGOUT PAN", cams: ["dugout", "centreField", "overShoulder"], contactHold: 3.15 },
+  { id: "centre-push", name: "CENTRE PUSH", cams: ["centreField", "orbit", "dugout"], contactHold: 3.15 },
+  { id: "shoulder-punch", name: "SHOULDER PUNCH", cams: ["overShoulder", "lowHero", "centreField"], contactHold: 3.15 },
+  { id: "low-hero", name: "LOW HERO", cams: ["lowHero", "jib", "overShoulder"], contactHold: 3.15 },
 ];
 
 /** Pick a package, never repeating the previous one. */

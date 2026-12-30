@@ -36,7 +36,7 @@ type Profile = ApiResponse<typeof api, "getProfile">;
 type Screen = "menu" | "customize" | "stats" | "game" | "result";
 type Phase = "idle" | "windup" | "pitch" | "miss" | "flight" | "replay" | "between";
 
-interface Banner { title: string; sub: string; tone: "gold" | "red" | "white" }
+interface Banner { title: string; sub?: string; tone: "gold" | "red" | "white" }
 /** Post-play visual feedback card — shown only after the ball lands /
  *  leaves play, stays until the next pitch. Icons + gauges, not text. */
 interface HitCard {
@@ -279,7 +279,7 @@ export function App() {
   const [showHelp, setShowHelp] = useState(false);
   const [pitcherUi, setPitcherUi] = useState<Pitcher>(PITCHERS[0] as Pitcher);
   const [gripUi, setGripUi] = useState(false);
-  const [replayInfo, setReplayInfo] = useState<{ name: string; reasons: string[]; tier: number } | null>(null);
+  const [replayInfo, setReplayInfo] = useState<{ name: string; reasons: string[]; tier: number; exitMph: number } | null>(null);
   // Bonuses ride on the post-play hit card (after the ball lands),
   // not a text stack over the flight.
   const showPopups = useCallback((_bonuses: Bonus[]) => { void _bonuses; }, []);
@@ -595,8 +595,18 @@ export function App() {
       e.standsCheered = false;
       e.wallCheered = false;
       e.trail = [];
+      // One small chip, both speeds: pitch in, exit out. No extra
+      // HUD furniture over the flight.
+      if (e.pitch) {
+        setPitchLabel(`${pitchSpeedMph(e.pitch)} mph pitch → ${Math.round(result.exitMph)} mph exit`);
+      }
       e.phase = "flight";
       e.phaseT = 0;
+      // Foul balls are the one skippable flight; say so. Fair balls
+      // are watched until they fall.
+      if (result.kind === "foul") {
+        setBanner({ title: "FOUL", sub: "tap to skip", tone: "red" });
+      }
       const homer = isHomer(result.kind);
       const perfect = Math.abs(result.timingMs) <= SWING.perfectTimingMs && result.quality >= SWING.perfectQuality;
       e.perfectTiming = perfect && homer;
@@ -685,6 +695,7 @@ export function App() {
           name: pkg.name,
           reasons: critical.reasons,
           tier: critical.tier,
+          exitMph: Math.round(result.exitMph),
         });
         e.flight = null;
         e.trail = [];
@@ -741,8 +752,10 @@ export function App() {
       return;
     }
     if (e.phase === "flight") {
-      // Tap skips the flight (and any fine-margin slow-mo) —
-      // straight to the feedback card, next pitch fast.
+      // Only foul balls are skippable. A fair ball is watched until
+      // it falls: tap during fair flight (margin slow-mo included)
+      // does nothing.
+      if (e.lastResult?.kind !== "foul") return;
       e.flight = null;
       e.replayDone = true;
       e.marginCam = null;
@@ -1037,11 +1050,14 @@ export function App() {
               // resolve ~50% faster so the next pitch comes quickly.
               let stepScale: number = e.trackBall ? FEEL.flightTimeScale : 1.45;
               if (e.phase === "flight" && e.marginCam && e.flight) {
-                // Fine-margin moment: as the ball closes on the
-                // wall/board/pole/floodlight, cut to the slow-mo
-                // ball cam for the will-it-or-won't-it stretch only.
+                // Fine-margin moment: well before the ball reaches
+                // the wall/board/pole/floodlight, cut to the close
+                // ball cam that follows it in at full speed — the
+                // anticipation stretch. Slow motion itself engages
+                // only for the last 5% of the travel, so the
+                // will-it-or-won't-it beat is brief and earned.
                 const radial = Math.hypot(e.flight.x, e.flight.z);
-                if (!e.marginCam.live && radial > e.marginCam.atRadialM - 24
+                if (!e.marginCam.live && radial > e.marginCam.atRadialM - 38
                     && e.touchdownAt < 0) {
                   e.marginCam.live = true;
                   e.trackBall = true;
@@ -1051,49 +1067,74 @@ export function App() {
                       : e.marginCam.kind === "pole" ? "OFF THE POLE?"
                       : e.marginCam.kind === "board" ? "OFF THE BOARD?"
                       : "OFF THE FLOODLIGHT?",
-                    sub: "tap to skip",
+                    sub: e.lastResult
+                      ? `${Math.round(e.lastResult.exitMph)} mph off the bat`
+                      : undefined,
                     tone: "gold",
                   });
                 }
-                if (e.marginCam.live && e.touchdownAt < 0) stepScale = 0.34;
+                if (e.marginCam.live && e.touchdownAt < 0) {
+                  // Slow-mo only in the last 5% of travel: full
+                  // speed until radial crosses 95% of the target
+                  // distance, then dilate hard to the moment.
+                  const slowFrom = e.marginCam.atRadialM * 0.95;
+                  if (radial > slowFrom) {
+                    const closeness = clamp(
+                      (radial - slowFrom) / Math.max(1, e.marginCam.atRadialM - slowFrom), 0, 1);
+                    stepScale = 0.62 - closeness * 0.36; // 0.62 -> 0.26
+                  }
+                }
               }
               if (e.phase === "replay") {
                 const pkg = e.replayPackage;
                 e.replayT += rawDt;
-                // Director replay at contact: slow-mo swing into the
-                // hit point at replayT=0.5, a held freeze there
-                // while the camera pans/dollies/jibs around the
-                // batter, then the follow-through settles. The
-                // screen-space effect fires at the contact point
-                // the moment the freeze begins.
-                const FREEZE_END = 0.95;
-                e.swingT = e.replayT < 0.5
-                  ? e.replayT * 0.22
-                  : e.replayT < FREEZE_END
+                // Director replay, three close angles on the same
+                // hit: each shot re-runs the slow-mo swing into
+                // the contact freeze from its own camera, the
+                // contact effect firing at the hit point as each
+                // freeze begins. The final angle lets the ball
+                // tear away with its trail, then play resumes.
+                const SHOT = 1.05;
+                const shot = Math.min(2, Math.floor(e.replayT / SHOT));
+                const shotT = e.replayT - shot * SHOT;
+                if (shot !== e.replayShot) {
+                  e.replayShot = shot;
+                  e.replayShotAt = e.replayT;
+                  e.replayLaunched = false;
+                  e.flight = null;
+                  e.trail = [];
+                  sfx.swingWhoosh();
+                }
+                const CONTACT_AT = 0.45;
+                const FREEZE_END = 0.78;
+                e.swingT = shotT < CONTACT_AT
+                  ? (shotT / CONTACT_AT) * 0.11
+                  : shotT < FREEZE_END
                     ? 0.11
-                    : 0.11 + 0.45 * (1 - Math.exp(-(e.replayT - FREEZE_END) * 0.9));
-                if (!e.replayLaunched && e.replayT >= 0.5 && e.lastResult) {
+                    : 0.11 + 0.5 * (1 - Math.exp(-(shotT - FREEZE_END) * 2.2));
+                if (!e.replayLaunched && shotT >= CONTACT_AT && e.lastResult) {
                   e.replayLaunched = true;
                   e.flight = launchFlight(e.lastResult);
                   e.trail = [];
                   sfx.batCrack(1, e.lastResult?.kind ?? "homer");
-                  sfx.crowdGasp();
+                  if (shot === 0) sfx.crowdGasp();
                   e.shake = Math.max(e.shake, 4);
                   e.contactFlash = 1;
                   const at = rendererRef.current?.contactScreen() ?? { x: 42, y: 56 };
-                  setContactFx({ id: Date.now(), x: at.x, y: at.y });
+                  setContactFx({ id: Date.now() + shot, x: at.x, y: at.y });
                 }
-                // Ball hangs at the hit point through the freeze,
-                // then barely creeps as the move finishes.
-                stepScale = e.replayT < FREEZE_END ? 0.015 : 0.22;
+                // Ball hangs at the hit point through each freeze;
+                // on the last angle it releases and flies slow-mo
+                // out of the close-up, trail and all.
+                stepScale = shotT < FREEZE_END ? 0.015 : shot === 2 ? 0.42 : 0.1;
                 if (e.flight) {
                   const d = Math.round(Math.hypot(e.flight.x, e.flight.z) * 3.281);
                   setReplayDist((prev) => (Math.abs(prev - d) >= 2 ? d : prev));
                 }
-                if (e.replayT >= (pkg?.contactHold ?? 1.7) && e.lastResult) {
+                if (e.replayT >= (pkg?.contactHold ?? 3.15) && e.lastResult) {
                   // Hand back to play: normal behind-batter camera
-                  // twists toward the ball's travel at full speed.
-                  // No ball cam, no trail.
+                  // twists toward the ball's travel at full speed,
+                  // trail drawing behind it.
                   e.phase = "flight";
                   e.phaseT = 0;
                   e.flight = launchFlight(e.lastResult);
@@ -1112,6 +1153,17 @@ export function App() {
               }
               if (e.flight) {
                 e.flight = stepFlight(e.flight, dt * stepScale, stadiumRef.current);
+                // Ball trail: record the flight path for the
+                // renderer's ribbon. (It went away when this push
+                // was dropped — the ribbon was drawing an empty
+                // array.) Spacing guard keeps slow-mo/replay freeze
+                // from stacking points; cap keeps the tail bounded.
+                const lastTrail = e.trail[e.trail.length - 1];
+                if (!lastTrail ||
+                    Math.hypot(e.flight.x - lastTrail.x, e.flight.y - lastTrail.y, e.flight.z - lastTrail.z) > 0.55) {
+                  e.trail.push({ x: e.flight.x, y: e.flight.y, z: e.flight.z });
+                  if (e.trail.length > 72) e.trail.splice(0, e.trail.length - 72);
+                }
                 const ev = e.flight.event;
                 // A ball can bounce off the seats INTO a board — that
                 // thuds physically, but only the scored target hit
@@ -1213,6 +1265,7 @@ export function App() {
                       name: pkg.name,
                       reasons: e.critical?.reasons ?? [],
                       tier: e.critical?.tier ?? 1,
+                      exitMph: Math.round(r.exitMph),
                     });
                     e.flight = null;
                     e.trail = [];
@@ -1341,8 +1394,9 @@ export function App() {
           shake: e.shake,
           stadium: stadiumRef.current,
           replayShot: e.phase === "replay" ? e.replayShot : -1,
-          replayCam: e.replayPackage?.cam ?? "orbit",
+          replayCam: e.replayPackage?.cams[Math.max(0, Math.min(2, e.replayShot))] ?? "orbit",
           replayT: e.replayT,
+          replayShotT: e.phase === "replay" ? Math.max(0, e.replayT - e.replayShotAt) : 0,
           pitcherLook: pitcherLookFrom(e.pitcher),
           pitcherHand: e.pitcher.hand,
           pitcherDelivery: e.pitcher.delivery,
@@ -1499,7 +1553,12 @@ export function App() {
       freezePose: (opts: {
         swingT?: number; pitcherT?: number; camera?: CameraMode; time?: number;
         flightBall?: { x: number; y: number; z: number } | null;
+        pitcher?: string;
       } | null) => {
+        if (opts?.pitcher) {
+          engine.current.pitcher = pitcherById(opts.pitcher);
+          setPitcherUi(engine.current.pitcher);
+        }
         engine.current.poseFreeze = opts === null ? null : {
           swingT: opts.swingT ?? -1,
           pitcherT: opts.pitcherT ?? -1,
@@ -1878,7 +1937,7 @@ export function App() {
                   ⚡ CRITICAL REPLAY{replayInfo ? ` · ${replayInfo.name}` : ""}
                 </span>
                 <span className="candy-chip candy-chip-gold px-3 py-1 text-sm font-black tabular-nums">
-                  {replayDist} ft
+                  {replayDist} ft{replayInfo ? ` · ${replayInfo.exitMph} mph` : ""}
                 </span>
               </div>
               {replayInfo && replayInfo.reasons.length > 0 && (

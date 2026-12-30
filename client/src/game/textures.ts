@@ -730,6 +730,249 @@ export function patternTexture(pattern: string, base: string, accent: string): T
         c.globalAlpha = 1;
         break;
       }
+      case "wavecrest": {
+        // Great-wave curl with foam fingers (outfit render set 1).
+        for (let row = 0; row < 2; row++) for (let col = 0; col < 2; col++) {
+          const cx = 128 + col * 256, cy = 150 + row * 256;
+          c.save(); c.translate(cx, cy);
+          c.globalAlpha = 0.55;
+          c.beginPath(); c.arc(0, 30, 118, Math.PI * 0.95, Math.PI * 2.05); c.lineWidth = 44; c.stroke();
+          c.globalAlpha = 0.9;
+          c.beginPath(); c.arc(0, 30, 88, Math.PI * 0.9, Math.PI * 2.1); c.lineWidth = 34; c.stroke();
+          c.globalAlpha = 1;
+          c.beginPath(); c.arc(6, 34, 56, Math.PI * 0.85, Math.PI * 2.15); c.lineWidth = 24; c.stroke();
+          // Foam claws spilling off the crest.
+          for (let i = 0; i < 7; i++) {
+            const a = Math.PI * (1.05 + i * 0.16);
+            const fx = Math.cos(a) * 112, fy = 30 + Math.sin(a) * 112;
+            c.beginPath();
+            c.ellipse(fx, fy, 13 - i, 24, a + Math.PI / 2, 0, Math.PI * 2);
+            c.fill();
+            c.beginPath(); c.arc(fx + 16, fy + 20, 6, 0, Math.PI * 2); c.fill();
+          }
+          c.beginPath(); c.arc(6, 34, 30, 0, Math.PI * 2); c.fill();
+          c.restore();
+        }
+        // Sea lines under each curl.
+        c.globalAlpha = 0.5; c.lineWidth = 7;
+        for (let y = 236; y < 512; y += 128) {
+          c.beginPath();
+          for (let x = 0; x <= 512; x += 16) c.lineTo(x, y + Math.sin(x / 34) * 7);
+          c.stroke();
+        }
+        c.globalAlpha = 1;
+        break;
+      }
+      case "dragon": {
+        // Gold serpent coiling down the garment, scale arcs + head
+        // (outfit render set 2).
+        const spine: [number, number][] = [];
+        for (let i = 0; i <= 40; i++) {
+          const t = i / 40;
+          spine.push([256 + Math.sin(t * Math.PI * 2.6) * 118, 30 + t * 452]);
+        }
+        c.lineCap = "round";
+        c.globalAlpha = 0.35; c.lineWidth = 64;
+        c.beginPath();
+        spine.forEach(([x, y], i) => (i === 0 ? c.moveTo(x, y) : c.lineTo(x, y)));
+        c.stroke();
+        c.globalAlpha = 1; c.lineWidth = 46;
+        c.beginPath();
+        spine.forEach(([x, y], i) => (i === 0 ? c.moveTo(x, y) : c.lineTo(x, y)));
+        c.stroke();
+        // Scale arcs along the body.
+        c.save(); c.strokeStyle = base; c.globalAlpha = 0.55; c.lineWidth = 4;
+        for (let i = 2; i < spine.length - 1; i += 2) {
+          const [x, y] = spine[i] as [number, number];
+          c.beginPath(); c.arc(x, y, 20, 0.15 * Math.PI, 0.85 * Math.PI); c.stroke();
+          c.beginPath(); c.arc(x - 14, y + 8, 13, 0.15 * Math.PI, 0.85 * Math.PI); c.stroke();
+          c.beginPath(); c.arc(x + 14, y + 8, 13, 0.15 * Math.PI, 0.85 * Math.PI); c.stroke();
+        }
+        c.restore();
+        // Head: snout, horn, eye, whiskers at the top of the coil.
+        const [hx, hy] = spine[0] as [number, number];
+        c.beginPath(); c.ellipse(hx + 18, hy - 6, 40, 26, -0.25, 0, Math.PI * 2); c.fill();
+        c.beginPath();
+        c.moveTo(hx - 8, hy - 26); c.quadraticCurveTo(hx - 34, hy - 58, hx - 58, hy - 52);
+        c.quadraticCurveTo(hx - 30, hy - 34, hx + 2, hy - 18); c.closePath(); c.fill();
+        c.save(); c.fillStyle = base;
+        c.beginPath(); c.arc(hx + 30, hy - 14, 6, 0, Math.PI * 2); c.fill();
+        c.restore();
+        c.lineWidth = 5;
+        for (const s of [-1, 1]) {
+          c.beginPath();
+          c.moveTo(hx + 52, hy + s * 4);
+          c.quadraticCurveTo(hx + 92, hy + s * 16, hx + 108, hy + s * 42);
+          c.stroke();
+        }
+        // Tail flame at the bottom.
+        const [tx, ty] = spine[spine.length - 1] as [number, number];
+        for (let i = -1; i <= 1; i++) {
+          c.beginPath();
+          c.moveTo(tx + i * 14 - 9, ty + 6);
+          c.quadraticCurveTo(tx + i * 22, ty + 34, tx + i * 30, ty + 58);
+          c.quadraticCurveTo(tx + i * 10, ty + 36, tx + i * 14 + 9, ty + 6);
+          c.closePath(); c.fill();
+        }
+        break;
+      }
+      case "planet": {
+        // Ringed planet over a starfield (outfit render set 4).
+        for (let i = 0; i < 190; i++) {
+          c.globalAlpha = 0.3 + rnd() * 0.7;
+          c.beginPath(); c.arc(rnd() * 512, rnd() * 512, 1.4 + rnd() * 3.6, 0, Math.PI * 2); c.fill();
+        }
+        c.globalAlpha = 1;
+        for (let i = 0; i < 7; i++) drawStar(c, rnd() * 512, rnd() * 512, 9 + rnd() * 8);
+        const px = 256, py = 248, pr = 104;
+        const g = c.createRadialGradient(px - 38, py - 42, 14, px, py, pr);
+        g.addColorStop(0, "#f0abfc");
+        g.addColorStop(0.55, accent);
+        g.addColorStop(1, "#2e1065");
+        c.fillStyle = g;
+        c.beginPath(); c.arc(px, py, pr, 0, Math.PI * 2); c.fill();
+        c.save();
+        c.beginPath(); c.arc(px, py, pr, 0, Math.PI * 2); c.clip();
+        c.globalAlpha = 0.28; c.fillStyle = "#ffffff";
+        for (const [by, bh] of [[-58, 16], [-22, 11], [16, 19], [56, 12]] as const) {
+          c.beginPath(); c.ellipse(px, py + by, pr, bh, 0, 0, Math.PI * 2); c.fill();
+        }
+        c.restore();
+        c.globalAlpha = 1;
+        // Ring, front half brighter.
+        c.strokeStyle = "#f5d0fe";
+        for (const [rw, lw, al] of [[168, 15, 0.95], [192, 7, 0.6]] as const) {
+          c.globalAlpha = al; c.lineWidth = lw;
+          c.beginPath(); c.ellipse(px, py + 8, rw, rw * 0.3, -0.32, 0, Math.PI * 2); c.stroke();
+        }
+        c.globalAlpha = 1;
+        break;
+      }
+      case "bamboo": {
+        // Bamboo stalks + leaves (outfit render set 5).
+        for (let s = 0; s < 4; s++) {
+          const x = 70 + s * 124 + (s % 2) * 22;
+          const w = 30 - (s % 2) * 7;
+          c.globalAlpha = 0.92;
+          c.fillRect(x - w / 2, -10, w, 532);
+          c.save(); c.fillStyle = base; c.globalAlpha = 0.85;
+          for (let y = 44 + (s % 3) * 30; y < 512; y += 104) c.fillRect(x - w / 2, y, w, 7);
+          c.restore();
+          c.globalAlpha = 0.35;
+          c.fillRect(x - w / 2 + 4, -10, 6, 532);
+          c.globalAlpha = 1;
+          // Leaf sprays at the nodes.
+          for (let n = 0; n < 3; n++) {
+            const ny = 80 + n * 160 + (s % 2) * 46;
+            for (let l = 0; l < 5; l++) {
+              const dir = l % 2 === 0 ? 1 : -1;
+              const a = dir * (0.5 + l * 0.24);
+              c.save(); c.translate(x, ny); c.rotate(a);
+              c.beginPath();
+              c.moveTo(0, 0);
+              c.quadraticCurveTo(38, -11, 84, -4);
+              c.quadraticCurveTo(38, 7, 0, 0);
+              c.fill();
+              c.restore();
+            }
+          }
+        }
+        break;
+      }
+      case "bolt": {
+        // One huge diagonal bolt splitting the garment (set 6).
+        c.save(); c.translate(256, 256); c.rotate(0.42);
+        c.globalAlpha = 0.35;
+        c.beginPath();
+        c.moveTo(56, -330); c.lineTo(-96, 30); c.lineTo(-18, 30);
+        c.lineTo(-70, 330); c.lineTo(116, -60); c.lineTo(30, -60);
+        c.closePath(); c.fill();
+        c.globalAlpha = 1;
+        c.beginPath();
+        c.moveTo(38, -330); c.lineTo(-72, 22); c.lineTo(-8, 22);
+        c.lineTo(-52, 330); c.lineTo(88, -66); c.lineTo(16, -66);
+        c.closePath(); c.fill();
+        c.restore();
+        break;
+      }
+      case "lava": {
+        // Cracked black rock, molten seams (bat render 7).
+        c.fillStyle = "#1c0a06";
+        c.fillRect(0, 0, 512, 512);
+        for (let i = 0; i < 46; i++) {
+          c.fillStyle = i % 2 ? "#292524" : "#171210";
+          c.beginPath();
+          const x = rnd() * 512, y = rnd() * 512, r = 34 + rnd() * 62;
+          for (let k = 0; k < 7; k++) {
+            const a = (k / 7) * Math.PI * 2 + rnd() * 0.5;
+            const rr = r * (0.65 + rnd() * 0.5);
+            if (k === 0) c.moveTo(x + Math.cos(a) * rr, y + Math.sin(a) * rr);
+            else c.lineTo(x + Math.cos(a) * rr, y + Math.sin(a) * rr);
+          }
+          c.closePath(); c.fill();
+        }
+        c.strokeStyle = accent; c.lineCap = "round";
+        c.shadowColor = "#f97316"; c.shadowBlur = 18;
+        for (let i = 0; i < 15; i++) {
+          let x = rnd() * 512, y = rnd() * 512;
+          c.lineWidth = 3 + rnd() * 6;
+          c.beginPath(); c.moveTo(x, y);
+          for (let k = 0; k < 5; k++) {
+            x += (rnd() - 0.5) * 190; y += (rnd() - 0.5) * 190;
+            c.lineTo(x, y);
+          }
+          c.stroke();
+        }
+        c.shadowBlur = 0;
+        c.fillStyle = "#fde68a";
+        for (let i = 0; i < 60; i++) {
+          c.globalAlpha = 0.5 + rnd() * 0.5;
+          c.beginPath(); c.arc(rnd() * 512, rnd() * 512, 1.6 + rnd() * 3.4, 0, Math.PI * 2); c.fill();
+        }
+        c.globalAlpha = 1;
+        break;
+      }
+      case "frost": {
+        // Ice crystal facets + snowflakes (bat render 8).
+        const g = c.createLinearGradient(0, 0, 512, 512);
+        g.addColorStop(0, "#e0f2fe");
+        g.addColorStop(0.55, base);
+        g.addColorStop(1, "#0369a1");
+        c.fillStyle = g;
+        c.fillRect(0, 0, 512, 512);
+        c.strokeStyle = "#ffffff";
+        for (let i = 0; i < 26; i++) {
+          c.globalAlpha = 0.18 + rnd() * 0.3;
+          c.lineWidth = 2 + rnd() * 4;
+          const x = rnd() * 512, y = rnd() * 512;
+          c.beginPath(); c.moveTo(x, y);
+          c.lineTo(x + (rnd() - 0.5) * 300, y + (rnd() - 0.5) * 300);
+          c.stroke();
+        }
+        c.globalAlpha = 0.95;
+        c.strokeStyle = accent; c.lineCap = "round";
+        const flake = (x: number, y: number, r: number) => {
+          c.lineWidth = Math.max(3, r * 0.1);
+          for (let k = 0; k < 6; k++) {
+            const a = (k / 6) * Math.PI * 2;
+            c.beginPath(); c.moveTo(x, y);
+            c.lineTo(x + Math.cos(a) * r, y + Math.sin(a) * r);
+            c.stroke();
+            for (const t of [0.55, 0.8]) {
+              const bx = x + Math.cos(a) * r * t, by = y + Math.sin(a) * r * t;
+              for (const s of [-1, 1]) {
+                c.beginPath(); c.moveTo(bx, by);
+                c.lineTo(bx + Math.cos(a + s * 0.8) * r * 0.3, by + Math.sin(a + s * 0.8) * r * 0.3);
+                c.stroke();
+              }
+            }
+          }
+        };
+        flake(128, 128, 62); flake(384, 110, 44); flake(256, 300, 74);
+        flake(96, 420, 40); flake(420, 400, 56);
+        c.globalAlpha = 1;
+        break;
+      }
       default:
         break;
     }

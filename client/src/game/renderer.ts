@@ -122,6 +122,8 @@ export interface SceneState {
   releaseYM: number;
   /** Seconds since the replay started (real time). */
   replayT: number;
+  /** Seconds since the current replay shot cut in. */
+  replayShotT: number;
   /** Customize preview orbit (radians) + zoom multiplier + pan (m). */
   customizeOrbit: number;
   /** Customize camera polar tilt (radians, clamped in the camera). */
@@ -285,6 +287,10 @@ function mixPose(a: JointPose, b: JointPose, t: number): JointPose {
     batDir: a.batDir && b.batDir ? mv(a.batDir, b.batDir).normalize() : (b.batDir ?? a.batDir),
     handL: mv(a.handL, b.handL),
     handR: mv(a.handR, b.handR),
+    elbowL: a.elbowL && b.elbowL ? mv(a.elbowL, b.elbowL) : (b.elbowL ?? a.elbowL),
+    elbowR: a.elbowR && b.elbowR ? mv(a.elbowR, b.elbowR) : (b.elbowR ?? a.elbowR),
+    kneeL: a.kneeL && b.kneeL ? mv(a.kneeL, b.kneeL) : (b.kneeL ?? a.kneeL),
+    kneeR: a.kneeR && b.kneeR ? mv(a.kneeR, b.kneeR) : (b.kneeR ?? a.kneeR),
   };
 }
 
@@ -790,6 +796,10 @@ function mirrorPose(p: JointPose): JointPose {
     grip: p.grip ? mx(p.grip) : null,
     batDir: p.batDir ? mx(p.batDir) : null,
     handL: mx(p.handR), handR: mx(p.handL),
+    elbowL: p.elbowR ? mx(p.elbowR) : undefined,
+    elbowR: p.elbowL ? mx(p.elbowL) : undefined,
+    kneeL: p.kneeR ? mx(p.kneeR) : undefined,
+    kneeR: p.kneeL ? mx(p.kneeL) : undefined,
   };
 }
 
@@ -828,52 +838,94 @@ function stanceWithAim(state: SceneState, coil: number): JointPose {
   return p;
 }
 
+// Pitcher delivery keys — authored as a RIGHT-hander in model space:
+// +z toward the plate, glove/stride side (L) at +x, throwing/pivot
+// side (R) at -x, matching the skeleton (UpperArm_L at +x). The old
+// keys had every target on the wrong side, so both arms crossed the
+// body, and hand/foot targets sat beyond limb reach (arm 0.585 m,
+// leg 0.894 m), which locked every elbow and knee straight. Every
+// target below is inside reach with a bent joint, and elbow/knee
+// hints put the mid-joints where a throwing body's actually go:
+// glove elbow down, throwing elbow cocked back at shoulder height,
+// stride knee driving forward, back knee bent on the kick.
+// Left-handers mirror the whole pose (mirrorPose).
 const P_SET = pose({
-  pelvis: V(0, 0.93, 0), chest: V(0, 1.39, 0.02), facing: 1.45, torsoTwist: 0,
-  footL: V(-0.16, 0, 0.18), footR: V(0.14, 0, -0.05),
-  footYawL: 0.15, footYawR: 1.35,
-  handL: V(-0.16, 1.24, 0.36), handR: V(0.02, 1.20, 0.38),
+  pelvis: V(0, 0.94, 0), chest: V(0, 1.40, 0.02), facing: 1.38, torsoTwist: -0.08,
+  footL: V(0.17, 0, 0.22), footR: V(-0.15, 0, -0.04),
+  footYawL: 0.35, footYawR: 1.35,
+  handL: V(0.10, 1.22, 0.34), handR: V(-0.04, 1.18, 0.36),
+  elbowL: V(0.34, 1.02, 0.10), elbowR: V(-0.36, 1.00, 0.08),
+  kneeL: V(0.20, 0.50, 0.30), kneeR: V(-0.18, 0.50, 0.10),
   headLook: V(0, 0, 1),
 });
-// Rocker step: small step back, hands drop together, weight gathers.
+// Rocker step: small step back with the stride foot, hands drop
+// together, weight gathers over the pivot leg.
 const P_ROCK = pose({
-  pelvis: V(0.03, 0.95, -0.14), chest: V(0.03, 1.41, -0.12), facing: 1.30, torsoTwist: -0.12,
-  footL: V(-0.20, 0.10, -0.28), footR: V(0.14, 0, -0.05),
-  footYawL: 0.3, footYawR: 1.35,
-  handL: V(-0.12, 1.02, 0.30), handR: V(0.08, 0.98, 0.30),
+  pelvis: V(0.02, 0.95, -0.10), chest: V(0.02, 1.41, -0.08), facing: 1.25, torsoTwist: -0.15,
+  footL: V(0.20, 0.06, -0.30), footR: V(-0.15, 0, -0.04),
+  footYawL: 0.4, footYawR: 1.35,
+  handL: V(0.08, 1.04, 0.26), handR: V(-0.02, 1.00, 0.28),
+  elbowL: V(0.32, 0.86, 0.02), elbowR: V(-0.34, 0.84, 0.00),
+  kneeL: V(0.22, 0.52, -0.08), kneeR: V(-0.18, 0.50, 0.10),
   headLook: V(0, 0, 1),
 });
-// Leg lift balance: knee high, glove out front, ball hand hidden behind.
+// Leg lift balance: stride thigh up, shin hanging, glove presented
+// toward the plate, ball hand broken down behind the hip, chest
+// closed (turned toward first base), head still on the target.
 const P_LIFT = pose({
-  pelvis: V(0.02, 0.97, -0.04), chest: V(0.02, 1.43, -0.02), facing: 1.02, torsoTwist: -0.4,
-  footL: V(-0.24, 0.84, 0.34), footR: V(0.14, 0, -0.05),
+  pelvis: V(-0.02, 0.97, -0.02), chest: V(-0.02, 1.43, 0.00), facing: 0.98, torsoTwist: -0.35,
+  footL: V(0.30, 0.78, 0.30), footR: V(-0.15, 0, -0.04),
   footYawL: 0.45, footYawR: 1.35,
-  handL: V(-0.34, 1.38, 0.44), handR: V(0.38, 1.2, -0.4),
+  handL: V(0.22, 1.34, 0.30), handR: V(-0.26, 1.12, -0.18),
+  elbowL: V(0.36, 1.12, 0.12), elbowR: V(-0.38, 1.28, -0.30),
+  kneeL: V(0.34, 0.92, 0.42), kneeR: V(-0.17, 0.52, 0.08),
   headLook: V(0, 0, 1),
 });
-// Stride + arm cocked: front leg drives down the mound, throwing arm
-// laid back in the L, glove tucked.
+// Hand break: stride leg starts down the mound, throwing arm swings
+// down and back on its pendulum, glove arm reaching for the target.
+const P_BREAK = pose({
+  pelvis: V(0, 0.92, 0.16), chest: V(0, 1.38, 0.22), facing: 1.18, torsoTwist: -0.38,
+  footL: V(0.22, 0.42, 0.52), footR: V(-0.15, 0, -0.04),
+  footYawL: 0.3, footYawR: 1.3,
+  handL: V(0.24, 1.28, 0.44), handR: V(-0.34, 1.06, -0.10),
+  elbowL: V(0.38, 1.10, 0.24), elbowR: V(-0.44, 1.22, -0.22),
+  kneeL: V(0.28, 0.62, 0.58), kneeR: V(-0.17, 0.52, 0.10),
+  headLook: V(0, 0, 1),
+});
+// Stride foot plant + arm cocked: hips opening, chest still closed,
+// throwing elbow at shoulder height with the forearm laid back,
+// glove tucked into the chest, front knee bent over the toe.
 const P_STRIDE = pose({
-  pelvis: V(0, 0.90, 0.34), chest: V(0, 1.34, 0.46), facing: 1.38, torsoTwist: -0.3,
-  footL: V(-0.18, 0.06, 1.12), footR: V(0.15, 0.10, -0.22),
-  footYawL: 0.1, footYawR: 1.25,
-  handL: V(-0.34, 1.18, 0.5), handR: V(0.48, 1.84, -0.06),
+  pelvis: V(0, 0.88, 0.40), chest: V(0, 1.34, 0.46), facing: 1.42, torsoTwist: -0.30,
+  footL: V(0.15, 0.04, 0.90), footR: V(-0.14, 0.16, -0.12),
+  footYawL: 0.18, footYawR: 1.25,
+  handL: V(0.16, 1.22, 0.62), handR: V(-0.34, 1.72, 0.02),
+  elbowL: V(0.38, 1.18, 0.44), elbowR: V(-0.42, 1.48, 0.10),
+  kneeL: V(0.18, 0.48, 0.72), kneeR: V(-0.16, 0.50, 0.16),
   headLook: V(0, -0.05, 1),
 });
+// Release: chest square to the plate, arm at full extension out
+// front and up, front leg braced, back leg driving off the rubber.
 const P_RELEASE = pose({
-  pelvis: V(0, 0.89, 0.52), chest: V(0, 1.31, 0.76), facing: 1.60, torsoTwist: 0.05,
-  footL: V(-0.18, 0, 1.18), footR: V(0.16, 0.28, -0.38),
-  footYawL: 0.1, footYawR: 1.2,
-  handL: V(-0.2, 1.14, 0.52), handR: V(0.24, 1.96, 1.02),
+  pelvis: V(0, 0.86, 0.50), chest: V(-0.02, 1.30, 0.66), facing: 1.58, torsoTwist: 0.05,
+  footL: V(0.15, 0, 0.96), footR: V(-0.12, 0.30, -0.18),
+  footYawL: 0.15, footYawR: 1.15,
+  handL: V(0.10, 1.14, 0.66), handR: V(-0.16, 1.86, 0.92),
+  elbowL: V(0.34, 1.10, 0.52), elbowR: V(-0.34, 1.62, 0.62),
+  kneeL: V(0.18, 0.46, 0.80), kneeR: V(-0.16, 0.52, 0.18),
   headLook: V(0, -0.1, 1),
 });
-// Follow-through: arm whips across the body, back leg kicks up behind.
+// Follow-through: torso hinged over the braced front leg, throwing
+// arm whipped across to the glove-side hip, back leg kicked up
+// behind with the knee bent, glove at the chest.
 const P_FOLLOW = pose({
-  pelvis: V(0, 0.88, 0.62), chest: V(-0.06, 1.26, 0.88), facing: 1.82, torsoTwist: 0.25,
-  footL: V(-0.18, 0, 1.18), footR: V(0.30, 0.92, -0.58),
-  footYawL: 0.1, footYawR: 1.0,
-  handL: V(-0.08, 1.02, 0.66), handR: V(-0.34, 0.68, 1.08),
-  headLook: V(0, 0.1, 1),
+  pelvis: V(0.02, 0.87, 0.58), chest: V(0.04, 1.24, 0.82), facing: 1.80, torsoTwist: 0.22,
+  footL: V(0.15, 0, 0.96), footR: V(0.02, 0.55, -0.18),
+  footYawL: 0.15, footYawR: 1.0,
+  handL: V(0.28, 1.06, 0.70), handR: V(0.16, 0.98, 0.80),
+  elbowL: V(0.44, 1.02, 0.60), elbowR: V(-0.30, 1.16, 0.66),
+  kneeL: V(0.20, 0.46, 0.86), kneeR: V(-0.10, 0.42, 0.22),
+  headLook: V(0, 0.05, 1),
 });
 
 function pitcherPoseBase(state: SceneState): JointPose {
@@ -889,12 +941,12 @@ function pitcherPoseBase(state: SceneState): JointPose {
     const cycle = time % 7;
     if (cycle < 1.1) {
       // Glove tap: ball hand pats the glove twice.
-      const tap = Math.abs(Math.sin(cycle * Math.PI * 2)) ;
-      p.handR = p.handR.clone().lerp(V(-0.14, 1.26, 0.40), tap * 0.85);
+      const tap = Math.abs(Math.sin(cycle * Math.PI * 2));
+      p.handR = p.handR.clone().lerp(V(0.06, 1.24, 0.38), tap * 0.85);
     } else if (cycle > 3.4 && cycle < 4.6) {
-      // Rosin: hand drops behind and shakes.
+      // Rosin: throwing hand drops behind the hip and shakes.
       const k = Math.sin(((cycle - 3.4) / 1.2) * Math.PI);
-      p.handR = p.handR.clone().lerp(V(0.34, 0.78, -0.18), k);
+      p.handR = p.handR.clone().lerp(V(-0.34, 0.86, -0.16), k);
       p.handR.x += Math.sin(time * 22) * 0.02 * k;
     }
     return p;
@@ -909,7 +961,8 @@ function pitcherPoseBase(state: SceneState): JointPose {
     p.footL = p.footL.clone(); p.footL.y += Math.sin(t * 9) * 0.015;
     return p;
   }
-  if (t < 0.56) return mixPoseLag(P_LIFT, P_STRIDE, easeIn((t - 0.47) / 0.09), easeInOut((t - 0.47) / 0.09));
+  if (t < 0.515) return mixPoseLag(P_LIFT, P_BREAK, easeInOut((t - 0.47) / 0.045), easeInOut((t - 0.47) / 0.045));
+  if (t < 0.56) return mixPoseLag(P_BREAK, P_STRIDE, easeIn((t - 0.515) / 0.045), easeInOut((t - 0.515) / 0.045));
   if (t < 0.62) return mixPoseLag(P_STRIDE, P_RELEASE, easeInQuart((t - 0.56) / 0.06), easeInQuart((t - 0.56) / 0.06));
   if (t < 0.9) return mixPose(P_RELEASE, P_FOLLOW, easeOutQuint((t - 0.62) / 0.28));
   if (t < 1.18) {
@@ -922,54 +975,84 @@ function pitcherPoseBase(state: SceneState): JointPose {
   return P_SET;
 }
 
-/** Delivery identity on top of the base motion, then mirror the whole
- *  thing for left-handers (throwing arm, stride leg and glove swap):
- *  sidearm drops the slot, high-kick lifts the knee to the chest,
- *  knuckleball pushes upright with a muted follow-through, stretch
- *  is compact and quick. The release point in pitches.ts matches. */
+/** Delivery identity on top of the base motion, then mirror the
+ *  whole thing for left-handers (throwing arm, stride leg and glove
+ *  swap sides). Each arm throws differently, in the body, not just
+ *  the release point:
+ *   - sidearm: low slot, arm sweeping around the hip, torso tilted
+ *     toward the glove side, shorter leg lift;
+ *   - highkick: knee to the chest, lean back at the top, big
+ *     follow-through kick;
+ *   - knuckle: upright push, short stride, muted follow-through;
+ *   - stretch: compact slide-step, barely any leg lift, quick hands;
+ *   - overhand: the base three-quarter delivery.
+ *  The release heights in pitchers.ts match these slots. */
 function pitcherPose(state: SceneState): JointPose {
   const p = pitcherPoseBase(state);
   const t = state.pitcherT;
   const delivery = state.pitcherDelivery ?? "overhand";
-  if (t >= 0 && delivery !== "overhand") {
-    // How deep into the delivery the identity pose is (0 set, 1 release).
-    const k = smoothstep(0.16, 0.62, t) * (t > 0.9 ? Math.max(0, 1 - (t - 0.9) / 0.5) : 1);
+  if (delivery !== "overhand") {
+    // Identity is present from the set (0.35) and full by release,
+    // fading through the follow-through recovery.
+    const phase = t < 0 ? 0 : smoothstep(0.1, 0.62, t);
+    const fade = t > 0.95 ? Math.max(0, 1 - (t - 0.95) / 0.55) : 1;
+    const k = (0.35 + 0.65 * phase) * fade;
     p.handR = p.handR.clone();
     p.handL = p.handL.clone();
     p.footL = p.footL.clone();
+    p.footR = p.footR.clone();
     p.chest = p.chest.clone();
     p.pelvis = p.pelvis.clone();
+    if (p.elbowR) p.elbowR = p.elbowR.clone();
+    if (p.kneeL) p.kneeL = p.kneeL.clone();
+    const liftPhase = t >= 0.16 && t < 0.56
+      ? Math.sin(clamp((t - 0.16) / 0.4, 0, 1) * Math.PI) : 0;
     if (delivery === "sidearm") {
-      p.handR.y -= 0.52 * k; // low slot, arm sweeping around the hip
-      p.handR.x += 0.2 * k;
-      p.chest.x += 0.07 * k; // torso tilts toward the glove side
-      p.pelvis.y -= 0.05 * k;
-      p.footL.y *= 0.72;
+      // Low slot: hand and elbow drop to hip height and out to the
+      // throwing side, torso tilts over the glove side.
+      p.handR.y -= 0.36 * k;
+      p.handR.x -= 0.12 * k;
+      if (p.elbowR) { p.elbowR.y -= 0.30 * k; p.elbowR.x -= 0.10 * k; }
+      p.chest.x += 0.07 * k;
+      p.pelvis.y -= 0.04 * k;
+      p.footL.y *= 1 - 0.28 * liftPhase;
     } else if (delivery === "highkick") {
-      const lift = Math.sin(clamp((t - 0.16) / 0.4, 0, 1) * Math.PI);
-      p.footL.y += 0.34 * lift; // knee to the chest
-      p.footL.z -= 0.08 * lift;
-      p.chest.z -= 0.05 * lift; // lean back at the top
-      p.handR.y += 0.06 * k;
+      // Knee to the chest at the top, lean back, then drive.
+      p.footL.y += 0.24 * liftPhase;
+      p.footL.z -= 0.10 * liftPhase;
+      if (p.kneeL) { p.kneeL.y += 0.20 * liftPhase; p.kneeL.z -= 0.06 * liftPhase; }
+      p.chest.z -= 0.06 * liftPhase;
+      p.chest.y += 0.02 * liftPhase;
+      p.handR.y += 0.05 * k;
+      if (t > 0.62) p.footR.y += 0.12 * k; // bigger back-leg kick
     } else if (delivery === "knuckle") {
-      p.handR.y -= 0.24 * k; // upright push, no whip
-      p.handR.z += 0.1 * k;
-      p.footL.y *= 0.6;
-      p.chest.y += 0.03 * k;
+      // Upright push: stays tall, short stride, arm pushes the ball
+      // out front instead of whipping, follow-through stays home.
+      p.chest.y += 0.04 * k;
+      p.pelvis.y += 0.02 * k;
+      p.handR.y -= 0.17 * k;
+      p.handR.z += 0.07 * k;
+      if (p.elbowR) p.elbowR.y -= 0.10 * k;
+      p.footL.y *= 1 - 0.45 * liftPhase;
+      if (t > 0.62) { p.handR.x -= 0.14 * k; p.handR.y += 0.10 * k; p.footR.y -= 0.18 * k; }
     } else if (delivery === "stretch") {
-      p.footL.y *= 0.42; // compact slide-step, quick to the plate
-      p.pelvis.z *= 0.55;
-      p.handR.y -= 0.08 * k;
+      // Compact slide-step from the stretch: minimal lift, short
+      // stride, hands break quick and stay close to the body.
+      p.footL.y *= 1 - 0.58 * liftPhase;
+      p.pelvis.z *= 1 - 0.3 * k;
+      p.chest.z *= 1 - 0.22 * k;
+      p.handR.y -= 0.05 * k;
+      p.handR.z -= 0.04 * k;
     }
   }
   // Keep the ball hand out of the glove mesh at set / glove-tap:
   // enforce a minimum hand separation, pushing toward the plate.
-  if (t < 0.2) {
+  if (t >= 0 && t < 0.2) {
     const d = p.handR.distanceTo(p.handL);
-    if (d < 0.18) {
+    if (d < 0.16) {
       p.handR = p.handR.clone();
-      p.handR.z += (0.18 - d) * 0.9;
-      p.handR.y += (0.18 - d) * 0.35;
+      p.handR.z += (0.16 - d) * 0.9;
+      p.handR.y += (0.16 - d) * 0.35;
     }
   }
   return state.pitcherHand === "L" ? mirrorPose(p) : p;
@@ -3015,10 +3098,25 @@ export class Renderer {
         [0.001, 0.86]],
       skinny: [[0.001, 0], [0.02, 0.004], [0.0125, 0.04], [0.0125, 0.42],
         [0.019, 0.62], [0.027, 0.78], [0.024, 0.88], [0.001, 0.9]],
+      // Segmented bamboo stalk: node ridges up the barrel.
+      bamboo: [[0.001, 0], [0.026, 0.004], [0.016, 0.045], [0.016, 0.28],
+        [0.021, 0.3], [0.021, 0.325], [0.027, 0.36], [0.027, 0.46],
+        [0.033, 0.485], [0.033, 0.51], [0.037, 0.55], [0.037, 0.66],
+        [0.043, 0.685], [0.043, 0.71], [0.044, 0.76], [0.04, 0.845],
+        [0.001, 0.86]],
+      // Faceted ice crystal: pointed tip, 8-sided lathe below.
+      crystal: [[0.001, 0], [0.024, 0.004], [0.014, 0.045], [0.014, 0.34],
+        [0.022, 0.5], [0.036, 0.66], [0.04, 0.78], [0.026, 0.88],
+        [0.001, 0.94]],
+      // Knobbly lava club: fat irregular barrel.
+      club: [[0.001, 0], [0.03, 0.004], [0.018, 0.045], [0.018, 0.26],
+        [0.03, 0.38], [0.047, 0.48], [0.052, 0.6], [0.048, 0.72],
+        [0.052, 0.8], [0.04, 0.86], [0.001, 0.88]],
     };
     for (const [shape, pts] of Object.entries(profiles)) {
       const geo = new THREE.LatheGeometry(
-        pts.map(([r, y]) => new THREE.Vector2(r, y)), 26);
+        pts.map(([r, y]) => new THREE.Vector2(r, y)),
+        shape === "crystal" ? 8 : 26);
       const mesh = new THREE.Mesh(geo, this.batBarrelMat);
       if (shape === "axe") mesh.scale.z = 0.8; // oval barrel
       mesh.castShadow = true;
@@ -4105,28 +4203,29 @@ export class Renderer {
         break;
       }
       case "flight": {
-        // Tracked balls only (critical / board / pole — App decides).
-        // Broadcast ballcam from BEHIND the plate: the camera rises
-        // and pans toward the spray side but never leaves home, so
-        // field, wall and crowd are always in frame behind the ball.
-        // The old side-tracking dolly stared into empty sky and lost
-        // the ball in a blue void for seconds. Look locks onto the
-        // ball with a small lead; position only drifts.
+        // Tight-margin ball cam ONLY (App arms it when the wall /
+        // board / pole / floodlight is genuinely in doubt): a close
+        // chase camera riding behind-side of the ball as it closes
+        // in, lens punched in, so the gap between ball and wall
+        // fills the frame and the anticipation builds. The wall,
+        // boards and crowd stay behind the ball in frame — never
+        // the old sky-void follow.
         const b = state.flightBall ?? { x: 0, y: 4, z: 40 };
         const ballV = vis(b.x, Math.max(1.1, b.y), b.z);
-        const k = smoothstep(4, 70, b.z);
-        targetPos = V(
-          clamp(ballV.x * 0.22, -9, 9) * k,
-          2.7 + k * (5.5 + clamp(b.y, 0, 34) * 0.14),
-          6.2 + k * 2.2,
-        );
-        // Look slightly BELOW the ball so wall/crowd stay in the
-        // lower frame even at apex — never a void.
-        targetLook = ballV.clone().add(V(0, -1.6 * k, 0));
-        // Fine-margin slow-mo: punch the lens in on the ball as it
-        // closes on the wall/board/pole so the will-it-or-won't-it
-        // gap fills the frame. FOV eases back out on exit below.
-        this.flightZoom = clamp((b.z - 38) / 55, 0, 1);
+        const side = b.x >= 0 ? 1 : -1;
+        // Offset shrinks as the ball nears the target: wide enough
+        // to read the arc early, tight on the ball at the moment.
+        const close = clamp((Math.hypot(b.x, b.z) - 55) / 55, 0, 1);
+        targetPos = ballV.clone().add(V(
+          side * (7.5 - close * 2.6),
+          2.6 - close * 0.9,
+          10.5 - close * 3.2,
+        ));
+        // Look just past the ball toward its target so both the
+        // ball and the wall/board edge it is judging against are
+        // in frame together.
+        targetLook = ballV.clone().add(V(-side * 0.8, -0.5, -3.2));
+        this.flightZoom = 0.3 + close * 0.38;
         break;
       }
       case "replay": {
@@ -4149,13 +4248,33 @@ export class Renderer {
               ? ballV.clone().add(V(0, -1.4, 0))
               : V(0, 6, -40);
             break;
-          case "lowHero":
-            // Low behind the infield: ball sails over the wall with
-            // the grandstand filling the frame behind it.
-            const rise = clamp(state.replayT / 1.75, 0, 1);
-            targetPos = V(bs * (5.5 - rise * 2.5), 0.55 + rise * 1.5, -6.5 + rise * 2);
-            targetLook = V(bs * 0.45, 1.0, -0.1);
+          case "lowHero": {
+            // Ground-level hero, tight: camera at the dirt beside
+            // the box rising past the batter through contact, bat
+            // and ball huge against the grandstand.
+            const rise = clamp(state.replayShotT / 1.05, 0, 1);
+            targetPos = V(bs * (3.6 - rise * 1.1), 0.42 + rise * 1.15, -3.1 + rise * 1.3);
+            targetLook = ballV && state.replayShotT > 0.72
+              ? ballV.clone()
+              : V(bs * 0.5, 1.05, -0.15);
             break;
+          }
+          case "jib": {
+            // Jib arm: starts low behind the catcher, rises and
+            // swings around the batter's front through the freeze.
+            const sweep = clamp(state.replayShotT / 1.05, 0, 1);
+            const ang = (0.55 - sweep * 1.5) * -bs;
+            const radius = 3.1 - sweep * 0.7;
+            targetPos = V(
+              bs * 0.7 + Math.sin(ang) * radius,
+              0.65 + sweep * 1.9,
+              Math.cos(ang) * radius,
+            );
+            targetLook = ballV && state.replayShotT > 0.72
+              ? ballV.clone()
+              : V(bs * 0.55, 1.0, -0.1);
+            break;
+          }
           case "boardFinale": {
             // Behind/above the board as it clears or smacks it.
             const drift = Math.sin(state.replayT * 0.9) * 3;
@@ -4174,22 +4293,28 @@ export class Renderer {
             targetLook = ballV ?? V(0, 8, -60);
             break;
           }
-          case "dugout":
-            // Dugout rail along the base line: batter in profile at
-            // contact, then the look chases the ball out.
-            targetPos = V(-bs * 11, 2.3, -4.2);
-            targetLook = ballV && state.replayT > 0.55
+          case "dugout": {
+            // Dugout rail, close: batter in tight profile at
+            // contact, slow push along the line, then the look
+            // chases the ball out.
+            const push = clamp(state.replayShotT / 1.05, 0, 1);
+            targetPos = V(-bs * (5.6 - push * 1.2), 1.65, -2.4 + push * 0.8);
+            targetLook = ballV && state.replayShotT > 0.72
               ? ballV.clone()
-              : V(bs * 0.7, 0.92, -0.5);
+              : V(bs * 0.6, 0.98, -0.3);
             break;
-          case "centreField":
-            // Reverse broadcast angle from behind the pitcher: swing
-            // coming at camera, ball launched back overhead.
-            targetPos = V(5.6, 4.4, -29);
-            targetLook = ballV && state.replayT > 0.7
+          }
+          case "centreField": {
+            // Reverse angle from just in front of the mound, tight
+            // on the batter: swing coming at camera, ball launched
+            // back overhead. Slow push-in through the freeze.
+            const push = clamp(state.replayShotT / 1.05, 0, 1);
+            targetPos = V(2.7 - push * 0.7, 2.75 - push * 0.45, -13.6 + push * 2.4);
+            targetLook = ballV && state.replayShotT > 0.78
               ? ballV.clone()
-              : V(bs * 0.6, 0.95, 0);
+              : V(bs * 0.55, 0.98, 0);
             break;
+          }
           case "crane": {
             // High crane swoop: starts above the plate looking down
             // the arc, descending as the ball carries.
@@ -4202,12 +4327,17 @@ export class Renderer {
             targetLook = ballV ?? V(bs * 0.6, 1.1, -2);
             break;
           }
-          case "overShoulder":
+          case "overShoulder": {
             // Tight over-the-shoulder from behind the plate — the
-            // player's own view, punched in, ball tearing away.
-            targetPos = V(bs * 1.15, 2.05, 2.9);
-            targetLook = ballV ?? V(0, 2.2, -30);
+            // player's own view, punched right in on hands, bat
+            // and ball, then the ball tears away.
+            const push = clamp(state.replayShotT / 1.05, 0, 1);
+            targetPos = V(bs * (0.95 - push * 0.2), 1.92 - push * 0.18, 2.35 - push * 0.45);
+            targetLook = ballV && state.replayShotT > 0.6
+              ? ballV.clone()
+              : V(bs * 0.25, 1.02, -1.6);
             break;
+          }
           case "poleCam": {
             // Parked by the foul pole on the spray side, looking
             // back along the wall as the ball passes.
@@ -4218,20 +4348,21 @@ export class Renderer {
             break;
           }
           default: {
-            // Orbit dolly: camera sweeps around the batter through
-            // the slow-mo swing, pushing in as the barrel arrives;
-            // after contact the look whip-pans after the ball.
-            const sweep = clamp(state.replayT / 1.05, 0, 1);
-            const ang = (0.85 - sweep * 1.15) * -bs;
-            const radius = 3.6 - sweep * 1.05;
+            // Orbit dolly, close: camera sweeps around the batter
+            // through the slow-mo swing, pushing in tight as the
+            // barrel arrives; after the freeze the look follows
+            // the ball away.
+            const sweep = clamp(state.replayShotT / 1.05, 0, 1);
+            const ang = (0.8 - sweep * 1.35) * -bs;
+            const radius = 2.7 - sweep * 0.85;
             targetPos = V(
-              bs * 0.85 + Math.sin(ang) * radius,
-              1.2 + sweep * 0.35,
+              bs * 0.8 + Math.sin(ang) * radius,
+              1.18 + sweep * 0.42,
               Math.cos(ang) * radius,
             );
-            targetLook = ballV && state.replayT > 0.62
+            targetLook = ballV && state.replayShotT > 0.72
               ? ballV.clone()
-              : V(bs * 0.55, 0.9, -0.1);
+              : V(bs * 0.55, 0.95, -0.1);
             break;
           }
         }
@@ -4283,9 +4414,9 @@ export class Renderer {
     targetPos.y = Math.max(0.55, targetPos.y);
     targetPos.z = Math.min(8.6, targetPos.z);
     const horiz = Math.hypot(targetPos.x, targetPos.z);
-    if (horiz > 78) {
-      targetPos.x *= 78 / horiz;
-      targetPos.z *= 78 / horiz;
+    if (horiz > 112) {
+      targetPos.x *= 112 / horiz;
+      targetPos.z *= 112 / horiz;
     }
     if (cut && !this.reducedMotion && (state.camera === "replay" || state.camera === "flight")
         && this.camPos.distanceTo(targetPos) > 0.5) {
@@ -4303,7 +4434,12 @@ export class Renderer {
       this.camLook.lerpVectors(this.camBlend.fromLook, targetLook, bt);
       if (this.camBlend.t >= 1) this.camBlend = null;
     } else {
-      const k = cut || this.reducedMotion ? 1 : 1 - Math.pow(0.0001, Math.min(dt, 0.05));
+      // The margin chase cam must keep up with the ball; the
+      // batting/replay cameras ease at the calmer rate.
+      const k = cut || this.reducedMotion ? 1
+        : state.camera === "flight"
+          ? 1 - Math.pow(1e-11, Math.min(dt, 0.05))
+          : 1 - Math.pow(0.0001, Math.min(dt, 0.05));
       // Look and position smooth at matched rates in flight/replay:
       // a look that snaps while the position lags bends the ball's
       // apparent path.
@@ -4315,12 +4451,17 @@ export class Renderer {
       this.camLook.lerp(targetLook, lookK);
     }
 
-    // Lens: base FOV by aspect; flight cam zooms in (up to ~40%
-    // tighter) for the fine-margin moment, easing both ways.
+    // Lens: base FOV by aspect; the margin chase cam zooms in hard
+    // (set in the flight case), replay close-ups punch in ~25%,
+    // both easing back out on exit.
     const baseFov = this.camera.aspect < 0.75 ? 67
       : this.camera.aspect < 1.1 ? 56
       : this.camera.aspect < 1.8 ? 50 : 46;
-    if (state.camera !== "flight") this.flightZoom = Math.max(0, this.flightZoom - dt * 2.2);
+    if (state.camera === "replay") {
+      this.flightZoom += (0.26 - this.flightZoom) * Math.min(1, dt * 4);
+    } else if (state.camera !== "flight") {
+      this.flightZoom = Math.max(0, this.flightZoom - dt * 2.2);
+    }
     const wantFov = baseFov * (1 - 0.4 * this.flightZoom);
     if (Math.abs(this.camera.fov - wantFov) > 0.05) {
       this.camera.fov += (wantFov - this.camera.fov) * Math.min(1, dt * 5);

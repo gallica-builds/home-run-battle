@@ -71,6 +71,14 @@ export interface JointPose {
   batDir: THREE.Vector3 | null;
   handL: THREE.Vector3;
   handR: THREE.Vector3;
+  /** Optional authored mid-joint hints (pitcher delivery): where
+   *  the elbow/knee should sit, so two-bone IK bends the limb the
+   *  way a human joint actually bends instead of a fixed pole
+   *  locking it straight. Batter poses leave these unset. */
+  elbowL?: THREE.Vector3;
+  elbowR?: THREE.Vector3;
+  kneeL?: THREE.Vector3;
+  kneeR?: THREE.Vector3;
 }
 
 const V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
@@ -103,6 +111,10 @@ export function chibiPose(p: JointPose, isPitcher: boolean): JointPose {
     grip: p.grip ? hand(p.grip) : null,
     handL: hand(p.handL),
     handR: hand(p.handR),
+    elbowL: p.elbowL ? hand(p.elbowL) : undefined,
+    elbowR: p.elbowR ? hand(p.elbowR) : undefined,
+    kneeL: p.kneeL ? foot(p.kneeL) : undefined,
+    kneeR: p.kneeR ? foot(p.kneeR) : undefined,
   };
 }
 

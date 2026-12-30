@@ -422,30 +422,37 @@ export function resolveSwing(input: SwingInput): SwingResult {
   // assists (giant/moon/gold) are easy to square up, risk balls
   // (tiny/rocket/heavy/ghost) shrink it.
   const itemWindow =
-    pitch.type === "giantball" ? 0.42
-    : pitch.type === "goldball" ? 0.35
-    : pitch.type === "moonball" ? 0.28
-    : pitch.type === "freezeball" ? 0.24
+    pitch.type === "giantball" ? 0.34
+    : pitch.type === "goldball" ? 0.26
+    : pitch.type === "moonball" ? 0.22
+    : pitch.type === "freezeball" ? 0.18
     : pitch.type === "doubleball" || pitch.type === "lifeball" ||
-      pitch.type === "fireball" || pitch.type === "bombball" ? 0.18
-    : pitch.type === "multiball" ? 0.12
-    : pitch.type === "magnetball" ? 0.1
-    : pitch.type === "targetball" ? 0.08
-    : pitch.type === "ghostball" ? -0.04
-    : pitch.type === "heavyball" ? -0.06
-    : pitch.type === "twisterball" ? -0.1
-    : pitch.type === "rocketball" ? -0.14
-    : pitch.type === "tinyball" ? -0.24
+      pitch.type === "fireball" || pitch.type === "bombball" ? 0.13
+    : pitch.type === "multiball" ? 0.09
+    : pitch.type === "magnetball" ? 0.07
+    : pitch.type === "targetball" ? 0.05
+    : pitch.type === "ghostball" ? -0.05
+    : pitch.type === "heavyball" ? -0.07
+    : pitch.type === "twisterball" ? -0.11
+    : pitch.type === "rocketball" ? -0.15
+    : pitch.type === "tinyball" ? -0.26
     : 0;
-  // Edge-of-the-square pitches get extra leeway: a ball on the
-  // black is harder to reach with the oval, so the contact window
-  // widens there instead of demanding pixel-perfect aim at the rim.
+  // Edge-of-the-square pitches get a little extra leeway: a ball on
+  // the black is harder to reach with the oval, so the contact
+  // window widens slightly there instead of demanding pixel-perfect
+  // aim at the rim. Small on purpose — parking the oval in the
+  // middle and swinging at a corner pitch must miss.
   const edgeAssist =
-    (Math.abs(pitch.targetX) > 0.55 ? 0.14 : 0) +
-    (pitch.targetY < 0.2 || pitch.targetY > 0.8 ? 0.1 : 0);
-  const windowScale = 1 + (contact - 10) * 0.03 + itemWindow + edgeAssist;
+    (Math.abs(pitch.targetX) > 0.55 ? 0.05 : 0) +
+    (pitch.targetY < 0.2 || pitch.targetY > 0.8 ? 0.03 : 0);
+  // Contact upgrades are the leeway: each point widens the contact
+  // area ~4% and stretches the timing window ~2.5%, so a geared-up
+  // slugger genuinely reaches balls a rookie whiffs on. Capped so
+  // max gear is generous, never automatic.
+  const windowScale = clamp(1 + (contact - 10) * 0.04 + itemWindow + edgeAssist, 0.55, 1.85);
+  const timingScale = clamp(1 + (contact - 10) * 0.025 + itemWindow * 0.7, 0.6, 1.6);
   const contactRadius = SWING.contactRadius * windowScale;
-  const timingWindow = SWING.timingWindowSec * windowScale;
+  const timingWindow = SWING.timingWindowSec * timingScale;
   const timingMs = Math.round(timingSec * 1000);
   const timingLabel = timingLabelFor(timingSec);
 
@@ -461,7 +468,7 @@ export function resolveSwing(input: SwingInput): SwingResult {
   if (Math.abs(timingSec) > timingWindow) {
     return whiff(timingSec < 0 ? "Way early!" : "Way late!");
   }
-  if (aimError > contactRadius * 1.65) {
+  if (aimError > contactRadius * 1.35) {
     // Oval nowhere near the ball: clean miss.
     return whiff("Swing and a miss!");
   }
@@ -481,25 +488,22 @@ export function resolveSwing(input: SwingInput): SwingResult {
     };
   }
 
-  // Contact quality: oval overlap dominates, timing sharpens it. Derby
-  // tuning, like the original: a centred oval + on-time tap is a home run
-  // with rookie gear, decent contact still threatens the wall, and only
-  // edge-of-the-oval contact dies on the track. (The previous curve had a
-  // cliff: 0.2 zone-units of aim error turned a 406 ft homer into 257 ft.)
-  // Vertical placement is a CHOICE, not just error: where the oval sits
-  // on the ball sets the launch angle (below), so it is weighted far
-  // less in contact quality than horizontal centring. Getting under
-  // the ball to launch it high no longer strangles exit velocity —
-  // that was the old "balls never cross a certain height" cap feel.
+  // Contact quality: oval overlap dominates, timing sharpens it.
+  // The oval has to be ON the ball: dead centre + on-time is a
+  // homer even with rookie gear, a quarter-zone off dies on the
+  // track, and half a zone off is a weak foul or a whiff — swinging
+  // anywhere no longer connects. Contact gear widens contactRadius,
+  // which flattens this curve: the same aim error scores higher.
+  // Vertical placement is a CHOICE, not just error: where the oval
+  // sits on the ball sets the launch angle (below), so it is
+  // weighted far less in contact quality than horizontal centring.
   const qualityError = Math.hypot(dx, dy * 0.5);
-  const aimScore = clamp(1 - 0.75 * Math.pow(qualityError / contactRadius, 1.5), 0, 1);
-  // Timing is a real skill lever, not a garnish: squaring it up inside
-  // ±25 ms is worth a visible chunk of carry even on starter gear,
-  // while 90 ms+ off bleeds distance fast. (Old curve: P12 perfect
-  // 439 ft but aim error 0.3 fell off a cliff to 403 ft, and the
-  // centre board needed ~P26 — far ends felt unreachable.)
-  const timingScore = clamp(1 - 0.55 * Math.pow(Math.abs(timingSec) / timingWindow, 1.25), 0, 1);
-  const quality = clamp(aimScore * 0.55 + timingScore * 0.45, 0, 1);
+  const aimScore = clamp(1 - 0.8 * Math.pow(qualityError / contactRadius, 1.5), 0, 1);
+  // Timing is a real skill lever: squaring it up inside ±25 ms is
+  // worth a visible chunk of carry, while 90 ms+ off bleeds
+  // distance fast and the edge of the window barely connects.
+  const timingScore = clamp(1 - 0.75 * Math.pow(Math.abs(timingSec) / timingWindow, 1.2), 0, 1);
+  const quality = clamp(aimScore * 0.6 + timingScore * 0.4, 0, 1);
 
   // Spray: timing is the steering wheel, from the batter's/camera's
   // point of view — EARLY drives it RIGHT (+spray), perfect timing is
@@ -539,11 +543,13 @@ export function resolveSwing(input: SwingInput): SwingResult {
   // Exit velocity: bat speed from Power, pitch speed adds a little,
   // quality is the multiplier that matters. Gold ball = livelier.
   const pitchMph = pitchSpeedMph(pitch);
-  // Power upgrades genuinely reach further: each Power point is worth
-  // ~1 mph of exit velocity on a barrelled ball (~7-9 ft of carry),
-  // so gear is what takes you from the warning track to the boards
-  // on the grandstand roof edge.
-  const batSpeedMph = 69.5 + (power - 10) * 0.8;
+  // Power upgrades genuinely reach further: each Power point is a
+  // full mph of bat speed (~1.25 mph exit, ~12 ft of carry on a
+  // barrelled ball), so gear is what takes you from the warning
+  // track to the boards on the grandstand roof edge. Rookie power
+  // homers only when it's squared up; geared power homers on
+  // contact a rookie would watch die at the wall.
+  const batSpeedMph = 68.6 + (power - 10) * 1.0;
   const itemExit =
     pitch.type === "heavyball"
       // Iron: only near-perfect contact carries it — then it flies
@@ -567,7 +573,7 @@ export function resolveSwing(input: SwingInput): SwingResult {
   const multiCount = pitch.type === "multiball"
     ? (quality >= 0.88 ? 3 : quality >= 0.68 ? 2 : 1)
     : 1;
-  const maxExit = batSpeedMph * 1.30 + pitchMph * 0.16 + itemExit;
+  const maxExit = batSpeedMph * 1.24 + pitchMph * 0.13 + itemExit;
   // Perfect-timing bonus exit velocity, scaled by how well the oval
   // was centred — timing AND aim together reach the deep seats;
   // either one alone gets you to the wall, not over the boards.
@@ -581,7 +587,9 @@ export function resolveSwing(input: SwingInput): SwingResult {
   // not a consolation prize for mishits.
   const alleyBoost =
     Math.abs(timingSec) >= 0.06 && Math.abs(timingSec) <= 0.15 && aimScore > 0.8 ? 6 : 0;
-  const exitMph = clamp(48 + Math.pow(quality, 1.05) * (maxExit - 48) + timingBoost + alleyBoost, 30, 130);
+  // Off-centre contact bleeds exit velocity superlinearly: quality
+  // 0.85 keeps ~80% of the gap to max, quality 0.6 keeps half.
+  const exitMph = clamp(42 + Math.pow(quality, 1.35) * (maxExit - 42) + timingBoost + alleyBoost, 30, 130);
 
   const sim = simulate(exitMph, launchDeg, sprayDeg, stadium);
   const distanceFt = Math.round(clamp(sim.carryM * FT_PER_M, 8, 640));

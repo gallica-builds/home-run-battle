@@ -26,3 +26,10 @@ textures (`textures.ts`); sponsor brands are fictional (`brands.ts`).
 
 Stadium, boards and effects are original procedural geometry in
 `client/src/game/renderer.ts`. No other third-party assets.
+
+Outfit render sets (wave, dragon, sunrise, planet, bamboo, bolt,
+lava, frost jerseys/pants/bats) were designed from generated
+concept sheets kept in the private repo at `reference/outfits/`
+(media.image_gen, 2026-12-30); the in-game artwork is original
+canvas pattern drawing in `client/src/game/textures.ts` derived
+from those renders. No scraped imagery.

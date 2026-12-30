@@ -123,95 +123,38 @@ export const CRITICAL_RULES: string[] = [
 /* Replay director packages                                            */
 /* ------------------------------------------------------------------ */
 
-/** Camera framings the renderer knows how to shoot. */
+/** Camera moves the renderer knows how to shoot around the batter. */
 export type ReplayCam =
-  | "orbit"        // close orbit dolly around the batter through contact
-  | "whipSide"     // side tracking dolly, fast pan with the flight
-  | "lowHero"      // ground-level hero, ball sails overhead
-  | "boardFinale"  // behind/above the board as it clears or smacks it
-  | "dugout"       // dugout-rail angle along the base line
-  | "crowdCut"     // inside the stands, ball arriving over the crowd
-  | "centreField"  // reverse angle from behind the pitcher
-  | "crane"        // high crane swoop following the arc
-  | "overShoulder" // tight over-the-shoulder from behind the plate
-  | "poleCam";     // parked by the foul pole, looking along the wall
-
-export type ReplayFx = "flash" | "perfect" | "hr" | "critical" | "fire" | "ice" | "electric";
-
-export interface ReplayShot {
-  cam: ReplayCam;
-  /** Flight-time multiplier for this shot (the speed ramp). */
-  speed: number;
-  /** Screen-space effect fired on the cut into this shot. */
-  fx: ReplayFx;
-}
+  | "orbit"        // orbit dolly around the batter through contact
+  | "jib"          // jib arm: low behind, rising and swinging round
+  | "dugout"       // dugout-rail pan along the base line
+  | "centreField"  // reverse angle push-in from behind the pitcher
+  | "overShoulder" // tight over-the-shoulder punch-in
+  | "lowHero"      // ground-level hero rising past the batter
+  | "whipSide" | "boardFinale" | "crowdCut" | "crane" | "poleCam";
 
 export interface ReplayPackage {
   id: string;
   name: string;
-  /** Seconds the contact shot holds before the first cut. */
+  /** The one director move for this critical: pan/dolly/jib around
+   *  the batter through the slow-mo freeze at the hit point. After
+   *  it, play returns to the normal behind-batter camera at full
+   *  speed — no ball cam, no trail. */
+  cam: ReplayCam;
+  /** Seconds from replay start until the move hands back to play
+   *  (contact freeze sits inside this window). */
   contactHold: number;
-  shots: [ReplayShot, ReplayShot, ReplayShot, ReplayShot];
 }
 
-/** Six director packages. One is picked per critical shot, never the
- *  same twice in a row, so consecutive replays feel different:
- *  different angles, different speed ramps, different screen effects. */
+/** Six director moves, rotated so consecutive criticals never repeat
+ *  the same move. Reasonable variety, not a film festival. */
 export const REPLAY_PACKAGES: ReplayPackage[] = [
-  {
-    id: "orbit-whip", name: "ORBIT WHIP", contactHold: 1.05,
-    shots: [
-      { cam: "orbit", speed: 0.38, fx: "perfect" },
-      { cam: "whipSide", speed: 1.95, fx: "flash" },
-      { cam: "lowHero", speed: 1.5, fx: "hr" },
-      { cam: "boardFinale", speed: 0.5, fx: "critical" },
-    ],
-  },
-  {
-    id: "low-hero", name: "LOW HERO", contactHold: 0.85,
-    shots: [
-      { cam: "dugout", speed: 0.3, fx: "critical" },
-      { cam: "lowHero", speed: 2.2, fx: "flash" },
-      { cam: "crane", speed: 1.1, fx: "hr" },
-      { cam: "crowdCut", speed: 0.42, fx: "critical" },
-    ],
-  },
-  {
-    id: "broadcast", name: "BROADCAST", contactHold: 0.95,
-    shots: [
-      { cam: "centreField", speed: 0.45, fx: "flash" },
-      { cam: "whipSide", speed: 1.7, fx: "hr" },
-      { cam: "crane", speed: 0.9, fx: "flash" },
-      { cam: "boardFinale", speed: 0.38, fx: "perfect" },
-    ],
-  },
-  {
-    id: "dugout", name: "DUGOUT", contactHold: 0.8,
-    shots: [
-      { cam: "dugout", speed: 0.55, fx: "hr" },
-      { cam: "overShoulder", speed: 2.4, fx: "flash" },
-      { cam: "whipSide", speed: 1.3, fx: "critical" },
-      { cam: "crowdCut", speed: 0.5, fx: "hr" },
-    ],
-  },
-  {
-    id: "sky-crane", name: "SKY CRANE", contactHold: 0.9,
-    shots: [
-      { cam: "crane", speed: 0.35, fx: "electric" },
-      { cam: "lowHero", speed: 1.9, fx: "flash" },
-      { cam: "poleCam", speed: 1.2, fx: "hr" },
-      { cam: "crowdCut", speed: 0.45, fx: "critical" },
-    ],
-  },
-  {
-    id: "freeze-frame", name: "FREEZE FRAME", contactHold: 1.25,
-    shots: [
-      { cam: "orbit", speed: 0.14, fx: "perfect" },
-      { cam: "overShoulder", speed: 2.6, fx: "electric" },
-      { cam: "poleCam", speed: 0.8, fx: "flash" },
-      { cam: "boardFinale", speed: 0.34, fx: "critical" },
-    ],
-  },
+  { id: "orbit-dolly", name: "ORBIT DOLLY", cam: "orbit", contactHold: 1.7 },
+  { id: "jib-rise", name: "JIB RISE", cam: "jib", contactHold: 1.8 },
+  { id: "dugout-pan", name: "DUGOUT PAN", cam: "dugout", contactHold: 1.6 },
+  { id: "centre-push", name: "CENTRE PUSH", cam: "centreField", contactHold: 1.7 },
+  { id: "shoulder-punch", name: "SHOULDER PUNCH", cam: "overShoulder", contactHold: 1.55 },
+  { id: "low-hero", name: "LOW HERO", cam: "lowHero", contactHold: 1.75 },
 ];
 
 /** Pick a package, never repeating the previous one. */

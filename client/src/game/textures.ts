@@ -323,6 +323,44 @@ export function markerTexture(text: string): THREE.CanvasTexture {
   });
 }
 
+/* Motif artwork helpers: outfits carry drawn emblems that match
+ * their names (stars, crossed bats, comets, suns), not bare stripes. */
+function drawStar(c: CanvasRenderingContext2D, x: number, y: number, r: number, rot = -Math.PI / 2) {
+  c.beginPath();
+  for (let k = 0; k < 10; k++) {
+    const rad = k % 2 === 0 ? r : r * 0.46;
+    const a = (k / 10) * Math.PI * 2 + rot;
+    if (k === 0) c.moveTo(x + Math.cos(a) * rad, y + Math.sin(a) * rad);
+    else c.lineTo(x + Math.cos(a) * rad, y + Math.sin(a) * rad);
+  }
+  c.closePath(); c.fill();
+}
+function drawBatGlyph(c: CanvasRenderingContext2D, x: number, y: number, len: number, angle: number) {
+  c.save(); c.translate(x, y); c.rotate(angle);
+  c.beginPath();
+  c.moveTo(-len * 0.035, len * 0.5);
+  c.lineTo(-len * 0.03, -len * 0.05);
+  c.quadraticCurveTo(-len * 0.11, -len * 0.34, -len * 0.085, -len * 0.48);
+  c.quadraticCurveTo(0, -len * 0.56, len * 0.085, -len * 0.48);
+  c.quadraticCurveTo(len * 0.11, -len * 0.34, len * 0.03, -len * 0.05);
+  c.lineTo(len * 0.035, len * 0.5);
+  c.closePath(); c.fill();
+  c.fillRect(-len * 0.075, len * 0.47, len * 0.15, len * 0.045);
+  c.restore();
+}
+function drawBallGlyph(c: CanvasRenderingContext2D, x: number, y: number, r: number, seam: string) {
+  c.beginPath(); c.arc(x, y, r, 0, Math.PI * 2); c.fill();
+  c.save();
+  c.strokeStyle = seam; c.lineWidth = Math.max(2, r * 0.1);
+  c.setLineDash([r * 0.22, r * 0.16]);
+  for (const side of [-1, 1]) {
+    c.beginPath();
+    c.ellipse(x + side * r * 0.62, y, r * 0.42, r * 0.92, 0, 0, Math.PI * 2);
+    c.stroke();
+  }
+  c.restore();
+}
+
 /** Canvas design pattern for kit/bat/gloves: base + accent in the named
  *  design. Tileable enough for the model's generated UVs; the repeat is
  *  set per material in setLook. */
@@ -335,31 +373,92 @@ export function patternTexture(pattern: string, base: string, accent: string): T
     let seed = 41;
     const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
     switch (pattern) {
-      case "pinstripe":
-        for (let x = 16; x < 512; x += 64) c.fillRect(x, 0, 7, 512);
+      case "pinstripe": {
+        // Star-and-crossed-bats print over whisper pinlines: the
+        // "home whites" artwork, not bare vertical stripes.
+        c.globalAlpha = 0.16;
+        for (let x = 16; x < 512; x += 64) c.fillRect(x, 0, 4, 512);
+        c.globalAlpha = 1;
+        for (let row = 0; row < 2; row++) for (let col = 0; col < 2; col++) {
+          const cx = 128 + col * 256, cy = 128 + row * 256;
+          c.globalAlpha = 0.92;
+          drawBatGlyph(c, cx - 34, cy + 6, 150, 0.62);
+          drawBatGlyph(c, cx + 34, cy + 6, 150, -0.62);
+          c.globalAlpha = 1;
+          drawStar(c, cx, cy - 26, 44);
+          c.globalAlpha = 0.85;
+          drawBallGlyph(c, cx, cy + 58, 21, base);
+          c.globalAlpha = 1;
+        }
+        for (let i = 0; i < 16; i++) {
+          c.globalAlpha = 0.5;
+          drawStar(c, (i % 4) * 128 + 64, Math.floor(i / 4) * 128 + 64, 13);
+        }
+        c.globalAlpha = 1;
         break;
-      case "hoops":
-        for (let y = 24; y < 512; y += 128) c.fillRect(0, y, 512, 42);
+      }
+      case "hoops": {
+        // Chevron bands with star studs (was plain horizontal hoops).
+        for (let y = -40; y < 560; y += 128) {
+          c.beginPath();
+          for (let x = -64; x <= 576; x += 64) {
+            const yy = y + ((x / 64) % 2 === 0 ? 0 : 34);
+            if (x === -64) c.moveTo(x, yy); else c.lineTo(x, yy);
+          }
+          for (let x = 576; x >= -64; x -= 64) {
+            const yy = y + 44 + ((x / 64) % 2 === 0 ? 0 : 34);
+            c.lineTo(x, yy);
+          }
+          c.closePath(); c.fill();
+          for (let x = 64; x < 512; x += 128) {
+            c.save(); c.fillStyle = base;
+            drawStar(c, x, y + 39, 15);
+            c.restore();
+          }
+        }
         break;
-      case "sash":
+      }
+      case "sash": {
         c.save();
         c.translate(256, 256);
         c.rotate(-0.62);
         c.fillRect(-420, -64, 840, 128);
         c.globalAlpha = 0.55;
         c.fillRect(-420, 84, 840, 26);
+        c.globalAlpha = 1;
+        c.save(); c.fillStyle = base;
+        for (let x = -320; x <= 320; x += 128) drawStar(c, x, 0, 34);
+        c.restore();
         c.restore();
         break;
+      }
       case "gradient": {
+        // Sunset disc + rays + birds over the gradient (named art).
         const g = c.createLinearGradient(0, 0, 0, 512);
         g.addColorStop(0, accent);
         g.addColorStop(0.55, base);
         g.addColorStop(1, base);
         c.fillStyle = g;
         c.fillRect(0, 0, 512, 512);
-        c.globalAlpha = 0.35;
         c.fillStyle = accent;
-        for (let y = 300; y < 512; y += 54) c.fillRect(0, y, 512, 10);
+        c.globalAlpha = 0.5;
+        for (let i = 0; i < 12; i++) {
+          c.save(); c.translate(256, 330); c.rotate((i / 12) * Math.PI * 2);
+          c.fillRect(-9, -330, 18, 190); c.restore();
+        }
+        c.globalAlpha = 1;
+        c.beginPath(); c.arc(256, 330, 118, 0, Math.PI * 2); c.fill();
+        c.save(); c.fillStyle = base;
+        drawStar(c, 256, 318, 62);
+        c.restore();
+        c.strokeStyle = accent; c.lineWidth = 7; c.lineCap = "round";
+        for (const [bx, by, bs] of [[96, 96, 26], [170, 64, 19], [392, 84, 23], [448, 140, 16]] as const) {
+          c.beginPath();
+          c.moveTo(bx - bs, by);
+          c.quadraticCurveTo(bx - bs * 0.4, by - bs * 0.7, bx, by);
+          c.quadraticCurveTo(bx + bs * 0.4, by - bs * 0.7, bx + bs, by);
+          c.stroke();
+        }
         break;
       }
       case "checker":
@@ -431,12 +530,25 @@ export function patternTexture(pattern: string, base: string, accent: string): T
           }
         c.globalAlpha = 1;
         break;
-      case "neon":
+      case "neon": {
+        // Glowing lightning bolts + nodes, not neon stripes.
         c.shadowColor = accent;
-        c.shadowBlur = 26;
-        for (let x = 30; x < 512; x += 96) c.fillRect(x, 0, 15, 512);
+        c.shadowBlur = 24;
+        for (let i = 0; i < 4; i++) {
+          const x = 64 + i * 128;
+          c.beginPath();
+          c.moveTo(x + 30, 30);
+          c.lineTo(x - 34, 280);
+          c.lineTo(x + 2, 280);
+          c.lineTo(x - 26, 482);
+          c.lineTo(x + 58, 210);
+          c.lineTo(x + 20, 210);
+          c.closePath(); c.fill();
+          c.beginPath(); c.arc(x + 44, 452, 12, 0, Math.PI * 2); c.fill();
+        }
         c.shadowBlur = 0;
         break;
+      }
       case "woodgrain":
         for (let i = 0; i < 46; i++) {
           c.globalAlpha = 0.16 + rnd() * 0.3;
@@ -473,11 +585,20 @@ export function patternTexture(pattern: string, base: string, accent: string): T
           c.fill();
         }
         break;
-      case "stripe":
+      case "stripe": {
+        // Ribbon banner with star medallion (was a plain band).
         c.fillRect(0, 196, 512, 120);
         c.globalAlpha = 0.6;
         c.fillRect(0, 340, 512, 30);
+        c.globalAlpha = 1;
+        for (let x = 64; x < 512; x += 128) {
+          c.save(); c.fillStyle = base;
+          c.beginPath(); c.arc(x, 256, 40, 0, Math.PI * 2); c.fill();
+          c.restore();
+          drawStar(c, x, 256, 30);
+        }
         break;
+      }
       case "polka":
         for (let y = 0; y < 6; y++) for (let x = 0; x < 6; x++) {
           c.beginPath(); c.arc(x * 92 + (y % 2 ? 70 : 28), y * 92 + 34, 21, 0, Math.PI * 2); c.fill();
@@ -593,18 +714,22 @@ export function patternTexture(pattern: string, base: string, accent: string): T
         }
         c.restore(); c.globalAlpha = 1;
         break;
-      case "trim":
-        // Two-tone kit trim: accent bands + pinlines, so a "solid"
-        // item is still a designed garment, not a colour swap.
+      case "trim": {
+        // Two-tone trim + star-and-ball emblem row: a "solid" item
+        // is still a designed garment, not a colour swap.
         c.fillRect(0, 0, 512, 54);
         c.fillRect(0, 512 - 54, 512, 54);
         c.globalAlpha = 0.75;
         c.fillRect(0, 68, 512, 10);
         c.fillRect(0, 512 - 78, 512, 10);
-        c.globalAlpha = 0.16;
-        for (let x = 0; x < 512; x += 32) c.fillRect(x, 90, 3, 332);
+        c.globalAlpha = 0.9;
+        for (let x = 85; x < 512; x += 170) {
+          drawStar(c, x, 256, 52);
+          drawBallGlyph(c, x, 256, 20, base);
+        }
         c.globalAlpha = 1;
         break;
+      }
       default:
         break;
     }

@@ -122,6 +122,7 @@ export class PlayerModel {
   private backMat = new THREE.MeshStandardMaterial({ roughness: 0.8, transparent: true });
   private patch: THREE.Mesh;
   private backPrint: THREE.Mesh;
+  private collarMat = new THREE.MeshStandardMaterial({ roughness: 0.8 });
   private lookKey = "";
   readonly isPitcher: boolean;
 
@@ -162,6 +163,7 @@ export class PlayerModel {
       const m = this.materials.get(name);
       if (m) m.visible = false;
     }
+    if (!isPitcher) this.removeBareHands(body);
     this.accessories = buildAccessories();
     this.bone("Head").add(this.accessories.root);
     // Sponsor chest patch + name/number back print ride the chest.
@@ -175,6 +177,16 @@ export class PlayerModel {
     this.backPrint.rotation.x = 0.06;
     this.backPrint.frustumCulled = false;
     this.bone("Chest").add(this.patch, this.backPrint);
+    // Jersey collar ring at the base of the neck: separates neck
+    // from chest so the head never melts into the torso.
+    const collar = new THREE.Mesh(
+      new THREE.TorusGeometry(0.072, 0.02, 10, 28), this.collarMat);
+    collar.position.set(0, 0.235, 0.005);
+    collar.rotation.x = Math.PI / 2 - 0.18;
+    collar.scale.set(1, 1.12, 1);
+    collar.castShadow = true;
+    collar.frustumCulled = false;
+    this.bone("Chest").add(collar);
     // Wristbands are posed onto the forearms each frame.
     for (let i = 0; i < 2; i++) {
       const band = new THREE.Mesh(
@@ -185,6 +197,53 @@ export class PlayerModel {
       this.wristbands.push(band);
       this.group.add(band);
     }
+  }
+
+  /** Remove the batter's bare skin hands entirely: the sculpted
+   *  batting gloves (renderer, anchored to the bat handle) are the
+   *  hands now, animated by the same grip spline + wrist bridges.
+   *  Skin_1 is one skinned primitive (neck/arms/hands), so hand
+   *  vertices (weighted to Hand_L/R) collapse into the wrist nub,
+   *  hidden inside the glove cuff. Pitcher keeps his hands: the
+   *  throwing hand holds the ball, the other wears the field glove. */
+  private removeBareHands(body: THREE.Object3D) {
+    body.updateMatrixWorld(true);
+    const wristRest = new Map<string, THREE.Vector3>();
+    for (const side of ["L", "R"] as const) {
+      wristRest.set(`Hand_${side}`,
+        this.bone(`Hand_${side}`).getWorldPosition(new THREE.Vector3()));
+    }
+    body.traverse((o) => {
+      if (!(o instanceof THREE.SkinnedMesh)) return;
+      const geo = o.geometry.clone();
+      o.geometry = geo;
+      const pos = geo.getAttribute("position");
+      const skinIndex = geo.getAttribute("skinIndex");
+      const skinWeight = geo.getAttribute("skinWeight");
+      if (!pos || !skinIndex || !skinWeight) return;
+      const handBones = new Map<number, THREE.Vector3>();
+      o.skeleton.bones.forEach((b, i) => {
+        const w = wristRest.get(b.name);
+        if (w) handBones.set(i, w);
+      });
+      const v = new THREE.Vector3();
+      for (let i = 0; i < pos.count; i++) {
+        let wrist: THREE.Vector3 | undefined;
+        let best = 0.45;
+        for (let k = 0; k < 4; k++) {
+          const w = handBones.get(skinIndex.getComponent(i, k));
+          const weight = skinWeight.getComponent(i, k);
+          if (w && weight > best) { best = weight; wrist = w; }
+        }
+        if (!wrist) continue;
+        v.fromBufferAttribute(pos, i);
+        // Collapse to a nub at the wrist, inside the glove cuff.
+        v.sub(wrist).multiplyScalar(0.06).add(wrist);
+        pos.setXYZ(i, v.x, v.y, v.z);
+      }
+      pos.needsUpdate = true;
+      geo.computeVertexNormals();
+    });
   }
 
   /** Apply the equipped look: kit pattern textures, accessory
@@ -228,6 +287,7 @@ export class PlayerModel {
     fabric("Kit_Grey", look.pantsPattern, look.pants, look.pantsAccent, 2, 2);
     fabric("Cleat_Black", look.cleatsPattern, look.cleats, look.cleatsAccent, 1, 1);
     set("Sock_Navy", look.jerseyAccent);
+    this.collarMat.color.set(look.jerseyAccent);
     set("Sole_White", look.cleatsAccent);
     this.accessories.apply(look, this.isPitcher);
     // Wristbands.

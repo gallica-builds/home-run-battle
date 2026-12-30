@@ -67,6 +67,12 @@ export interface SwingResult {
   multiCount: number;
   /** Target ball struck dead centre. */
   bullseye: boolean;
+  /** Closest fine-margin moment on this flight, if any: the ball
+   *  passes within a few metres of the wall top / a board / a
+   *  floodlight / a foul pole, so will-it-or-won't-it is genuinely
+   *  in doubt until the last moment. Null on a clear-cut flight.
+   *  This (and only this) earns the slow-mo ball cam. */
+  fineMargin: { kind: "wall" | "board" | "floodlight" | "pole"; gapM: number; atRadialM: number } | null;
 }
 
 export interface SwingInput {
@@ -94,6 +100,7 @@ export function timingLabelFor(timingSec: number): string {
 }
 
 interface SimOutcome {
+  fineMargin: SwingResult["fineMargin"];
   carryM: number;
   apexM: number;
   hitsJumbotron: boolean;
@@ -117,6 +124,13 @@ function simulate(exitMph: number, launchDeg: number, sprayDeg: number, stadium:
   let hitsFoulPole = false;
   let hitsWall = false;
   let clearsWall = false;
+  let fineMargin: SwingResult["fineMargin"] = null;
+  const noteMargin = (kind: "wall" | "board" | "floodlight" | "pole", gapM: number, atRadialM: number) => {
+    if (gapM < 4.2 && (!fineMargin || gapM < fineMargin.gapM)) {
+      fineMargin = { kind, gapM, atRadialM };
+    }
+  };
+  const { boards, lights } = targetsFor(stadium);
   const dt = 1 / 240;
   for (let i = 0; i < 240 * 9; i++) {
     const prev = f;
@@ -133,6 +147,39 @@ function simulate(exitMph: number, launchDeg: number, sprayDeg: number, stadium:
       }
     }
     if (poleHit(f, stadium)) hitsFoulPole = true;
+    // Fine-margin proximity: how close the flight passes to each
+    // will-it-or-won't-it surface (wall top, boards, floodlights,
+    // poles), measured along the actual trajectory.
+    if (Math.abs(spray) <= 52 && radial > 40) {
+      const wallR = wallRadiusAt(spray, stadium);
+      const gap = Math.hypot(radial - wallR, f.y - stadium.wallHeightM);
+      noteMargin("wall", gap, wallR);
+    }
+    for (const b of boards) {
+      if (Math.abs(f.y - b.y) < 14 && radial > 60) {
+        const frontR = grandstandTopR(spray, stadium) + 0.85;
+        const along = Math.abs(spray - b.angleDeg) * DEG * radial;
+        const gap = Math.hypot(
+          Math.max(0, along - b.w / 2),
+          Math.max(0, Math.abs(f.y - b.y) - b.h / 2),
+          radial - frontR);
+        noteMargin("board", gap, frontR);
+      }
+    }
+    for (const l of lights) {
+      if (radial > 55 && Math.abs(f.y - l.y) < 16) {
+        const gap = Math.hypot(f.x - l.x, f.y - l.y, f.z - l.z)
+          - Math.hypot(l.w, l.h) / 2;
+        noteMargin("floodlight", gap, Math.hypot(l.x, l.z));
+      }
+    }
+    if (Math.abs(spray) > 34 && radial > 55 && f.y < FOUL_POLE_HEIGHT_M + 4) {
+      for (const side of [-1, 1] as const) {
+        const pole = foulPolePos(stadium, side);
+        const gap = Math.hypot(f.x - pole.x, f.z - pole.z) - 1.15;
+        noteMargin("pole", gap, Math.hypot(pole.x, pole.z));
+      }
+    }
     const hitTarget = targetHit(prev, f, stadium);
     if (hitTarget?.kind === "board") { hitsJumbotron = true; boardIndex = hitTarget.index; break; }
     if (hitTarget?.kind === "floodlight") { hitsFloodlight = true; floodlightIndex = hitTarget.index; break; }
@@ -148,6 +195,7 @@ function simulate(exitMph: number, launchDeg: number, sprayDeg: number, stadium:
     carryM = Math.hypot(g.x, g.z);
   }
   return {
+    fineMargin,
     carryM, apexM: apex, hitsJumbotron, boardIndex,
     hitsFloodlight, floodlightIndex, hitsFoulPole, hitsWall, clearsWall,
   };
@@ -389,7 +437,13 @@ export function resolveSwing(input: SwingInput): SwingResult {
     : pitch.type === "rocketball" ? -0.14
     : pitch.type === "tinyball" ? -0.24
     : 0;
-  const windowScale = 1 + (contact - 10) * 0.03 + itemWindow;
+  // Edge-of-the-square pitches get extra leeway: a ball on the
+  // black is harder to reach with the oval, so the contact window
+  // widens there instead of demanding pixel-perfect aim at the rim.
+  const edgeAssist =
+    (Math.abs(pitch.targetX) > 0.55 ? 0.14 : 0) +
+    (pitch.targetY < 0.2 || pitch.targetY > 0.8 ? 0.1 : 0);
+  const windowScale = 1 + (contact - 10) * 0.03 + itemWindow + edgeAssist;
   const contactRadius = SWING.contactRadius * windowScale;
   const timingWindow = SWING.timingWindowSec * windowScale;
   const timingMs = Math.round(timingSec * 1000);
@@ -401,13 +455,13 @@ export function resolveSwing(input: SwingInput): SwingResult {
     hitsFloodlight: false, floodlightIndex: -1, apexFt: 0,
     hitsFoulPole: false, hitsWall: false,
     timingMs, timingLabel, label, pitchType: pitch.type,
-    multiCount: 1, bullseye: false,
+    multiCount: 1, bullseye: false, fineMargin: null,
   });
 
   if (Math.abs(timingSec) > timingWindow) {
     return whiff(timingSec < 0 ? "Way early!" : "Way late!");
   }
-  if (aimError > contactRadius * 1.45) {
+  if (aimError > contactRadius * 1.65) {
     // Oval nowhere near the ball: clean miss.
     return whiff("Swing and a miss!");
   }
@@ -422,7 +476,7 @@ export function resolveSwing(input: SwingInput): SwingResult {
       exitMph: 58, hitsJumbotron: false, boardIndex: -1,
       hitsFloodlight: false, floodlightIndex: -1, apexFt: 42, hitsFoulPole: false,
       hitsWall: false, timingMs, timingLabel, pitchType: pitch.type,
-      multiCount: 1, bullseye: false,
+      multiCount: 1, bullseye: false, fineMargin: null,
       label: "Foul — clipped it out of bounds",
     };
   }
@@ -453,8 +507,17 @@ export function resolveSwing(input: SwingInput): SwingResult {
   // error, so 100 ms early sends it ~26° toward right field and
   // 175 ms early threatens the right-field pole; the oval's
   // horizontal offset and pitch location nudge it further.
+  // Contact patch model: WHERE on the ball the barrel meets it is
+  // set by swing timing + oval position together. Early = top-edge
+  // contact, driven high and to the right; dead-on = centre patch,
+  // straight; late = bottom-edge contact, pushed left and ragged
+  // (variance grows with lateness — genuinely unpredictable).
+  const lateFactor = clamp((timingSec - 0.04) / 0.16, 0, 1);
+  const centred = Math.abs(timingSec) <= 0.025 && Math.hypot(dx, dy) < 0.25;
   const sprayDeg = clamp(
-    -timingSec * 255 + dx * 12 - pitch.targetX * 6 + (Math.random() - 0.5) * 2.5,
+    -timingSec * 255 + dx * 12 - pitch.targetX * 6
+      + (Math.random() - 0.5) * (centred ? 0.6 : 2.5)
+      + (Math.random() - 0.5) * 24 * lateFactor,
     -68, 68,
   );
   // Launch angle comes straight from vertical contact on the oval:
@@ -462,8 +525,14 @@ export function resolveSwing(input: SwingInput): SwingResult {
   // carry, on top (dy > 0) = grounder. ~54° per zone unit, no low
   // ceiling: a deliberate undercut really launches it (apex 150 ft+),
   // which is also how you reach the roof-edge boards/floodlights.
+  // Vertical patch decides height: oval on top of the ball
+  // (dy > 0) chops it flat into a grounder, under it (dy < 0)
+  // launches. Timing shifts the patch too: early top-edge contact
+  // lifts it high, late bottom-edge contact drops and scatters it.
   const launchDeg = clamp(
-    25 - dy * 54 + (quality - 0.6) * 4 + (Math.random() - 0.5) * 2,
+    25 - dy * 62 - timingSec * 85 + (quality - 0.6) * 4
+      + (Math.random() - 0.5) * 2
+      + (Math.random() - 0.5) * 18 * lateFactor,
     -8, 58,
   );
 
@@ -574,7 +643,7 @@ export function resolveSwing(input: SwingInput): SwingResult {
     hitsFoulPole: sim.hitsFoulPole,
     hitsWall: sim.hitsWall,
     timingMs, timingLabel, label, pitchType: pitch.type,
-    multiCount, bullseye,
+    multiCount, bullseye, fineMargin: sim.fineMargin,
   };
 }
 

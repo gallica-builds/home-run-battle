@@ -318,19 +318,6 @@
 }
 
 .candy-white { background: linear-gradient(180deg, #ffffff 0%, #eef4ff 100%); color: #12305f; text-shadow: none; }
-@keyframes confetti-fall {
-  0% { transform: translateY(-4vh) rotate(0deg); opacity: 0; }
-  8% { opacity: 0.9; }
-  92% { opacity: 0.9; }
-  100% { transform: translateY(104vh) rotate(560deg); opacity: 0; }
-}
-.confetti-piece {
-  position: absolute; top: 0; width: 9px; height: 14px; border-radius: 2px;
-  opacity: 0; animation: confetti-fall linear 2 forwards;
-}
-@media (prefers-reduced-motion: reduce) {
-  .confetti-piece { animation: none; opacity: 0; }
-}
 
 /* Premium-render gloss pass: toy-plastic highlights on every candy
    surface, deeper title extrusion, glossy SWING orb. */
@@ -557,54 +544,50 @@
   background-clip: text;
 }
 
-/* ------------------------------------------------------------------ */
-/* Screen effects, redesigned: starburst rays + expanding ring +     */
-/* soft wash from the contact point. The old inset box-shadow edge   */
-/* glows read as a weird coloured frame; these celebrate and clear.  */
-/* ------------------------------------------------------------------ */
-.fx-burst { --fx: #ffc61a; --fx2: #fff3c4; }
-.fx-burst > span { position: absolute; inset: 0; display: block; }
-.fx-rays {
-  background: repeating-conic-gradient(from 0deg at 50% 44%,
-    var(--fx) 0deg 3deg, transparent 3deg 14deg);
-  -webkit-mask-image: radial-gradient(circle at 50% 44%, transparent 16%, black 46%, transparent 78%);
-  mask-image: radial-gradient(circle at 50% 44%, transparent 16%, black 46%, transparent 78%);
-  opacity: 0;
-  animation: fx-rays 0.72s ease-out both;
+/* Contact-point effect (critical freeze): shockwave rings + core
+   flash + spokes, centred exactly where bat met ball. Screen-space
+   but local to the hit — never a comic frame or edge flash. */
+.contact-ring, .contact-core, .contact-spokes {
+  position: absolute; left: 0; top: 0; display: block;
+  border-radius: 999px; pointer-events: none;
 }
-.fx-burst-big .fx-rays { animation-duration: 0.95s; }
-@keyframes fx-rays {
-  0% { opacity: 0; transform: scale(0.55) rotate(-4deg); }
-  22% { opacity: 0.5; }
-  100% { opacity: 0; transform: scale(1.25) rotate(5deg); }
+.contact-ring {
+  width: 26px; height: 26px; margin: -13px 0 0 -13px;
+  border: 4px solid rgba(255, 210, 62, 0.95);
+  box-shadow: 0 0 26px rgba(255, 170, 30, 0.8), inset 0 0 14px rgba(255, 210, 62, 0.7);
+  animation: contact-ring 0.85s cubic-bezier(0.16, 0.84, 0.3, 1) both;
 }
-.fx-ring {
-  inset: auto;
-  left: 50%; top: 44%;
-  width: 120px; height: 120px;
-  margin: -60px 0 0 -60px;
-  border-radius: 999px;
-  border: 5px solid var(--fx);
-  box-shadow: 0 0 34px var(--fx), inset 0 0 22px var(--fx2);
-  opacity: 0;
-  animation: fx-ring 0.66s cubic-bezier(0.16, 0.84, 0.3, 1) both;
+.contact-ring-late {
+  border-color: rgba(255, 255, 255, 0.85); border-width: 2.5px;
+  animation-delay: 0.13s;
 }
-.fx-burst-big .fx-ring { border-width: 7px; animation-duration: 0.88s; }
-@keyframes fx-ring {
-  0% { opacity: 0.95; transform: scale(0.35); }
-  100% { opacity: 0; transform: scale(4.6); }
+@keyframes contact-ring {
+  0% { transform: scale(0.4); opacity: 1; }
+  100% { transform: scale(7.5); opacity: 0; }
 }
-.fx-wash {
-  background:
-    radial-gradient(ellipse 90% 70% at 50% 44%, var(--fx2) 0%, transparent 55%),
-    radial-gradient(ellipse 130% 100% at 50% 50%, transparent 58%, var(--fx) 135%);
-  opacity: 0;
-  animation: fx-wash 0.8s ease-out both;
+.contact-core {
+  width: 54px; height: 54px; margin: -27px 0 0 -27px;
+  background: radial-gradient(circle, rgba(255,255,255,0.98) 0%, rgba(255,220,120,0.85) 34%, rgba(255,150,40,0.35) 62%, transparent 72%);
+  animation: contact-core 0.6s ease-out both;
 }
-@keyframes fx-wash {
-  0% { opacity: 0.34; }
-  100% { opacity: 0; }
+@keyframes contact-core {
+  0% { transform: scale(0.35); opacity: 1; }
+  45% { transform: scale(1.5); opacity: 0.95; }
+  100% { transform: scale(2.3); opacity: 0; }
+}
+.contact-spokes {
+  width: 150px; height: 150px; margin: -75px 0 0 -75px;
+  background: repeating-conic-gradient(from 0deg,
+    rgba(255, 214, 90, 0.75) 0deg 2.5deg, transparent 2.5deg 30deg);
+  -webkit-mask-image: radial-gradient(circle, transparent 18%, black 42%, transparent 72%);
+  mask-image: radial-gradient(circle, transparent 18%, black 42%, transparent 72%);
+  animation: contact-spokes 0.8s ease-out both;
+}
+@keyframes contact-spokes {
+  0% { transform: scale(0.3) rotate(-14deg); opacity: 0; }
+  25% { opacity: 0.9; }
+  100% { transform: scale(1.6) rotate(16deg); opacity: 0; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .fx-rays, .fx-ring, .fx-wash { animation: none; opacity: 0; }
+  .contact-ring, .contact-core, .contact-spokes { animation: none; opacity: 0; }
 }

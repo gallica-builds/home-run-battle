@@ -18,7 +18,7 @@ import {
 import { PITCHERS, nextPitcher, pitcherById, type Pitcher } from "./game/pitchers";
 import {
   CRITICAL_RULES, evaluateCritical, pickReplayPackage,
-  type CriticalVerdict, type ReplayFx, type ReplayPackage,
+  type CriticalVerdict, type ReplayPackage,
 } from "./game/critical";
 import { nextPitch, pitchPosition, type Pitch, type TrainingOptions } from "./game/pitches";
 import {
@@ -49,15 +49,6 @@ interface Award { gold: number; rank: number }
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 
 /** Whimsical candy styling per mode (locked UI-render direction). */
-/** Deterministic menu confetti (premium key-art dressing). */
-const CONFETTI = [
-  { x: 4, c: "#38b6ff", d: 0, t: 7.5, r: 24 }, { x: 12, c: "#ffd23e", d: 1.8, t: 8.6, r: -32 },
-  { x: 21, c: "#ff7ad9", d: 0.7, t: 7.9, r: 48 }, { x: 30, c: "#5ee06e", d: 2.6, t: 9.1, r: -18 },
-  { x: 39, c: "#ff9d1c", d: 1.2, t: 8.2, r: 36 }, { x: 48, c: "#38b6ff", d: 3.1, t: 7.6, r: -44 },
-  { x: 57, c: "#ffd23e", d: 0.4, t: 8.8, r: 20 }, { x: 66, c: "#ff7ad9", d: 2.1, t: 7.8, r: -26 },
-  { x: 74, c: "#5ee06e", d: 1.5, t: 9.3, r: 52 }, { x: 82, c: "#ff9d1c", d: 2.9, t: 8.4, r: -38 },
-  { x: 90, c: "#38b6ff", d: 0.9, t: 7.7, r: 30 }, { x: 96, c: "#ffd23e", d: 3.6, t: 8.9, r: -22 },
-];
 
 const MODE_STYLE: Record<ModeId, { icon: string; candy: string }> = {
   training: { icon: "🎯", candy: "candy-green" },
@@ -187,13 +178,16 @@ function swatchStyle(item: { color: string; accent?: string; pattern?: string; b
   const acc = item.accent ?? item.color;
   switch (item.pattern) {
     case "pinstripe":
-      return { background: `repeating-linear-gradient(90deg, ${base} 0 13px, ${acc} 13px 15px)` };
+      // Crossed-bats star print swatch: star medallion on the base.
+      return { background: `radial-gradient(circle at 50% 50%, ${acc} 0 7px, transparent 8px), conic-gradient(from 20deg at 50% 50%, transparent 0 42deg, ${acc} 42deg 50deg, transparent 50deg 132deg, ${acc} 132deg 140deg, transparent 140deg 222deg, ${acc} 222deg 230deg, transparent 230deg 312deg, ${acc} 312deg 320deg, transparent 320deg), ${base}` };
     case "hoops":
-      return { background: `repeating-linear-gradient(0deg, ${base} 0 13px, ${acc} 13px 21px)` };
+      // Chevron swatch.
+      return { background: `linear-gradient(135deg, transparent 46%, ${acc} 46% 62%, transparent 62%), linear-gradient(45deg, transparent 46%, ${acc} 46% 62%, transparent 62%), ${base}`, backgroundSize: "26px 26px" };
     case "sash":
       return { background: `linear-gradient(115deg, ${base} 38%, ${acc} 38% 62%, ${base} 62%)` };
     case "gradient":
-      return { background: `linear-gradient(180deg, ${acc}, ${base} 70%)` };
+      // Sunset disc swatch.
+      return { background: `radial-gradient(circle at 50% 68%, ${acc} 0 34%, transparent 35%), linear-gradient(180deg, ${acc}55, ${base} 72%)` };
     case "checker":
       return { background: `repeating-conic-gradient(${acc} 0% 25%, ${base} 0% 50%) 0 0/18px 18px` };
     case "camo":
@@ -215,7 +209,8 @@ function swatchStyle(item: { color: string; accent?: string; pattern?: string; b
     case "lightning":
       return { background: `linear-gradient(115deg, transparent 42%, ${acc} 42% 52%, transparent 52% 58%, ${acc} 58% 66%, transparent 66%), ${base}` };
     case "stripe":
-      return { background: `linear-gradient(180deg, ${base} 36%, ${acc} 36% 64%, ${base} 64%)` };
+      // Ribbon + medallion swatch.
+      return { background: `radial-gradient(circle at 50% 50%, ${base} 0 9px, ${acc} 10px 13px, transparent 14px), linear-gradient(180deg, ${base} 34%, ${acc} 34% 66%, ${base} 66%)` };
     case "polka":
       return { background: `radial-gradient(circle at 25% 35%, ${acc} 0 18%, transparent 19%), radial-gradient(circle at 72% 70%, ${acc} 0 18%, transparent 19%), ${base}` };
     case "argyle":
@@ -271,10 +266,11 @@ export function App() {
   const [muted, setMutedState] = useState(false);
   const [tiltOn, setTiltOn] = useState(false);
   const [replaying, setReplaying] = useState(false);
+  /** Screen-space contact effect centred on the hit point. */
+  const [contactFx, setContactFx] = useState<{ id: number; x: number; y: number } | null>(null);
   const [calledShot, setCalledShotUi] = useState<-1 | 0 | 1 | null>(null);
   const [hitCard, setHitCard] = useState<HitCard | null>(null);
   const [hitCardFading, setHitCardFading] = useState(false);
-  const [fx, setFx] = useState<{ id: number; kind: ReplayFx | string } | null>(null);
   /** Animated special-ball telegraph chip (icon + succinct hint). */
   const [specialHint, setSpecialHint] = useState<(SpecialHint & { id: number; type: PitchType }) | null>(null);
   const specialHintRef = useRef(specialHint);
@@ -315,7 +311,8 @@ export function App() {
     hitStopUntil: 0,
     lastResult: null as SwingResult | null,
     replayDone: false,
-    ballcamDone: false,
+    /** Fine-margin slow-mo ball cam armed for this flight. */
+    marginCam: null as { kind: string; atRadialM: number; live: boolean } | null,
     perfectTiming: false,
     replayT: 0,
     replayShot: -1,
@@ -346,6 +343,9 @@ export function App() {
     contactFlash: 0,
     pending: null as SwingResult | null,
     pitchStartAt: 0,
+    /** Swing pressed during the windup: contact is judged from the
+     *  ball's arc vs when the barrel crosses the plate. */
+    earlySwingAt: 0,
     pointUntil: 0,
     customizeOrbit: 0,
     customizePolar: 0,
@@ -501,26 +501,22 @@ export function App() {
     e.touchdownAt = -1;
     e.boardFlashIndex = -1;
     e.floodlightFlashIndex = -1;
-    if (e.mode === "training") {
-      setHitCard(null);
-      setHitCardFading(false);
-    } else {
-      // Compact card persists through next-pitch setup, then fades
-      // gracefully as the windup begins.
-      setHitCardFading(true);
-      setTimeout(() => { setHitCard(null); setHitCardFading(false); }, 1100);
-    }
+    // Hit feedback is gone before the pitcher even starts his
+    // windup — never lingering into the next pitch.
+    setHitCard(null);
+    setHitCardFading(false);
+    setBanner(null);
     e.replayDone = false;
-    e.ballcamDone = false;
+    e.marginCam = null;
+    e.earlySwingAt = 0;
     e.replayShot = -1;
     e.replayLaunched = false;
     const special = isItemBall(e.pitch.type);
     setPitchLabel(special ? PITCH_LABEL[e.pitch.type].split(" — ")[0] as string : "");
-    // Telegraph: animated hint chip + screen-edge effect in the
-    // ball's colour, up before the windup even finishes.
+    // Telegraph: animated hint chip in the ball's colour, up before
+    // the windup even finishes. No screen-edge flash.
     const hint = special ? SPECIAL_HINTS[e.pitch.type] : undefined;
     setSpecialHint(hint ? { ...hint, id: Date.now(), type: e.pitch.type } : null);
-    if (special) setFx({ id: Date.now(), kind: `ball-${e.pitch.type}` });
     setBanner(special ? null : bullpenNote ? {
       title: bullpenNote,
       sub: `${e.pitcher.hand === "L" ? "Left-handed" : "Right-handed"} · ${e.pitcher.blurb}`,
@@ -585,29 +581,6 @@ export function App() {
     e.pendingBonuses = [];
   }, []);
 
-  /** Critical sequence: director replay right at the hit, THEN the
-   *  ballcam flight segment (critical homers only). Tap skips each
-   *  segment. Non-critical balls get neither. */
-  const startBallcam = useCallback((): boolean => {
-    const e = engine.current;
-    if (!e.critical?.critical || e.ballcamDone || !e.lastResult ||
-        e.mode === "training") return false;
-    e.ballcamDone = true;
-    e.trackBall = true;
-    e.followBall = false;
-    e.landingSpot = null;
-    e.touchdownAt = -1;
-    e.flight = launchFlight(e.lastResult);
-    e.trail = [];
-    e.standsCheered = false;
-    e.wallCheered = false;
-    e.swingT = 0.3;
-    e.phase = "flight";
-    e.phaseT = 0;
-    setReplaying(false);
-    setBanner({ title: "🎥 BALLCAM", sub: "tap to skip", tone: "gold" });
-    return true;
-  }, []);
 
   const resolvePlay = useCallback((result: SwingResult | null) => {
     const e = engine.current;
@@ -645,21 +618,18 @@ export function App() {
       e.followBall = !critical.critical;
       e.landingSpot = null;
       e.touchdownAt = -1;
-      e.ballcamDone = false;
+      // No ball-follow cam. The normal batting camera twists toward
+      // the ball's travel; only a fine-margin flight (wall top /
+      // board / floodlight / pole genuinely in doubt) arms the
+      // slow-mo ball cam for the last stretch. Criticals get the
+      // director replay instead, never both.
+      e.marginCam = !critical.critical && result.fineMargin
+        ? { kind: result.fineMargin.kind, atRadialM: result.fineMargin.atRadialM, live: false }
+        : null;
       e.pendingBonuses = critical.critical
         ? [{ label: "⚡ CRITICAL!", detail: critical.reasons[0] ?? "", points: 0 }, ...e.state.lastBonuses]
         : e.state.lastBonuses;
       const element = elementFor(profileRef.current?.slugger ?? DEFAULT_SLUGGER);
-      setFx({
-        id: Date.now(),
-        kind: homer && isItemBall(result.pitchType) ? `ball-${result.pitchType}`
-          : result.pitchType === "fireball" && homer ? "fire"
-          : result.pitchType === "freezeball" && homer ? "ice"
-          : critical.critical ? (critical.tier >= 2 ? "critical" : "perfect")
-          : perfect && homer ? "perfect"
-          : homer ? (element === "fire" ? "fire" : element === "ice" ? "ice" : element === "lightning" ? "electric" : "hr")
-          : "flash",
-      });
       if (critical.critical) {
         sfx.criticalSting(critical.tier);
         sfx.vibrate(critical.tier >= 3 ? [50, 40, 90] : [40, 30, 60]);
@@ -761,10 +731,8 @@ export function App() {
     sfx.ensureAudio();
     if (screenRef.current !== "game") return;
     if (e.phase === "replay") {
-      // Tap skips the replay segment -> ballcam segment (tap again
-      // skips that too, straight to the feedback card).
+      // Tap skips the replay, straight to the feedback card.
       e.replayShot = -1;
-      if (startBallcam()) return;
       e.swingT = -1;
       setReplaying(false);
       setBanner(null);
@@ -773,11 +741,11 @@ export function App() {
       return;
     }
     if (e.phase === "flight") {
-      // Tap skips ballcam AND the replay it would have earned —
+      // Tap skips the flight (and any fine-margin slow-mo) —
       // straight to the feedback card, next pitch fast.
       e.flight = null;
       e.replayDone = true;
-      e.ballcamDone = true;
+      e.marginCam = null;
       e.trackBall = false;
       e.followBall = false;
       e.landingSpot = null;
@@ -786,14 +754,35 @@ export function App() {
       afterPlay(1.1);
       return;
     }
-    if (e.phase !== "pitch" || !e.pitch || e.swingT >= 0 || e.pending) return;
-    e.swingT = 0;
-    sfx.swingWhoosh();
+    // Swing anytime, never blocked: between pitches, during the
+    // windup, after a miss — the bat always swings. A windup swing
+    // is judged when the pitch is released: if the barrel crosses
+    // the plate as the ball arrives, that's real contact.
+    if (e.phase !== "pitch" || !e.pitch) {
+      if (e.swingT >= 0 && e.swingT < 0.35) return; // mid-arc already
+      e.swingT = 0;
+      sfx.swingWhoosh();
+      if (e.phase === "windup") e.earlySwingAt = atMs;
+      return;
+    }
+    if (e.pending) {
+      // Result already decided; still let him swing again freely.
+      if (e.swingT < 0 || e.swingT > 0.35) { e.swingT = 0; sfx.swingWhoosh(); }
+      return;
+    }
+    if (e.swingT >= 0 && e.swingT < 0.35) return;
     const p = profileRef.current;
     // Timing is measured from the tap (touch taps report their touch-down
     // time, so drag-aim latency doesn't make every swing late), plus half
     // the swing's travel to the contact point.
     const timingSec = (atMs - e.pitchStartAt) / 1000 + 0.07 - e.pitch.flightTime;
+    e.swingT = 0;
+    sfx.swingWhoosh();
+    if (timingSec < -SWING.timingWindowSec * 1.35) {
+      // Way early: bat whistles through empty air, ball still
+      // coming — swing again when it arrives. Never a dead button.
+      return;
+    }
     e.pending = resolveSwing({
       aimX: e.aimX,
       aimY: e.aimY,
@@ -806,7 +795,7 @@ export function App() {
     // The result lands when the barrel reaches the plate (~110 ms into
     // the swing) — see the frame loop. Until then the ball keeps coming
     // and meets the bat, instead of teleporting into flight.
-  }, [afterPlay, showHitCard, startBallcam]);
+  }, [afterPlay, showHitCard]);
 
   const callShot = useCallback((dir: -1 | 0 | 1) => {
     const e = engine.current;
@@ -979,6 +968,21 @@ export function App() {
                 e.phaseT = 0;
                 e.windupT = -1;
                 e.pitchStartAt = now;
+                if (e.earlySwingAt > 0 && e.pitch && !e.pending) {
+                  // Barrel crossed during the windup: contact from
+                  // the ball's arc vs swing timing/position.
+                  const timingSec = (e.earlySwingAt - now) / 1000 + 0.07
+                    - e.pitch.flightTime;
+                  if (Math.abs(timingSec) <= SWING.timingWindowSec * 1.35) {
+                    const p = profileRef.current;
+                    e.pending = resolveSwing({
+                      aimX: e.aimX, aimY: e.aimY, timingSec,
+                      power: p?.power ?? 10, contact: p?.contact ?? 12,
+                      pitch: e.pitch, stadium: stadiumRef.current,
+                    });
+                  }
+                  e.earlySwingAt = 0;
+                }
                 if (e.pitch && isItemBall(e.pitch.type)) sfx.specialCue(e.pitch.type);
                 if (e.pitch) setPitchLabel(isItemBall(e.pitch.type) ? `${PITCH_LABEL[e.pitch.type].split(" — ")[0]} · ${pitchSpeedMph(e.pitch)} mph` : `${pitchSpeedMph(e.pitch)} mph`);
               }
@@ -1013,7 +1017,11 @@ export function App() {
                 }
                 setCalledShotUi(null);
                 resolvePlay(pending);
-              } else if (!pending && e.pitch && e.phaseT > e.pitch.flightTime * 1.02) {
+              } else if (!pending && e.pitch &&
+                  e.phaseT > e.pitch.flightTime + SWING.timingWindowSec) {
+                // Taken pitch resolves only after the full late-swing
+                // grace: the button never feels disabled while the
+                // ball is still hittable past the plate.
                 sfx.mittPop();
                 setCalledShotUi(null);
                 resolvePlay(null);
@@ -1028,16 +1036,42 @@ export function App() {
               // Tracked balls play at natural speed; ordinary hits
               // resolve ~50% faster so the next pitch comes quickly.
               let stepScale: number = e.trackBall ? FEEL.flightTimeScale : 1.45;
+              if (e.phase === "flight" && e.marginCam && e.flight) {
+                // Fine-margin moment: as the ball closes on the
+                // wall/board/pole/floodlight, cut to the slow-mo
+                // ball cam for the will-it-or-won't-it stretch only.
+                const radial = Math.hypot(e.flight.x, e.flight.z);
+                if (!e.marginCam.live && radial > e.marginCam.atRadialM - 24
+                    && e.touchdownAt < 0) {
+                  e.marginCam.live = true;
+                  e.trackBall = true;
+                  e.followBall = false;
+                  setBanner({
+                    title: e.marginCam.kind === "wall" ? "WILL IT CARRY?"
+                      : e.marginCam.kind === "pole" ? "OFF THE POLE?"
+                      : e.marginCam.kind === "board" ? "OFF THE BOARD?"
+                      : "OFF THE FLOODLIGHT?",
+                    sub: "tap to skip",
+                    tone: "gold",
+                  });
+                }
+                if (e.marginCam.live && e.touchdownAt < 0) stepScale = 0.34;
+              }
               if (e.phase === "replay") {
                 const pkg = e.replayPackage;
                 e.replayT += rawDt;
-                // Slow-mo swing: constant rate into contact at
-                // replayT=0.5 (swingT 0.11), then an exponential
-                // settle into the follow-through with matched
-                // derivative at contact — no freeze, no snap.
+                // Director replay at contact: slow-mo swing into the
+                // hit point at replayT=0.5, a held freeze there
+                // while the camera pans/dollies/jibs around the
+                // batter, then the follow-through settles. The
+                // screen-space effect fires at the contact point
+                // the moment the freeze begins.
+                const FREEZE_END = 0.95;
                 e.swingT = e.replayT < 0.5
                   ? e.replayT * 0.22
-                  : 0.11 + 0.45 * (1 - Math.exp(-(e.replayT - 0.5) * 0.49));
+                  : e.replayT < FREEZE_END
+                    ? 0.11
+                    : 0.11 + 0.45 * (1 - Math.exp(-(e.replayT - FREEZE_END) * 0.9));
                 if (!e.replayLaunched && e.replayT >= 0.5 && e.lastResult) {
                   e.replayLaunched = true;
                   e.flight = launchFlight(e.lastResult);
@@ -1045,41 +1079,39 @@ export function App() {
                   sfx.batCrack(1, e.lastResult?.kind ?? "homer");
                   sfx.crowdGasp();
                   e.shake = Math.max(e.shake, 4);
-                  setFx({ id: Date.now(), kind: pkg?.shots[0].fx ?? "perfect" });
+                  e.contactFlash = 1;
+                  const at = rendererRef.current?.contactScreen() ?? { x: 42, y: 56 };
+                  setContactFx({ id: Date.now(), x: at.x, y: at.y });
                 }
-                const z = e.flight?.z ?? 0;
-                const contactHold = pkg?.contactHold ?? 1.05;
-                const nextShot =
-                  e.replayT < contactHold ? 0 : z < 58 ? 1 : z < 92 ? 2 : 3;
-                if (nextShot !== e.replayShot) {
-                  e.replayShot = nextShot;
-                  e.replayShotAt = e.replayT;
-                  // Each cut fires its package's screen effect.
-                  const shotFx = pkg?.shots[nextShot]?.fx;
-                  if (shotFx) setFx({ id: Date.now(), kind: shotFx });
-                  if (nextShot === 1) sfx.swingWhoosh();
-                  if (nextShot === 3 && !e.replayFinalePlayed) {
-                    e.replayFinalePlayed = true;
-                    sfx.crowdRoar(0.95, 3.6);
-                  }
-                }
-                // Speed ramp from the package: freeze-frame contact,
-                // whip-fast pan, slow again as it clears the wall —
-                // the exact curve differs per package.
-                stepScale = pkg?.shots[e.replayShot]?.speed ?? FEEL.slowMoFactor;
-                if (e.replayShot === 3 && z > 104) stepScale = Math.min(stepScale, 0.42);
+                // Ball hangs at the hit point through the freeze,
+                // then barely creeps as the move finishes.
+                stepScale = e.replayT < FREEZE_END ? 0.015 : 0.22;
                 if (e.flight) {
                   const d = Math.round(Math.hypot(e.flight.x, e.flight.z) * 3.281);
                   setReplayDist((prev) => (Math.abs(prev - d) >= 2 ? d : prev));
                 }
+                if (e.replayT >= (pkg?.contactHold ?? 1.7) && e.lastResult) {
+                  // Hand back to play: normal behind-batter camera
+                  // twists toward the ball's travel at full speed.
+                  // No ball cam, no trail.
+                  e.phase = "flight";
+                  e.phaseT = 0;
+                  e.flight = launchFlight(e.lastResult);
+                  e.trail = [];
+                  e.followBall = true;
+                  e.trackBall = false;
+                  e.marginCam = null;
+                  e.landingSpot = null;
+                  e.touchdownAt = -1;
+                  e.standsCheered = false;
+                  e.wallCheered = false;
+                  e.replayShot = -1;
+                  setReplaying(false);
+                  setBanner(null);
+                }
               }
               if (e.flight) {
                 e.flight = stepFlight(e.flight, dt * stepScale, stadiumRef.current);
-                const lastTrail = e.trail[e.trail.length - 1];
-                if (!lastTrail || Math.hypot(e.flight.x - lastTrail.x, e.flight.y - lastTrail.y, e.flight.z - lastTrail.z) > 1.6) {
-                  e.trail.push({ x: e.flight.x, y: e.flight.y, z: e.flight.z });
-                  if (e.trail.length > 40) e.trail.shift();
-                }
                 const ev = e.flight.event;
                 // A ball can bounce off the seats INTO a board — that
                 // thuds physically, but only the scored target hit
@@ -1128,12 +1160,12 @@ export function App() {
                   burst(e.flight.x, e.flight.y, e.flight.z, ["#a7f3d0", "#f8fafc"], 12, 5);
                 } else if (ev === "stands") {
                   // Ball now bounces/rolls through the seats — cheer
-                  // + confetti once, not on every seat bounce.
+                  // Gold sparks once, not on every seat bounce.
                   if (e.phase === "flight" && !e.standsCheered) {
                     e.standsCheered = true;
                     sfx.crowdCheer(0.7, 2);
                     burst(e.flight.x, e.flight.y + 3, e.flight.z,
-                      ["#ffc61a", "#e63946", "#60a5fa", "#a3e635", "#f8fafc"], 30, 8, 1.6);
+                      ["#ffc61a", "#fff3c4", "#f8fafc"], 22, 8, 1.6);
                   }
                 }
               }
@@ -1152,7 +1184,7 @@ export function App() {
                   const homer2 = e.lastResult !== null && isHomer(e.lastResult.kind);
                   burst(f.x, Math.max(0.6, f.y), f.z,
                     homer2
-                      ? ["#ffc61a", "#e63946", "#38b6ff", "#5ee06e", "#ff7ad9"]
+                      ? ["#ffc61a", "#fff3c4", "#f59e0b"]
                       : ["#f8fafc", "#d9c9a8", "#a7f3d0"],
                     homer2 ? 30 : 12, homer2 ? 7 : 4, homer2 ? 2.2 : 5);
                   if (homer2) sfx.fireworksPop();
@@ -1208,21 +1240,6 @@ export function App() {
                     afterPlay(e.mode === "training" ? 1.2 : e.trackBall ? 1.0 : 0.45);
                   }
                 }
-              } else {
-                const landed = e.flight?.landed ?? false;
-                const done =
-                  (landed && e.replayT - e.replayShotAt > 0.55) ||
-                  e.replayT > 5.6 + (e.critical?.tier ?? 1) * 0.35;
-                if (done) {
-                  e.replayShot = -1;
-                  if (!startBallcam()) {
-                    e.swingT = -1;
-                    setReplaying(false);
-                    setBanner(null);
-                    showHitCard();
-                    afterPlay(1.7);
-                  }
-                }
               }
               break;
             }
@@ -1249,8 +1266,8 @@ export function App() {
         const inGame = screenRef.current === "game" || screenRef.current === "result";
         let pitchBall: SceneState["pitchBall"] = null;
         if (inGame && e.phase === "pitch" && e.pitch) {
-          const t = clamp(e.phaseT / e.pitch.flightTime, 0, 1.14);
-          const pos = pitchPosition(e.pitch, Math.min(t, 1));
+          const t = clamp(e.phaseT / e.pitch.flightTime, 0, 1.34);
+          const pos = pitchPosition(e.pitch, t);
           pitchBall = { x: pos.x, y: pos.y, z: FIELD.moundZ * (1 - t) + 0.4 * t };
         } else if (inGame && e.missBall && e.phase !== "windup" && e.phase !== "pitch") {
           // Missed/taken ball on its natural course: through the
@@ -1324,7 +1341,7 @@ export function App() {
           shake: e.shake,
           stadium: stadiumRef.current,
           replayShot: e.phase === "replay" ? e.replayShot : -1,
-          replayCam: e.replayPackage?.shots[Math.max(0, e.replayShot)]?.cam ?? "orbit",
+          replayCam: e.replayPackage?.cam ?? "orbit",
           replayT: e.replayT,
           pitcherLook: pitcherLookFrom(e.pitcher),
           pitcherHand: e.pitcher.hand,
@@ -1369,8 +1386,8 @@ export function App() {
     const rect = canvas.getBoundingClientRect();
     const nx = (clientX - rect.left) / rect.width;
     const ny = (clientY - rect.top) / rect.height;
-    engine.current.aimX = clamp((nx - 0.56) * 2.4, -1.15, 1.15);
-    engine.current.aimY = clamp((0.6 - ny) / 0.29, -0.12, 1.12);
+    engine.current.aimX = clamp((nx - 0.56) * 2.4, -1.32, 1.32);
+    engine.current.aimY = clamp((0.6 - ny) / 0.29, -0.22, 1.24);
   }, []);
 
   useEffect(() => {
@@ -1382,8 +1399,8 @@ export function App() {
       const step = 0.09;
       if (ev.code === "ArrowLeft") engine.current.aimX = clamp(engine.current.aimX - step, -1.2, 1.2);
       if (ev.code === "ArrowRight") engine.current.aimX = clamp(engine.current.aimX + step, -1.2, 1.2);
-      if (ev.code === "ArrowUp") engine.current.aimY = clamp(engine.current.aimY + step, -0.15, 1.15);
-      if (ev.code === "ArrowDown") engine.current.aimY = clamp(engine.current.aimY - step, -0.15, 1.15);
+      if (ev.code === "ArrowUp") engine.current.aimY = clamp(engine.current.aimY + step, -0.22, 1.24);
+      if (ev.code === "ArrowDown") engine.current.aimY = clamp(engine.current.aimY - step, -0.22, 1.24);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -1397,7 +1414,7 @@ export function App() {
       if (!e.tiltBase) e.tiltBase = { gamma: ev.gamma, beta: ev.beta };
       // Smooth toward the tilt target so the oval glides, not jitters.
       const tx = clamp((ev.gamma - e.tiltBase.gamma) / 24, -1.2, 1.2);
-      const ty = clamp(0.5 + (e.tiltBase.beta - ev.beta) / 34, -0.15, 1.15);
+      const ty = clamp(0.5 + (e.tiltBase.beta - ev.beta) / 34, -0.22, 1.24);
       e.aimX += (tx - e.aimX) * 0.35;
       e.aimY += (ty - e.aimY) * 0.35;
     };
@@ -1562,7 +1579,7 @@ export function App() {
             } else if (screen === "game" && pointer.current) {
               const rect = ev.currentTarget.getBoundingClientRect();
               engine.current.aimX = clamp(
-                engine.current.aimX + ((ev.clientX - pointer.current.x) / rect.width) * 3.6, -1.15, 1.15);
+                engine.current.aimX + ((ev.clientX - pointer.current.x) / rect.width) * 3.6, -1.32, 1.32);
               engine.current.aimY = clamp(
                 engine.current.aimY - ((ev.clientY - pointer.current.y) / rect.height) * 2.6, -0.12, 1.12);
               pointer.current.x = ev.clientX;
@@ -1750,6 +1767,17 @@ export function App() {
 
         {/* Result banner: small and off-centre (top-left under the HUD)
             so it never blocks the ball's flight path. */}
+        {contactFx && (
+          <div key={contactFx.id} aria-hidden
+            className="pointer-events-none absolute z-[15]"
+            style={{ left: `${contactFx.x}%`, top: `${contactFx.y}%` }}
+            onAnimationEnd={() => setContactFx(null)}>
+            <span className="contact-ring" />
+            <span className="contact-ring contact-ring-late" />
+            <span className="contact-core" />
+            <span className="contact-spokes" />
+          </div>
+        )}
         {banner && screen === "game" && (
           <div className="pointer-events-none absolute left-3 top-[15%] z-10 max-w-[min(62vw,300px)] text-left">
             <div
@@ -1767,55 +1795,6 @@ export function App() {
           </div>
         )}
 
-        {/* Screenspace juice: starburst rays + expanding ring +
-            soft colour wash from the contact point. Celebratory,
-            brief, and never a coloured box around the screen. */}
-        {fx && screen === "game" && (
-          <div
-            key={fx.id}
-            aria-hidden
-            className={`fx-burst pointer-events-none absolute inset-0 z-20 ${
-              fx.kind === "hr" || fx.kind === "critical" ? "fx-burst-big" : ""
-            }`}
-            style={{
-              ["--fx" as string]:
-                fx.kind.startsWith("ball-")
-                  ? SPECIAL_HINTS[fx.kind.slice(5) as PitchType]?.color ?? "#ffc61a"
-                  : fx.kind === "fire" ? "#ff6a1a"
-                  : fx.kind === "ice" ? "#7dd3fc"
-                  : fx.kind === "electric" ? "#38bdf8"
-                  : fx.kind === "perfect" ? "#22d3ee"
-                  : fx.kind === "critical" ? "#ffd23e"
-                  : fx.kind === "hr" ? "#ffc61a"
-                  : "#ffffff",
-              ["--fx2" as string]:
-                fx.kind === "critical" ? "#e63946"
-                : fx.kind === "perfect" ? "#f43f4e"
-                : fx.kind === "fire" ? "#e63946"
-                : fx.kind === "electric" ? "#fde047"
-                : "#fff3c4",
-            } as React.CSSProperties}
-            onAnimationEnd={() => setFx(null)}
-          >
-            <span className="fx-rays" />
-            <span className="fx-ring" />
-            <span className="fx-wash" />
-          </div>
-        )}
-        {/* Confetti rain on a homer card. */}
-        {hitCard && hitCard.tone === "gold" && screen === "game" && !replaying && (
-          <div key={`confetti-${hitCard.title}-${hitCard.distanceFt}`} aria-hidden
-            className="pointer-events-none absolute inset-0 z-20 overflow-hidden">
-            {Array.from({ length: 26 }, (_, i) => (
-              <span key={i} className="confetti-piece" style={{
-                left: `${(i * 37.7) % 100}%`,
-                background: ["#ffc61a", "#e63946", "#38b6ff", "#5ee06e", "#ff7ad9"][i % 5],
-                animationDelay: `${(i % 9) * 0.09}s`,
-                animationDuration: `${1.7 + (i % 5) * 0.22}s`,
-              }} />
-            ))}
-          </div>
-        )}
 
         {/* Hit feedback card: small visual (icon, distance, arc,
             timing needle, contact bar) shown only AFTER the ball
@@ -1912,16 +1891,6 @@ export function App() {
         )}
 
         {screen === "menu" && (
-          <div aria-hidden className="pointer-events-none absolute inset-0 z-[2] overflow-hidden">
-            {CONFETTI.map((p, i) => (
-              <span key={i} className="confetti-piece" style={{
-                left: `${p.x}%`, background: p.c, animationDelay: `${p.d}s`,
-                animationDuration: `${p.t}s`, transform: `rotate(${p.r}deg)`,
-              }} />
-            ))}
-          </div>
-        )}
-        {screen === "menu" && (
           <div className="pointer-events-none absolute inset-x-0 top-11 z-10 px-4 landscape:inset-x-auto landscape:left-5 landscape:top-14 landscape:text-left">
             <h1 className="text-center landscape:text-left" aria-label="Slugfest Stars">
               <img
@@ -1987,7 +1956,7 @@ export function App() {
                   <span className="candy-chip candy-chip-gold px-2.5 py-1 text-[10px] font-black">🎬 6 directors rotate · tap skips</span>
                 </div>
                 <p className="mt-2 text-[10px] font-bold text-[#123a7d]/60">
-                  Player model: “Baseball Player” by player.dev (CC BY 4.0) · crowd, glove &amp; bat from our Blender pipeline · tap skips ballcam &amp; replay
+                  Player model: “Baseball Player” by player.dev (CC BY 4.0) · crowd, glove &amp; bat from our Blender pipeline · tap skips replay · slow-mo only on fine-margin wall/board/pole calls
                 </p>
                 <h3 className="candy-ribbon mt-4 text-[13px] font-black text-white">🎯 SPECIAL BALLS ×16</h3>
                 <p className="mt-1 text-[10px] font-bold text-[#123a7d]/60">Arcade / Duel · practice any in Training · hint chip tells you live</p>
@@ -2317,7 +2286,8 @@ export function App() {
                 <button
                   type="button"
                   aria-label="Swing the bat"
-                  onPointerDown={(ev) => { ev.preventDefault(); swing(); }}
+                  onPointerDown={(ev) => { ev.preventDefault(); swing(ev.timeStamp); }}
+                  onClick={(ev) => swing(ev.timeStamp)}
                   className="candy-swing relative min-h-[108px] min-w-[108px] shrink-0 whitespace-nowrap !rounded-full px-3 text-[23px] landscape:min-h-[84px] landscape:min-w-[230px] landscape:px-10 landscape:text-[30px] font-black tracking-wide before:absolute before:-inset-3 before:content-['']"
                 >
                   SWING

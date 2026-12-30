@@ -344,7 +344,7 @@ const B_IDLE = pose({
 // Load/coil: hips and shoulders turn in a touch, hands drift back and
 // up slightly, front heel lifts, weight sinks into the back leg.
 const B_LOAD = pose({
-  pelvis: V(-0.99, 0.86, 0.09), chest: V(-0.88, 1.32, 0.06), facing: 0.18, torsoTwist: 0.32,
+  pelvis: V(-0.99, 0.86, 0.09), chest: V(-0.88, 1.32, 0.06), facing: 0.18, torsoTwist: 0.48,
   footL: V(-1.0, 0.04, -0.31), footR: V(-0.92, 0, 0.35),
   footYawL: 1.78, footYawR: 1.62,
   grip: V(-0.57, 1.16, 0.23), batDir: V(-0.44, 0.72, 0.52),
@@ -353,7 +353,7 @@ const B_LOAD = pose({
 // Stride + hip fire: front foot plants toward the pitcher, hips start
 // opening while hands and barrel stay back (bat drag).
 const B_STRIDE = pose({
-  pelvis: V(-0.96, 0.85, 0.0), chest: V(-0.88, 1.28, 0.0), facing: 0.1, torsoTwist: 0.38,
+  pelvis: V(-0.96, 0.85, 0.0), chest: V(-0.88, 1.28, 0.0), facing: 0.02, torsoTwist: 0.55,
   footL: V(-1.0, 0, -0.52), footR: V(-0.92, 0.01, 0.36),
   footYawL: 1.72, footYawR: 1.78,
   grip: V(-0.56, 1.07, 0.21), batDir: V(-0.50, 0.68, 0.50),
@@ -361,7 +361,7 @@ const B_STRIDE = pose({
 });
 // Lag: hips nearly open, torso unwinding, barrel still behind the hands.
 const B_LAG = pose({
-  pelvis: V(-0.95, 0.86, -0.03), chest: V(-0.85, 1.29, -0.03), facing: -0.45, torsoTwist: 0.18,
+  pelvis: V(-0.95, 0.86, -0.03), chest: V(-0.85, 1.29, -0.03), facing: -0.55, torsoTwist: 0.34,
   footL: V(-1.0, 0, -0.52), footR: V(-0.91, 0.05, 0.34),
   footYawL: 1.72, footYawR: 2.0,
   grip: V(-0.53, 1.04, 0.15), batDir: V(-0.55, 0.60, 0.46),
@@ -369,7 +369,7 @@ const B_LAG = pose({
 });
 // Extension: arms long through the zone just after contact.
 const B_EXTEND = pose({
-  pelvis: V(-0.93, 0.89, -0.04), chest: V(-0.78, 1.32, -0.05), facing: -1.05, torsoTwist: 0.0,
+  pelvis: V(-0.93, 0.89, -0.04), chest: V(-0.78, 1.32, -0.05), facing: -1.18, torsoTwist: -0.2,
   footL: V(-1.0, 0, -0.52), footR: V(-0.9, 0.1, 0.32),
   footYawL: 1.7, footYawR: 2.25,
   grip: V(-0.52, 1.01, -0.18), batDir: V(0.24, 0.42, -0.72),
@@ -378,7 +378,7 @@ const B_EXTEND = pose({
 // Balanced follow-through: barrel wrapped behind the back, chest to the
 // outfield, back foot up on its toe, weight fully transferred.
 const B_FOLLOW = pose({
-  pelvis: V(-0.92, 0.9, -0.08), chest: V(-0.84, 1.35, -0.1), facing: -1.42, torsoTwist: -0.1,
+  pelvis: V(-0.92, 0.9, -0.08), chest: V(-0.84, 1.35, -0.1), facing: -1.52, torsoTwist: -0.38,
   footL: V(-1.0, 0, -0.52), footR: V(-0.88, 0.14, 0.26),
   footYawL: 1.7, footYawR: 2.5,
   grip: V(-0.74, 1.13, -0.04), batDir: V(-0.50, 0.54, -0.48),
@@ -399,7 +399,7 @@ const B_PRESENT = pose({
 // trailing behind them — the intermediate key that spreads the whip
 // over two spline spans instead of one 137-degree snap.
 const B_SLOT = pose({
-  pelvis: V(-0.92, 0.87, -0.05), chest: V(-0.75, 1.28, -0.1), facing: -0.8, torsoTwist: 0.02,
+  pelvis: V(-0.92, 0.87, -0.05), chest: V(-0.75, 1.28, -0.1), facing: -0.88, torsoTwist: 0.14,
   footL: V(-1.0, 0, -0.52), footR: V(-0.9, 0.07, 0.33),
   footYawL: 1.7, footYawR: 2.1,
   grip: V(-0.55, 0.99, -0.02), batDir: V(-0.12, 0.72, -0.46),
@@ -417,11 +417,22 @@ const B_SLOT = pose({
 // spline overshooting the follow-through out in front of the body
 // (lead arm locked straight, hands floating toward the pitcher).
 const B_WRAP = pose({
-  pelvis: V(-0.92, 0.90, -0.06), chest: V(-0.82, 1.34, -0.08), facing: -1.28, torsoTwist: -0.06,
+  pelvis: V(-0.92, 0.90, -0.06), chest: V(-0.82, 1.34, -0.08), facing: -1.4, torsoTwist: -0.3,
   footL: V(-1.0, 0, -0.52), footR: V(-0.89, 0.12, 0.29),
   footYawL: 1.7, footYawR: 2.4,
   grip: V(-0.66, 1.05, -0.10), batDir: V(-0.38, 0.38, -0.68),
   headLook: V(-0.35, 0.25, -1),
+});
+
+// Turn: torso fully unwinding, hands driving out front, barrel
+// sweeping through the zone on its arc — the key that spreads the
+// slot->contact barrel rotation so it never snaps/clips through.
+const B_TURN = pose({
+  pelvis: V(-0.92, 0.88, -0.06), chest: V(-0.72, 1.27, -0.13), facing: -1.05, torsoTwist: 0.02,
+  footL: V(-1.0, 0, -0.52), footR: V(-0.9, 0.08, 0.33),
+  footYawL: 1.7, footYawR: 2.15,
+  grip: V(-0.52, 1.0, -0.1), batDir: V(0.42, 0.58, -0.55),
+  headLook: V(0, -0.05, -1),
 });
 
 function contactPose(aimX: number, aimY: number): JointPose {
@@ -447,7 +458,7 @@ function contactPose(aimX: number, aimY: number): JointPose {
     // the rear hand visibly detached from the handle.
     pelvis: V(-0.9 + aimX * 0.07, 0.88, -0.08),
     chest: V(-0.68 + aimX * 0.16, 1.27 + (aimY - 0.5) * 0.08, -0.16),
-    facing: -1.12, torsoTwist: 0.06,
+    facing: -1.24, torsoTwist: -0.08,
     footL: V(-1.0, 0, -0.52), footR: V(-0.90, 0.09, 0.32),
     footYawL: 1.7, footYawR: 2.2,
     grip,
@@ -490,7 +501,8 @@ function swingPose(s: number, aimX: number, aimY: number, state: SceneState): Jo
     [0.03, B_LOAD],
     [0.055, B_STRIDE],
     [0.08, B_LAG],
-    [0.095, B_SLOT],
+    [0.09, B_SLOT],
+    [0.1, B_TURN],
     [0.11, contact],
     [0.17, B_EXTEND],
     [0.23, B_WRAP],
@@ -577,11 +589,14 @@ function swingPose(s: number, aimX: number, aimY: number, state: SceneState): Jo
   // hands 20+ cm out in front of the chest during the wrap (hands
   // legitimately finish close to the rear shoulder), locking the
   // lead arm straight — half the "bat moving is weird" read.
-  if (body.grip && s > 0.02 && s < 0.2) {
+  if (body.grip && s > 0.02 && s < 0.3) {
     const dx = body.grip.x - body.chest.x;
     const dz = body.grip.z - body.chest.z;
     const d = Math.hypot(dx, dz);
-    const minD = 0.27;
+    // Hands ride OUTSIDE the turning torso for the whole arc: full
+    // clearance through contact/extension, tapering only as the
+    // wrap legitimately finishes near the rear shoulder.
+    const minD = s < 0.2 ? 0.31 : 0.31 - (s - 0.2) * 0.7;
     if (d < minD && d > 1e-4) {
       const push = (minD - d) / d;
       body.grip = body.grip.clone();
@@ -2534,7 +2549,9 @@ export class Renderer {
   // "<13.5 ms to recover" rule meant quality never came back.)
   private crowdScale = 0.85;
   private weakGpu = false;
-  private pixelRatioCap = 1.25;
+  private pixelRatioCap = 1.6;
+  private perfCooldown = 0;
+  private flightZoom = 0;
   private perfFrames = 0;
   /** Playtest capture: pin crowd density / resolution so frame
    *  sequences judge full quality even on software WebGL. */
@@ -2587,7 +2604,7 @@ export class Renderer {
     // The adaptive crowd/pixel-ratio scaling recovers quality if
     // frame headroom appears.
     if (this.weakGpu) {
-      this.pixelRatioCap = 0.5;
+      this.pixelRatioCap = 0.85;
       this.crowdScale = 0.2;
     }
     this.renderer.shadowMap.enabled = !this.weakGpu;
@@ -3183,6 +3200,16 @@ export class Renderer {
   }
 
 
+  /** Contact point projected to screen % — the screen-space
+   *  contact effect is centred exactly where bat met ball. */
+  contactScreen(): { x: number; y: number } {
+    const v = vis(0, 1.05, 0.35).project(this.camera);
+    return {
+      x: clamp((v.x * 0.5 + 0.5) * 100, 4, 96),
+      y: clamp((-v.y * 0.5 + 0.5) * 100, 4, 96),
+    };
+  }
+
   resize() {
     const rect = this.renderer.domElement.getBoundingClientRect();
     this.w = Math.max(300, rect.width);
@@ -3212,31 +3239,39 @@ export class Renderer {
   draw(state: SceneState, dt: number) {
     if (this.w === 0) this.resize();
     if (dt > 0) {
-      // Cap the sample, don't drop it: on very slow/software GPUs
-      // frames exceed 250 ms and dropping them meant adaptive
-      // quality never engaged at all.
-      this.frameEmaMs = this.frameEmaMs * 0.9 + Math.min(dt, 0.5) * 1000 * 0.1;
-      if (++this.perfFrames >= 24) {
+      // Adaptive quality, reworked after the sudden-resolution-drop
+      // report: the old probe stepped pixel ratio down 0.22 every
+      // 24 frames to a 0.5 floor (a sixth of an iPhone's native
+      // linear resolution — abysmal) and recovery was gated on the
+      // crowd being full, so it stuck there. Now: crowd thins
+      // FIRST, resolution only under sustained distress, in small
+      // steps, never below CSS pixels on a real GPU, and it climbs
+      // back whenever there's headroom. Samples cap at 34 ms so a
+      // single hitch (board redraw, GC) can't crater the average.
+      this.frameEmaMs = this.frameEmaMs * 0.94 + Math.min(dt * 1000, 34) * 0.06;
+      if (++this.perfFrames >= 45) {
         this.perfFrames = 0;
         const dpr = window.devicePixelRatio || 1;
-        // Vsync-aware: a healthy 60 Hz frame reads ~16.7 ms, so
-        // "recover" means holding that, not beating it. Resolution
-        // is the first lever down and the last one back up; crowd
-        // density only thins under real distress.
-        if (this.frameEmaMs > 21 && this.pixelRatioCap > 0.5) {
-          this.pixelRatioCap = Math.max(0.5, this.pixelRatioCap - 0.22);
+        const floor = this.weakGpu ? 0.75 : 1.0;
+        const ceil = Math.min(2, dpr);
+        if (this.perfCooldown > 0) this.perfCooldown--;
+        if (this.frameEmaMs > 26 && this.crowdScale > 0.25) {
+          this.crowdScale = Math.max(0.25, this.crowdScale * 0.7);
+        } else if (this.frameEmaMs > 29 && this.pixelRatioCap > floor
+          && this.perfCooldown === 0) {
+          this.pixelRatioCap = Math.max(floor, this.pixelRatioCap - 0.12);
           this.renderer.setPixelRatio(Math.min(this.pixelRatioCap, dpr));
           this.renderer.setSize(this.w, this.h, false);
-        } else if (this.frameEmaMs < 17.4 && this.pixelRatioCap < 1.75
-          && this.crowdScale >= 0.99) {
-          this.pixelRatioCap = Math.min(1.75, this.pixelRatioCap + 0.15);
-          this.renderer.setPixelRatio(Math.min(this.pixelRatioCap, dpr));
-          this.renderer.setSize(this.w, this.h, false);
-        }
-        if (this.frameEmaMs > 27 && this.crowdScale > 0.1) {
-          this.crowdScale = Math.max(0.1, this.crowdScale * 0.66);
-        } else if (this.frameEmaMs < 17.8 && this.crowdScale < 1) {
-          this.crowdScale = Math.min(1, this.crowdScale * 1.3);
+          this.perfCooldown = 4; // ~3 s before any further step
+        } else if (this.frameEmaMs < 19.5) {
+          if (this.crowdScale < 1) {
+            this.crowdScale = Math.min(1, this.crowdScale * 1.35);
+          } else if (this.pixelRatioCap < ceil && this.perfCooldown === 0) {
+            this.pixelRatioCap = Math.min(ceil, this.pixelRatioCap + 0.1);
+            this.renderer.setPixelRatio(Math.min(this.pixelRatioCap, dpr));
+            this.renderer.setSize(this.w, this.h, false);
+            this.perfCooldown = 2;
+          }
         }
       }
     }
@@ -4059,6 +4094,10 @@ export class Renderer {
         // Look slightly BELOW the ball so wall/crowd stay in the
         // lower frame even at apex — never a void.
         targetLook = ballV.clone().add(V(0, -1.6 * k, 0));
+        // Fine-margin slow-mo: punch the lens in on the ball as it
+        // closes on the wall/board/pole so the will-it-or-won't-it
+        // gap fills the frame. FOV eases back out on exit below.
+        this.flightZoom = clamp((b.z - 38) / 55, 0, 1);
         break;
       }
       case "replay": {
@@ -4084,10 +4123,9 @@ export class Renderer {
           case "lowHero":
             // Low behind the infield: ball sails over the wall with
             // the grandstand filling the frame behind it.
-            targetPos = V(side * 6, 2.0, -18);
-            targetLook = ballV
-              ? ballV.clone().add(V(0, -1.2, 0))
-              : V(0, 10, -70);
+            const rise = clamp(state.replayT / 1.75, 0, 1);
+            targetPos = V(bs * (5.5 - rise * 2.5), 0.55 + rise * 1.5, -6.5 + rise * 2);
+            targetLook = V(bs * 0.45, 1.0, -0.1);
             break;
           case "boardFinale": {
             // Behind/above the board as it clears or smacks it.
@@ -4248,6 +4286,17 @@ export class Renderer {
       this.camLook.lerp(targetLook, lookK);
     }
 
+    // Lens: base FOV by aspect; flight cam zooms in (up to ~40%
+    // tighter) for the fine-margin moment, easing both ways.
+    const baseFov = this.camera.aspect < 0.75 ? 67
+      : this.camera.aspect < 1.1 ? 56
+      : this.camera.aspect < 1.8 ? 50 : 46;
+    if (state.camera !== "flight") this.flightZoom = Math.max(0, this.flightZoom - dt * 2.2);
+    const wantFov = baseFov * (1 - 0.4 * this.flightZoom);
+    if (Math.abs(this.camera.fov - wantFov) > 0.05) {
+      this.camera.fov += (wantFov - this.camera.fov) * Math.min(1, dt * 5);
+      this.camera.updateProjectionMatrix();
+    }
     this.camera.position.copy(this.camPos);
     if (state.shake > 0 && !this.reducedMotion) {
       const amp = state.shake * 0.006;

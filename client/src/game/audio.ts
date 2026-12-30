@@ -524,6 +524,11 @@ export function mittPop() {
   burst(420 * rnd(0.9, 1.12), 1.4, 0.22, 0.1, "lowpass");
 }
 
+/** Missed ball thudding into the dirt behind the plate. */
+export function ballBounce(strength = 0.5) {
+  burst(190 * rnd(0.9, 1.1), 0.5 + strength, 0.16, 0.07 + strength * 0.06, "lowpass");
+}
+
 export function uiBlip() {
   tone(880, 0.06, 0.09, "square", 1320);
 }

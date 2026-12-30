@@ -1,4 +1,4 @@
-// Home Run Battle — game shell + engine glue.
+// Slugfest Stars — game shell + engine glue.
 // Pure logic lives in ./game/* (physics, pitches, modes, tuning) and the
 // catalog in server/src/catalog.ts; this file wires input, the frame loop,
 // HUD and screens to that logic and to the renderer.
@@ -26,7 +26,8 @@ import {
   type FlightState, type SwingResult,
 } from "./game/physics";
 import { MODE_INFO, applySwing, cpuAtBat, newModeState, setCalledShot, type Bonus, type ModeState } from "./game/modes";
-import { Renderer, sampleSwing, type Look, type Particle, type SceneState } from "./game/renderer";
+import { Renderer, sampleSwing, type CameraMode, type Look, type Particle, type SceneState } from "./game/renderer";
+import logoUrl from "./assets/logo.webp";
 import { STADIUMS, stadiumById } from "./game/stadiums";
 import { brandById } from "./game/brands";
 import * as sfx from "./game/audio";
@@ -48,11 +49,21 @@ interface Award { gold: number; rank: number }
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 
 /** Whimsical candy styling per mode (locked UI-render direction). */
+/** Deterministic menu confetti (premium key-art dressing). */
+const CONFETTI = [
+  { x: 4, c: "#38b6ff", d: 0, t: 7.5, r: 24 }, { x: 12, c: "#ffd23e", d: 1.8, t: 8.6, r: -32 },
+  { x: 21, c: "#ff7ad9", d: 0.7, t: 7.9, r: 48 }, { x: 30, c: "#5ee06e", d: 2.6, t: 9.1, r: -18 },
+  { x: 39, c: "#ff9d1c", d: 1.2, t: 8.2, r: 36 }, { x: 48, c: "#38b6ff", d: 3.1, t: 7.6, r: -44 },
+  { x: 57, c: "#ffd23e", d: 0.4, t: 8.8, r: 20 }, { x: 66, c: "#ff7ad9", d: 2.1, t: 7.8, r: -26 },
+  { x: 74, c: "#5ee06e", d: 1.5, t: 9.3, r: 52 }, { x: 82, c: "#ff9d1c", d: 2.9, t: 8.4, r: -38 },
+  { x: 90, c: "#38b6ff", d: 0.9, t: 7.7, r: 30 }, { x: 96, c: "#ffd23e", d: 3.6, t: 8.9, r: -22 },
+];
+
 const MODE_STYLE: Record<ModeId, { icon: string; candy: string }> = {
   training: { icon: "🎯", candy: "candy-green" },
   classic: { icon: "🏆", candy: "candy-orange" },
-  arcade: { icon: "⚾", candy: "candy-pink" },
-  duel: { icon: "⚔️", candy: "candy-blue" },
+  arcade: { icon: "⚾", candy: "candy-red" },
+  duel: { icon: "⚔️", candy: "candy-navy" },
 };
 /** Wrap an orbit angle to [-PI, PI] so the slugger editor can rotate
  *  a full 360° forever in either direction (was clamped at ±149°). */
@@ -305,6 +316,12 @@ export function App() {
     trackBall: false,
     betweenDur: 0.34,
     missT: 0,
+    /** Missed/taken pitch continuing past the plate (metres):
+     *  projectile -> dirt bounce -> backstop -> roll. */
+    missBall: null as {
+      x: number; y: number; z: number;
+      vx: number; vy: number; vz: number; age: number;
+    } | null,
     poleFlash: 0,
     standsCheered: false,
     wallCheered: false,
@@ -329,6 +346,11 @@ export function App() {
     forcedPitch: null as PitchType | null,
     tiltBase: null as { gamma: number; beta: number } | null,
     gripCam: false,
+    /** Playtest pose freeze: hold swing/pitcher clocks + camera so
+     *  frame sequences can be captured and judged pose by pose. */
+    poseFreeze: null as {
+      swingT: number; pitcherT: number; camera: CameraMode; time: number;
+    } | null,
   });
 
   const invalidate = useCallback(
@@ -640,6 +662,17 @@ export function App() {
       // after it settles, then the next pitch.
       e.phase = "miss";
       e.missT = e.phaseT;
+      if (e.pitch) {
+        const px = e.pitch.targetX * 0.74;
+        const py = 0.55 + e.pitch.targetY * 0.8;
+        e.missBall = {
+          x: px, y: py, z: 0.4,
+          vx: e.pitch.breakX * 1.6 + e.pitch.targetX * 0.4,
+          vy: -1.7 + (e.pitch.targetY - 0.5) * 1.2,
+          vz: -(6.5 + 2.5 / Math.max(0.5, e.pitch.flightTime)),
+          age: 0,
+        };
+      }
       e.phaseT = 0;
     }
     syncHud();
@@ -801,6 +834,34 @@ export function App() {
           e.customizeSwingT += rawDt;
           if (e.customizeSwingT > 1.42) e.customizeSwingT = -1;
         }
+        if (e.missBall && dt > 0) {
+          const b = e.missBall;
+          b.age += dt;
+          b.vy -= 9.8 * dt;
+          b.x += b.vx * dt; b.y += b.vy * dt; b.z += b.vz * dt;
+          const R = 0.11;
+          if (b.y < R) {
+            b.y = R;
+            if (b.vy < -1.1) {
+              b.vy = -b.vy * 0.42; // dirt bounce
+              b.vx *= 0.82; b.vz *= 0.78;
+              sfx.ballBounce(Math.min(1, Math.abs(b.vy) / 4));
+            } else {
+              b.vy = 0; // rolling: friction bleeds speed
+              const fr = Math.max(0, 1 - 2.6 * dt);
+              b.vx *= fr; b.vz *= fr;
+            }
+          }
+          if (b.z < -6.4) { b.z = -6.4; b.vz = Math.abs(b.vz) * 0.32; b.vx *= 0.7; } // backstop net
+          if (Math.abs(b.x) > 5.5) { b.x = Math.sign(b.x) * 5.5; b.vx *= -0.3; }
+          if (b.age > 3.2) e.missBall = null;
+        }
+        if (e.poseFreeze) {
+          e.swingT = e.poseFreeze.swingT;
+          e.pitcherT = e.poseFreeze.pitcherT;
+          e.time = e.poseFreeze.time;
+          e.shake = 0;
+        }
         e.boardFlash = Math.max(0, e.boardFlash - rawDt * 1.7);
         e.floodlightFlash = Math.max(0, e.floodlightFlash - rawDt * 1.5);
         e.poleFlash = Math.max(0, e.poleFlash - rawDt * 1.4);
@@ -819,8 +880,7 @@ export function App() {
               // Ball continues into the mitt/backstop (scene renders
               // it from missT); card after it settles.
               e.missT += dt;
-              const ft = e.pitch?.flightTime ?? 0.45;
-              if (e.missT > ft * 1.34 || e.phaseT > 3) {
+              if (e.phaseT > 1.15) {
                 showHitCard();
                 afterPlay(e.mode === "training" ? 1.6 : 1.0);
               }
@@ -1085,19 +1145,13 @@ export function App() {
           const t = clamp(e.phaseT / e.pitch.flightTime, 0, 1.14);
           const pos = pitchPosition(e.pitch, Math.min(t, 1));
           pitchBall = { x: pos.x, y: pos.y, z: FIELD.moundZ * (1 - t) + 0.4 * t };
-        } else if (inGame && e.phase === "miss" && e.pitch) {
-          // Natural course past the plate into the mitt/backstop:
-          // the pitch's own trajectory extrapolated (break keeps
-          // biting), then gravity takes it down behind the plate.
-          // (Capping the curve at the plate + pitchT resetting to 0
-          // teleported the ball up to release height — the glitch.)
-          const t = e.missT / e.pitch.flightTime;
-          const pos = pitchPosition(e.pitch, t);
-          const past = Math.max(0, t - 1);
+        } else if (inGame && e.missBall && e.phase !== "windup" && e.phase !== "pitch") {
+          // Missed/taken ball on its natural course: through the
+          // plate, dirt bounce, backstop, roll (integrated above).
           pitchBall = {
-            x: pos.x,
-            y: Math.max(0.12, pos.y - past * past * 2.4),
-            z: t <= 1 ? FIELD.moundZ * (1 - t) + 0.4 * t : 0.4 - past * 7,
+            x: e.missBall.x / 0.74,
+            y: (e.missBall.y - 0.55) / 0.8,
+            z: e.missBall.z,
           };
         } else if (inGame && e.phase === "windup" && e.pitch) {
           pitchBall = { x: e.pitch.releaseX, y: e.pitch.releaseY, z: FIELD.moundZ - 0.4 };
@@ -1105,7 +1159,9 @@ export function App() {
         const s = e.state;
         const scene: SceneState = {
           look,
-          camera: e.gripCam
+          camera: e.poseFreeze
+            ? e.poseFreeze.camera
+            : e.gripCam
             ? "grip"
             : screenRef.current === "customize"
             ? "customize"
@@ -1122,8 +1178,10 @@ export function App() {
           showReticle: inGame && e.phase !== "flight" && e.phase !== "replay" && e.phase !== "miss",
           pitchBall,
           pitchType: e.pitch?.type ?? null,
-          pitchT: e.pitch && (e.phase === "pitch" || e.phase === "miss")
-            ? clamp((e.phase === "miss" ? e.missT : e.phaseT) / e.pitch.flightTime, 0, 1.34)
+          pitchT: e.missBall && e.phase !== "pitch" && e.phase !== "windup"
+            ? 1 + e.missBall.age * 0.55
+            : e.pitch && e.phase === "pitch"
+            ? clamp(e.phaseT / e.pitch.flightTime, 0, 1.34)
             : 0,
           targetX: e.pitch?.targetX ?? 0,
           targetY: e.pitch?.targetY ?? 0.5,
@@ -1162,7 +1220,7 @@ export function App() {
           element: elementFor(effectiveSlugger),
           crowdDensity: screenRef.current === "game" || screenRef.current === "result"
             ? e.mode === "training" ? 0.1 : e.mode === "classic" ? 0.55 : 1
-            : screenRef.current === "customize" ? 0.16 : 0.38,
+            : screenRef.current === "customize" ? 0.16 : 0.62,
           multiCount: e.lastResult?.multiCount ?? 1,
         };
         renderer.draw(scene, rawDt);
@@ -1285,6 +1343,12 @@ export function App() {
       swingSamples: (aimX = 0, aimY = 0.5) => sampleSwing(aimX, aimY),
       previewItem: (id: string) => { const it = findItem(id); if (it) { setCategory(it.category); setPreview(it); setScreen("customize"); } },
       customize: () => setScreen("customize"),
+      result: () => {
+        const st = newModeState("arcade", []);
+        setHud({ ...st, score: 12450, homeRuns: 6, hits: 9, swings: 14, longestFt: 438, finished: true });
+        setAward({ gold: 850, rank: 42 });
+        setScreen("result");
+      },
       stats: () => setScreen("stats"),
       menu: () => setScreen("menu"),
       setView: (zoom = 1, panY = 0, orbit = 0, panX = 0, polar = 0) => {
@@ -1295,6 +1359,16 @@ export function App() {
         engine.current.customizePolar = clamp(polar, -0.5, 0.9);
       },
       gripCam: (on = true) => { engine.current.gripCam = on; },
+      freezePose: (opts: {
+        swingT?: number; pitcherT?: number; camera?: CameraMode; time?: number;
+      } | null) => {
+        engine.current.poseFreeze = opts === null ? null : {
+          swingT: opts.swingT ?? -1,
+          pitcherT: opts.pitcherT ?? -1,
+          camera: opts.camera ?? "captureBatterSide",
+          time: opts.time ?? 2.4,
+        };
+      },
       hint: () => specialHintRef.current,
       perf: () => rendererRef.current?.perf() ?? null,
       state: () => ({
@@ -1319,11 +1393,11 @@ export function App() {
   const stats = profile?.stats;
 
   return (
-    <OneScreen maxWidth="none" className="candy-font bg-[#123a7d] text-white select-none">
+    <OneScreen maxWidth="none" className="candy-font bg-gradient-to-b from-[#4668c8] via-[#f79d7a] to-[#2e8f3e] text-white select-none">
       <div className="relative flex h-full flex-col">
         <canvas
           ref={canvasRef}
-          aria-label="Home Run Battle stadium. Drag or move to aim the oval, tap or press Space to swing."
+          aria-label="Slugfest Stars stadium. Drag or move to aim the oval, tap or press Space to swing."
           className="absolute inset-0 h-full w-full touch-none"
           onPointerMove={(ev) => {
             if (screen === "customize") {
@@ -1416,6 +1490,10 @@ export function App() {
             pointer.current = null;
           }}
         />
+
+        {/* Warm golden-hour grade + soft vignette over the 3D scene,
+            under every UI layer — matches the whimsical renders. */}
+        <div aria-hidden className="grade-overlay pointer-events-none absolute inset-0 z-[1]" />
 
         {/* Top bar: identity chips, never over the plate */}
         <header className="pointer-events-none relative z-10 flex items-start justify-between gap-2 px-3 pt-safe">
@@ -1549,10 +1627,10 @@ export function App() {
         {/* Result banner: small and off-centre (top-left under the HUD)
             so it never blocks the ball's flight path. */}
         {banner && screen === "game" && (
-          <div className="pointer-events-none absolute left-3 top-[15%] z-10 max-w-[min(78vw,340px)] text-left">
+          <div className="pointer-events-none absolute left-3 top-[15%] z-10 max-w-[min(62vw,300px)] text-left">
             <div
-              className={`${banner.title.startsWith("⚡") ? "critical-banner " : "candy-pop "}candy-title text-[24px] leading-none sm:text-3xl ${
-                banner.tone === "gold" ? "text-[#ffc61a]" : banner.tone === "red" ? "text-[#ff6b6b]" : "text-white"
+              className={`${banner.title.startsWith("⚡") ? "critical-banner " : "candy-pop "}logo-title text-[26px] leading-none sm:text-4xl ${
+                banner.tone === "red" ? "logo-title-coral" : ""
               }`}
             >
               {banner.title}
@@ -1594,7 +1672,7 @@ export function App() {
         {hitCard && screen === "game" && !replaying && (
           <div
             aria-live="polite"
-            className={`bonus-pop candy-panel candy-cream pointer-events-none absolute left-3 top-[15%] z-20 w-[min(228px,calc(100vw-24px))] !rounded-[26px] p-3 transition-all duration-700 ${hitCardFading ? "-translate-y-2 opacity-0" : "opacity-100"}`}
+            className={`bonus-pop candy-panel candy-cream pointer-events-none absolute left-3 top-[13%] z-20 w-[min(212px,calc(100vw-24px))] !rounded-[26px] p-3 transition-all duration-700 ${hitCardFading ? "-translate-y-2 opacity-0" : "opacity-100"}`}
           >
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="text-xl leading-none" aria-hidden>{hitCard.icon}</span>
@@ -1683,13 +1761,25 @@ export function App() {
         )}
 
         {screen === "menu" && (
+          <div aria-hidden className="pointer-events-none absolute inset-0 z-[2] overflow-hidden">
+            {CONFETTI.map((p, i) => (
+              <span key={i} className="confetti-piece" style={{
+                left: `${p.x}%`, background: p.c, animationDelay: `${p.d}s`,
+                animationDuration: `${p.t}s`, transform: `rotate(${p.r}deg)`,
+              }} />
+            ))}
+          </div>
+        )}
+        {screen === "menu" && (
           <div className="pointer-events-none absolute inset-x-0 top-11 z-10 px-4 landscape:inset-x-auto landscape:left-5 landscape:top-14 landscape:text-left">
-            <h1 className="candy-title text-center leading-[0.92] landscape:text-left" aria-label="Home Run Battle">
-              <span className="block -rotate-2 text-[40px] text-white sm:text-6xl landscape:text-4xl">
-                <span aria-hidden className="candy-wiggle mr-1 align-top text-[26px] text-[#ffd23e] sm:text-4xl">★</span>HOME
-              </span>
-              <span className="block rotate-1 text-[44px] text-[#ffc61a] sm:text-6xl landscape:text-4xl">RUN</span>
-              <span className="candy-ribbon mt-1 text-[24px] tracking-wide text-white sm:text-4xl landscape:text-2xl">BATTLE</span>
+            <h1 className="text-center landscape:text-left" aria-label="Slugfest Stars">
+              <img
+                src={logoUrl}
+                alt=""
+                aria-hidden
+                className="logo-plaque candy-pop mx-auto w-[min(62vw,300px)] landscape:mx-0 landscape:w-[300px]"
+                draggable={false}
+              />
             </h1>
             <p className="candy-chip mx-auto mt-2.5 w-fit max-w-full px-3.5 py-1 text-center text-[11px] font-black leading-snug landscape:hidden">
               🎯 Drag the oval onto the ball — tap as it crosses!
@@ -1792,11 +1882,6 @@ export function App() {
                     </div>
                   ))}
                 </div>
-                <p className="mt-4 border-t-2 border-dashed border-[#123a7d]/20 pt-2 text-[10px] font-medium text-[#123a7d]/55">
-                  Credits — batter &amp; pitcher base model/skeleton: “Baseball Player” by
-                  vinish.dev, CC BY 4.0 (recoloured, neck shortened). Faces, gloves, gear,
-                  stadium and all animation are custom/procedural.
-                </p>
               </div>
             </section>
           )}
@@ -1804,8 +1889,29 @@ export function App() {
           {screen === "menu" && (
             <section aria-label="Main menu" className="px-3 pb-safe landscape:flex landscape:justify-end landscape:px-5">
               <div className="mx-auto w-full max-w-xl pb-3 landscape:mx-0 landscape:w-[min(600px,54vw)] landscape:max-w-none">
-                <div className="mb-2" role="group" aria-label="Choose stadium">
-                  <div className="grid grid-cols-3 gap-2 landscape:grid-cols-6">
+                <div className="grid grid-cols-4 gap-1.5 landscape:grid-cols-2 landscape:gap-2">
+                  {(Object.keys(MODE_INFO) as ModeId[]).map((mode) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      aria-label={`Play ${MODE_INFO[mode].name}`}
+                      onClick={() => startMode(mode)}
+                      className={`candy-btn ${MODE_STYLE[mode].candy} mode-card flex flex-col items-center gap-1 px-1 py-2 text-center landscape:py-3`}
+                    >
+                      <span aria-hidden className="candy-medallion flex h-11 w-11 shrink-0 items-center justify-center text-[21px] leading-none landscape:h-14 landscape:w-14 landscape:text-[27px]">
+                        {MODE_STYLE[mode].icon}
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block text-[12px] font-black leading-tight drop-shadow-[0_2px_0_rgba(8,24,64,0.35)] landscape:text-[17px]">{MODE_INFO[mode].name}</span>
+                        <span className="mt-0.5 hidden text-[10px] font-bold leading-snug opacity-95 landscape:block">
+                          {MODE_INFO[mode].blurb}
+                        </span>
+                      </span>
+                                          </button>
+                  ))}
+                </div>
+                <div className="mt-2" role="group" aria-label="Choose stadium">
+                  <div className="grid grid-cols-6 gap-1.5 landscape:grid-cols-3 landscape:gap-2">
                     {STADIUMS.map((park) => {
                       const price = findItem(park.id)?.price ?? 0;
                       const owned = price === 0 || (profile?.unlocks.includes(park.id) ?? false);
@@ -1833,28 +1939,34 @@ export function App() {
                         >
                           <span
                             aria-hidden
-                            className="block h-3.5 w-full"
-                            style={{ background: `linear-gradient(180deg, ${park.palette.skyTop}, ${park.palette.skyMid} 60%, ${park.palette.skyLow})` }}
-                          />
-                          <span className="block px-2 pb-1.5 pt-1">
-                          <span className="block text-[10px] font-black leading-tight landscape:text-[9px]">
-                            {selected ? "✓ " : ""}{park.name}
-                          </span>
-                          <span className="mt-0.5 block text-[10px] font-bold leading-tight opacity-80">
-                            {equippedPark
-                              ? "Selected ✓"
-                              : previewing
-                                ? "👀 Previewing"
-                                : owned
-                                  ? "Tap to preview"
-                                  : `● ${price.toLocaleString()} · tap to preview`}
-                          </span>
+                            className="relative block h-14 w-full landscape:h-16"
+                            style={{
+                              background:
+                                `radial-gradient(circle at 14% 26%, rgba(255,250,230,0.95) 0 3.5%, transparent 9%),` +
+                                `radial-gradient(circle at 86% 26%, rgba(255,250,230,0.95) 0 3.5%, transparent 9%),` +
+                                `radial-gradient(circle at 62% 18%, rgba(255,244,200,0.9) 0 6%, transparent 15%),` +
+                                `repeating-linear-gradient(90deg, rgba(255,255,255,0.13) 0 7px, transparent 7px 14px) 0 100% / 100% 30% no-repeat,` +
+                                `linear-gradient(180deg, ${park.palette.skyTop} 0%, ${park.palette.skyMid} 40%, ${park.palette.skyLow} 52%, ${park.palette.fascia} 53%, ${park.palette.stands} 56%, ${park.palette.standsAlt} 66%, ${park.palette.wall} 70%, ${park.palette.grass} 73%, ${park.palette.grassDark} 100%)`,
+                            }}
+                          >
+                            <span className="absolute inset-x-0 bottom-0 block bg-gradient-to-t from-black/55 to-transparent px-1 pb-0.5 pt-3 text-[8px] font-black leading-[1.05] text-white landscape:text-[9px]">
+                              {park.name}
+                            </span>
+                            {selected && (
+                              <span className="absolute right-0.5 top-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-[#22b84f] text-[10px] font-black text-white shadow">✓</span>
+                            )}
+                            {!owned && (
+                              <span className="absolute left-0.5 top-0.5 rounded-full bg-black/55 px-1 py-px text-[8px] font-black text-[#ffd23e]">●{price.toLocaleString()}</span>
+                            )}
+                            {previewing && (
+                              <span className="absolute left-0.5 top-0.5 rounded-full bg-black/55 px-1 py-px text-[8px] font-black text-white">👀</span>
+                            )}
                           </span>
                         </button>
                       );
                     })}
                   </div>
-                  <p className="candy-chip mx-auto mt-1.5 w-fit max-w-full px-3 py-0.5 text-center text-[11px] font-black leading-snug">
+                  <p className="candy-chip mx-auto mt-1.5 hidden w-fit max-w-full px-3 py-0.5 text-center text-[11px] font-black leading-snug landscape:block">
                     {stadium.blurb}
                   </p>
                   {previewStadiumId && previewStadiumId !== (profile?.slugger.stadium ?? "stadium-slugger") && (() => {
@@ -1888,28 +2000,6 @@ export function App() {
                       </div>
                     );
                   })()}
-                </div>
-                <div className="grid grid-cols-2 gap-2">
-                  {(Object.keys(MODE_INFO) as ModeId[]).map((mode) => (
-                    <button
-                      key={mode}
-                      type="button"
-                      aria-label={`Play ${MODE_INFO[mode].name}`}
-                      onClick={() => startMode(mode)}
-                      className={`candy-btn ${MODE_STYLE[mode].candy} flex items-center gap-2 px-2.5 py-2 text-left`}
-                    >
-                      <span aria-hidden className="candy-medallion flex h-9 w-9 shrink-0 items-center justify-center text-[17px] leading-none">
-                        {MODE_STYLE[mode].icon}
-                      </span>
-                      <span className="min-w-0 flex-1">
-                        <span className="block text-[14px] font-black leading-tight">{MODE_INFO[mode].name}</span>
-                        <span className="mt-0.5 block text-[10px] font-bold leading-snug opacity-95">
-                          {MODE_INFO[mode].blurb}
-                        </span>
-                      </span>
-                      <span aria-hidden className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-white/95 text-[12px] font-black text-[#123a7d] shadow">›</span>
-                    </button>
-                  ))}
                 </div>
                 <div className="mt-2 grid grid-cols-4 gap-2">
                   <button
@@ -2074,7 +2164,7 @@ export function App() {
                   type="button"
                   aria-label="Swing the bat"
                   onPointerDown={(ev) => { ev.preventDefault(); swing(); }}
-                  className="candy-swing relative min-h-[92px] min-w-[132px] shrink-0 whitespace-nowrap px-8 text-[26px] font-black tracking-wide before:absolute before:-inset-x-2 before:-bottom-2 before:-top-8 before:content-['']"
+                  className="candy-swing relative min-h-[108px] min-w-[108px] shrink-0 whitespace-nowrap !rounded-full px-3 text-[23px] landscape:min-h-[84px] landscape:min-w-[230px] landscape:px-10 landscape:text-[30px] font-black tracking-wide before:absolute before:-inset-3 before:content-['']"
                 >
                   SWING
                   <span aria-hidden className="block text-[15px] leading-none">⚾</span>
@@ -2110,7 +2200,7 @@ export function App() {
               : "";
             return (
             <section aria-label="Customize your slugger" className="px-3 pb-safe landscape:flex landscape:justify-end landscape:px-4">
-              <div className="candy-panel candy-navy-panel mx-auto flex max-h-[56dvh] w-full max-w-xl flex-col overflow-hidden p-2.5 pb-2 landscape:mx-0 landscape:max-h-[92dvh] landscape:w-[min(560px,47vw)] landscape:max-w-none">
+              <div className="candy-panel candy-cream mx-auto flex max-h-[56dvh] w-full max-w-xl flex-col overflow-hidden p-2.5 pb-2 landscape:mx-0 landscape:max-h-[92dvh] landscape:w-[min(560px,47vw)] landscape:max-w-none">
                 <div className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1.5">
                   <h2 className="candy-ribbon text-[13px] font-black leading-tight text-white">
                     ✨ CUSTOMIZE
@@ -2133,33 +2223,33 @@ export function App() {
                   <div className="mt-1.5 grid shrink-0 grid-cols-5 gap-1 pb-0.5 sm:grid-cols-9" role="group" aria-label="Camera controls: rotate, zoom, pan, presets">
                     <button type="button" aria-label="Rotate slugger left"
                       onClick={() => { engine.current.customizeOrbit = wrapOrbit(engine.current.customizeOrbit - 0.45); }}
-                      className="candy-btn candy-cream-btn min-h-9 !rounded-full px-1 text-[12px] font-black leading-tight">⟲</button>
+                      className="candy-btn candy-white min-h-9 !rounded-full px-1 text-[12px] font-black leading-tight">⟲</button>
                     <button type="button" aria-label="Rotate slugger right"
                       onClick={() => { engine.current.customizeOrbit = wrapOrbit(engine.current.customizeOrbit + 0.45); }}
-                      className="candy-btn candy-cream-btn min-h-9 !rounded-full px-1 text-[12px] font-black leading-tight">⟳</button>
+                      className="candy-btn candy-white min-h-9 !rounded-full px-1 text-[12px] font-black leading-tight">⟳</button>
                     <button type="button" aria-label="Zoom out"
                       onClick={() => { engine.current.customizeZoom = clamp(engine.current.customizeZoom * 0.8, 0.5, 3); }}
-                      className="candy-btn candy-cream-btn min-h-9 !rounded-full px-1 text-[12px] font-black leading-tight">−</button>
+                      className="candy-btn candy-white min-h-9 !rounded-full px-1 text-[12px] font-black leading-tight">−</button>
                     <button type="button" aria-label="Zoom in"
                       onClick={() => { engine.current.customizeZoom = clamp(engine.current.customizeZoom * 1.25, 0.5, 3); }}
-                      className="candy-btn candy-cream-btn min-h-9 !rounded-full px-1 text-[12px] font-black leading-tight">＋</button>
+                      className="candy-btn candy-white min-h-9 !rounded-full px-1 text-[12px] font-black leading-tight">＋</button>
                     <button type="button" aria-label="Pan view up"
                       onClick={() => { engine.current.customizePanY = clamp(engine.current.customizePanY + 0.18, -1.1, 1.1); }}
-                      className="candy-btn candy-cream-btn min-h-9 !rounded-full px-1 text-[12px] font-black leading-tight">↑</button>
+                      className="candy-btn candy-white min-h-9 !rounded-full px-1 text-[12px] font-black leading-tight">↑</button>
                     <button type="button" aria-label="Pan view down"
                       onClick={() => { engine.current.customizePanY = clamp(engine.current.customizePanY - 0.18, -1.1, 1.1); }}
-                      className="candy-btn candy-cream-btn min-h-9 !rounded-full px-1 text-[12px] font-black leading-tight">↓</button>
+                      className="candy-btn candy-white min-h-9 !rounded-full px-1 text-[12px] font-black leading-tight">↓</button>
                     <button type="button" aria-label="Full body view, head to feet"
                       onClick={() => { setGripUi(false); engine.current.gripCam = false; engine.current.customizeOrbit = 0; engine.current.customizePolar = 0; engine.current.customizeZoom = 1; engine.current.customizePanX = 0; engine.current.customizePanY = 0; }}
-                      className="candy-btn candy-cream-btn min-h-9 !rounded-full px-1 text-[11px] font-black leading-tight">Full</button>
+                      className="candy-btn candy-white min-h-9 !rounded-full px-1 text-[11px] font-black leading-tight">Full</button>
                     <button type="button" aria-label="Face and hat close-up view"
                       onClick={() => { setGripUi(false); engine.current.gripCam = false; engine.current.customizeOrbit = 0; engine.current.customizePolar = 0; engine.current.customizeZoom = 2.6; engine.current.customizePanX = 0; engine.current.customizePanY = 0; }}
-                      className="candy-btn candy-cream-btn min-h-9 !rounded-full px-1 text-[11px] font-black leading-tight">Face</button>
+                      className="candy-btn candy-white min-h-9 !rounded-full px-1 text-[11px] font-black leading-tight">Face</button>
                     <button type="button"
                       aria-label={gripUi ? "Hide grip close-up" : "Show grip close-up of hands on the bat"}
                       aria-pressed={gripUi}
                       onClick={() => { const on = !gripUi; setGripUi(on); engine.current.gripCam = on; }}
-                      className={`candy-btn col-span-2 min-h-9 !rounded-full px-1 text-[11px] font-black leading-tight sm:col-span-1 ${gripUi ? "candy-yellow" : "candy-cream-btn"}`}>🧤 Grip</button>
+                      className={`candy-btn col-span-2 min-h-9 !rounded-full px-1 text-[11px] font-black leading-tight sm:col-span-1 ${gripUi ? "candy-yellow" : "candy-white"}`}>🧤 Grip</button>
                   </div>
                 <div className="min-h-0 flex-1 overflow-y-auto pr-0.5">
                 {profile && (
@@ -2216,7 +2306,7 @@ export function App() {
                         aria-label={`Show ${c.label} options, ${count} designs`}
                         onClick={() => { setCategory(c.id); setPreview(null); }}
                         className={`candy-btn min-h-10 !rounded-2xl px-1.5 py-1 text-[12px] font-black leading-tight ${
-                          category === c.id ? "candy-pink" : "candy-cream-btn"
+                          category === c.id ? "candy-blue" : "candy-white"
                         }`}
                       >
                         {c.label} <span className="text-[10px] opacity-70">{count}</span>
@@ -2270,7 +2360,7 @@ export function App() {
                 </div>
                 {/* Sticky action bar: always pinned to the panel
                     bottom — Done can never scroll or slide off. */}
-                <div className="sticky bottom-0 shrink-0 border-t-2 border-dashed border-white/30 pt-1.5">
+                <div className="sticky bottom-0 shrink-0 border-t-2 border-dashed border-[#123a7d]/15 pt-1.5">
                 {/* Sticky buy bar: previewing any item shows an
                     obvious Buy/Equip button that can never scroll
                     off — this was below the fold before. */}
@@ -2339,7 +2429,7 @@ export function App() {
                       onClick={() => { setPreview(null); setGripUi(false); engine.current.gripCam = false; sfx.setCrowdDensity(0.35); setScreen("menu"); }}
                       className="candy-btn candy-yellow min-h-11 min-w-0 flex-1 px-2 text-[12px] font-black leading-tight">✓ Done</button>
                   </div>
-                  <p className="mt-1 text-center text-[10px] font-bold leading-snug text-white/75">
+                  <p className="mt-1 text-center text-[10px] font-bold leading-snug text-[#123a7d]/60">
                     Tap to preview · drag to orbit 360° · pinch zoom · 2-finger pan
                   </p>
                 </div>
@@ -2425,7 +2515,7 @@ export function App() {
           {screen === "result" && hud && (
             <section aria-label="Game result" className="px-3 pb-safe">
               <div className="candy-panel candy-cream candy-pop mx-auto max-h-[72dvh] max-w-xl overflow-y-auto p-4 text-center">
-                <h2 className="candy-title text-3xl text-[#123a7d]">
+                <h2 className="logo-title text-4xl leading-tight">
                   {hud.mode === "duel"
                     ? hud.won ? "🏆 DUEL WON!" : "CPU TAKES IT"
                     : hud.mode === "training"

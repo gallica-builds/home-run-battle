@@ -3,7 +3,8 @@
    other rule is a build error, and it is reported against a line number in the
    expanded Tailwind output, far past the end of this file, so the message
    cannot point you at the mistake. */
-/* @import url('https://fonts.googleapis.com/css2?family=Your+Font:wght@400..700&display=swap'); */
+/* No web-font: an external font fetch hangs sandboxed rendering.
+   Display type is the system rounded stack at heavy weight. */
 @import "tailwindcss";
 @import "tailwindcss-safe-area";
 
@@ -305,4 +306,253 @@
 @media (prefers-reduced-motion: reduce) {
   .candy-pop, .candy-wiggle { animation: none; }
   .candy-btn, .candy-swing { transition: none; }
+}
+
+/* Golden-hour colour grade over the WebGL scene (UI sits above it):
+   warm wash + gentle vignette, no blur, no pointer capture. */
+.grade-overlay {
+  background:
+    radial-gradient(ellipse 120% 90% at 50% 42%, transparent 58%, rgba(43, 16, 64, 0.28) 100%),
+    linear-gradient(180deg, rgba(255, 170, 80, 0.10) 0%, transparent 34%, transparent 72%, rgba(20, 40, 90, 0.12) 100%);
+  mix-blend-mode: soft-light;
+}
+
+.candy-white { background: linear-gradient(180deg, #ffffff 0%, #eef4ff 100%); color: #12305f; text-shadow: none; }
+@keyframes confetti-fall {
+  0% { transform: translateY(-4vh) rotate(0deg); opacity: 0; }
+  8% { opacity: 0.9; }
+  92% { opacity: 0.9; }
+  100% { transform: translateY(104vh) rotate(560deg); opacity: 0; }
+}
+.confetti-piece {
+  position: absolute; top: 0; width: 9px; height: 14px; border-radius: 2px;
+  opacity: 0; animation: confetti-fall linear 2 forwards;
+}
+@media (prefers-reduced-motion: reduce) {
+  .confetti-piece { animation: none; opacity: 0; }
+}
+
+/* Premium-render gloss pass: toy-plastic highlights on every candy
+   surface, deeper title extrusion, glossy SWING orb. */
+.candy-btn, .candy-chip, .candy-panel, .candy-card {
+  box-shadow: 0 5px 0 rgba(8,24,64,0.45), 0 12px 20px rgba(8,24,64,0.26),
+    inset 0 2px 0 rgba(255,255,255,0.55), inset 0 -8px 14px rgba(8,24,64,0.14);
+}
+.candy-btn:active {
+  box-shadow: 0 1px 0 rgba(8,24,64,0.5), 0 5px 10px rgba(8,24,64,0.25),
+    inset 0 2px 0 rgba(255,255,255,0.5);
+}
+.mode-card { border-radius: 24px; position: relative; overflow: hidden; }
+.mode-card::after {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  background: linear-gradient(180deg, rgba(255,255,255,0.34) 0%, rgba(255,255,255,0.05) 42%, transparent 60%);
+}
+.candy-title {
+  text-shadow:
+    0 3px 0 #0b2a5e, 3px 0 0 #0b2a5e, -3px 0 0 #0b2a5e, 0 -2px 0 #0b2a5e,
+    2px 2px 0 #0b2a5e, -2px 2px 0 #0b2a5e,
+    0 8px 0 rgba(8,24,64,0.45), 0 16px 28px rgba(8,24,64,0.42);
+}
+.candy-swing {
+  background: radial-gradient(circle at 34% 26%, #ffc4a3 0%, #ff7a4a 34%, #f43f4e 68%, #d81f36 100%);
+  box-shadow: 0 7px 0 rgba(120,10,25,0.65), 0 18px 30px rgba(120,10,25,0.42),
+    inset 0 3px 0 rgba(255,255,255,0.65), inset 0 -12px 20px rgba(120,10,25,0.35),
+    0 0 0 6px rgba(255,120,60,0.22), 0 0 34px rgba(255,90,40,0.45);
+}
+.grade-overlay {
+  background:
+    radial-gradient(ellipse 125% 95% at 50% 40%, transparent 62%, rgba(43,16,64,0.22) 100%),
+    linear-gradient(180deg, rgba(255,170,80,0.07) 0%, transparent 32%, transparent 74%, rgba(20,40,90,0.09) 100%);
+}
+
+/* ------------------------------------------------------------------ */
+/* Polish pass: kill the thick white borders (the flat toy look),     */
+/* replace with hairline light edges + layered depth — contact        */
+/* shadow, soft ambient shadow, inset top gloss, inset bottom shade.  */
+/* Palette intentionally unchanged pending the logo pick; the design  */
+/* system colours lock once the logo is chosen.                       */
+/* ------------------------------------------------------------------ */
+.candy-btn {
+  border: 1.5px solid rgba(255, 255, 255, 0.72);
+  border-radius: 18px;
+  box-shadow:
+    0 2px 0 rgba(8, 24, 64, 0.38),
+    0 10px 22px rgba(8, 24, 64, 0.32),
+    0 22px 38px rgba(8, 24, 64, 0.18),
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.65),
+    inset 0 -10px 16px rgba(8, 24, 64, 0.18);
+  text-shadow: 0 1.5px 2px rgba(8, 24, 64, 0.35);
+}
+.candy-btn:hover { filter: brightness(1.07) saturate(1.05); }
+.candy-btn:active {
+  transform: translateY(2px) scale(0.992);
+  box-shadow:
+    0 1px 0 rgba(8, 24, 64, 0.38),
+    0 5px 12px rgba(8, 24, 64, 0.3),
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.55),
+    inset 0 -6px 10px rgba(8, 24, 64, 0.16);
+}
+.candy-chip {
+  border: 1.5px solid rgba(255, 255, 255, 0.6);
+  box-shadow:
+    0 2px 0 rgba(8, 24, 64, 0.35),
+    0 8px 18px rgba(8, 24, 64, 0.3),
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.55),
+    inset 0 -8px 12px rgba(8, 24, 64, 0.2);
+}
+.candy-panel {
+  border: 1.5px solid rgba(255, 255, 255, 0.65);
+  border-radius: 26px;
+  box-shadow:
+    0 3px 0 rgba(8, 24, 64, 0.32),
+    0 18px 36px rgba(8, 24, 64, 0.34),
+    0 36px 64px rgba(8, 24, 64, 0.2),
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.6),
+    inset 0 -14px 24px rgba(8, 24, 64, 0.1);
+}
+.candy-card {
+  border: 1.5px solid rgba(255, 255, 255, 0.6);
+  box-shadow:
+    0 2px 0 rgba(8, 24, 64, 0.24),
+    0 10px 20px rgba(8, 24, 64, 0.22),
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.6),
+    inset 0 -8px 14px rgba(8, 24, 64, 0.1);
+}
+.candy-ribbon {
+  border: 1.5px solid rgba(255, 255, 255, 0.65);
+  box-shadow:
+    0 3px 0 rgba(8, 24, 64, 0.4),
+    0 12px 24px rgba(8, 24, 64, 0.32),
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.55);
+}
+.candy-medallion {
+  border: 1.5px solid rgba(255, 255, 255, 0.8);
+  box-shadow:
+    0 3px 0 rgba(8, 24, 64, 0.3),
+    0 10px 20px rgba(8, 24, 64, 0.26),
+    inset 0 2px 3px rgba(255, 255, 255, 0.9),
+    inset 0 -5px 9px rgba(245, 158, 11, 0.4);
+}
+.candy-swing {
+  border: 2px solid rgba(255, 255, 255, 0.78);
+  box-shadow:
+    0 5px 0 rgba(120, 10, 25, 0.6),
+    0 18px 34px rgba(120, 10, 25, 0.42),
+    inset 0 3px 0 rgba(255, 255, 255, 0.7),
+    inset 0 -14px 22px rgba(120, 10, 25, 0.38),
+    0 0 0 5px rgba(255, 120, 60, 0.16),
+    0 0 38px rgba(255, 90, 40, 0.42);
+}
+.candy-swing:active {
+  transform: translateY(3px) scale(0.985);
+  box-shadow:
+    0 2px 0 rgba(120, 10, 25, 0.6),
+    0 9px 18px rgba(120, 10, 25, 0.38),
+    inset 0 3px 0 rgba(255, 255, 255, 0.6),
+    inset 0 -10px 16px rgba(120, 10, 25, 0.35);
+}
+/* Title: slimmer extrusion, real drop shadow — premium, not sticker. */
+.candy-title {
+  text-shadow:
+    0 2px 0 #0b2a5e, 2px 0 0 #0b2a5e, -2px 0 0 #0b2a5e, 0 -1.5px 0 #0b2a5e,
+    1.5px 1.5px 0 #0b2a5e, -1.5px 1.5px 0 #0b2a5e,
+    0 6px 0 rgba(8, 24, 64, 0.4), 0 18px 34px rgba(8, 24, 64, 0.45);
+}
+/* Richer gradient depth on the main actions (same hues, more stops). */
+.candy-green { background: linear-gradient(180deg, #7df08a 0%, #34cc5c 38%, #18a844 72%, #0f8a36 100%); }
+.candy-orange { background: linear-gradient(180deg, #ffd964 0%, #ffab2e 38%, #f97e12 72%, #e85d04 100%); }
+.candy-pink { background: linear-gradient(180deg, #ffa4e6 0%, #f25cb8 38%, #d6339e 72%, #9333ea 118%); }
+.candy-blue { background: linear-gradient(180deg, #63c8ff 0%, #2b93ec 38%, #1668c4 72%, #0f4f9c 100%); }
+.candy-red { background: linear-gradient(180deg, #ffab85 0%, #fb5a52 38%, #e82c3e 72%, #c21330 100%); }
+.candy-yellow { background: linear-gradient(180deg, #fff08a 0%, #ffd93c 38%, #ffb020 72%, #f08c00 100%); }
+.candy-navy { background: linear-gradient(180deg, #386fc4 0%, #1a4a96 42%, #0e3576 74%, #08265a 100%); }
+.candy-purple { background: linear-gradient(180deg, #d8a6ff 0%, #a855f7 42%, #8438e0 74%, #6d21c4 100%); }
+.candy-cream {
+  background: linear-gradient(180deg, #fffdf6 0%, #fff6e0 55%, #ffe9c4 100%);
+}
+.candy-navy-panel {
+  background: linear-gradient(180deg, #2568cc 0%, #12459a 45%, #0b3274 78%, #072457 100%);
+}
+.mode-card::after {
+  background: linear-gradient(180deg, rgba(255,255,255,0.4) 0%, rgba(255,255,255,0.08) 38%, transparent 58%);
+}
+
+/* ------------------------------------------------------------------ */
+/* Locked-logo design system: gold-orange gradient, deep navy         */
+/* outline, coral-red ribbon, star gold. Thin NAVY borders everywhere */
+/* (no thick white), gloss + layered depth, Nintendo/Supercell juice. */
+/* ------------------------------------------------------------------ */
+.logo-plaque {
+  border: 2px solid rgba(6, 18, 54, 0.85);
+  border-radius: 22px;
+  box-shadow:
+    0 4px 0 rgba(6, 18, 54, 0.55),
+    0 18px 36px rgba(6, 18, 54, 0.45),
+    0 36px 64px rgba(6, 18, 54, 0.28),
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.35);
+  user-select: none;
+  -webkit-user-drag: none;
+}
+.candy-btn, .candy-chip, .candy-panel, .candy-card, .candy-ribbon, .candy-medallion {
+  border: 1.5px solid rgba(6, 18, 54, 0.62);
+}
+.candy-swing { border: 2px solid rgba(6, 18, 54, 0.7); }
+/* Coral ribbon, straight from the logo's STARS banner. */
+.candy-ribbon {
+  background: linear-gradient(180deg, #ff7a4d 0%, #f94f2e 45%, #e0321c 78%, #c22414 100%);
+  color: #ffffff;
+  text-shadow: 0 1.5px 2px rgba(90, 10, 0, 0.45);
+}
+/* Gold-orange primary, from the SLUGFEST lettering. */
+.candy-orange, .candy-yellow {
+  background: linear-gradient(180deg, #ffe45c 0%, #ffc61a 34%, #ff9d1c 68%, #f97316 100%);
+  color: #4a2400;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.5);
+}
+.candy-chip-gold {
+  background: linear-gradient(180deg, #ffe45c 0%, #ffc61a 55%, #ff9d1c 100%);
+  color: #4a2400;
+}
+/* Deep navy panels/chips, from the logo field. */
+.candy-chip, .candy-navy {
+  background: linear-gradient(180deg, #1d4a9e 0%, #0e2f6e 55%, #081f4d 100%);
+}
+.candy-navy-panel {
+  background: linear-gradient(180deg, #17438f 0%, #0c2c66 52%, #061c46 100%);
+}
+.candy-red {
+  background: linear-gradient(180deg, #ff8a5c 0%, #fb5a3c 42%, #e8321c 76%, #c22414 100%);
+}
+/* Gold chip must win over the navy chip background (later rule). */
+.candy-chip.candy-chip-gold {
+  background: linear-gradient(180deg, #ffe45c 0%, #ffc61a 55%, #ff9d1c 100%);
+  color: #4a2400;
+}
+
+/* ------------------------------------------------------------------ */
+/* Logo typography everywhere: chunky rounded display type,           */
+/* adjacent) for display, gold-orange gradient + navy outline on      */
+/* titles exactly like the SLUGFEST lettering. GAME OVER was navy     */
+/* text with a navy outline on cream — unreadable contrast.           */
+/* ------------------------------------------------------------------ */
+.candy-font {
+  font-family: ui-rounded, "SF Pro Rounded", "Hiragino Maru Gothic ProN",
+    system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+.logo-title {
+  font-family: ui-rounded, "SF Pro Rounded", system-ui, sans-serif;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  background: linear-gradient(180deg, #ffe45c 0%, #ffc61a 38%, #ff9d1c 72%, #f97316 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-stroke: 1.2px #0b2a5e;
+  paint-order: stroke fill;
+  filter: drop-shadow(0 3px 0 rgba(8, 24, 64, 0.55)) drop-shadow(0 10px 18px rgba(8, 24, 64, 0.3));
+}
+.logo-title-coral {
+  background: linear-gradient(180deg, #ff9a6b 0%, #f94f2e 55%, #d92c14 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
 }

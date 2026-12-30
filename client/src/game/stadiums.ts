@@ -38,10 +38,10 @@ export const STADIUMS: StadiumConfig[] = [
     wallHeightM: 4.2,
     board: { angleDeg: 0, w: 30, h: 13, depth: 2 },
     palette: {
-      skyTop: "#3b5bb5", skyMid: "#f0b183", skyLow: "#ffd9a0",
-      grass: "#35a047", grassDark: "#2b8a3e",
+      skyTop: "#4668c8", skyMid: "#f79d7a", skyLow: "#ffdca8",
+      grass: "#43b34f", grassDark: "#2e8f3e",
       wall: "#14532d", wallTrim: "#e8c832",
-      stands: "#39538a", standsAlt: "#2c4472", fascia: "#10294f",
+      stands: "#4d6aa8", standsAlt: "#3f5a94", fascia: "#173a75",
       hemiIntensity: 1.05, keyIntensity: 2.75, keyColor: "#ffd9a0",
       dome: false, skyline: true, trees: true,
     },

@@ -1,0 +1,647 @@
+// Canvas-painted textures: chibi faces, kit patterns, field surfaces,
+// brand ad panels. Everything is drawn in code — no image assets.
+
+import * as THREE from "three";
+import { drawBrandMark, type Brand } from "./brands";
+
+export function canvasTexture(w: number, h: number, draw: (c: CanvasRenderingContext2D) => void): THREE.CanvasTexture {
+  const canvas = document.createElement("canvas");
+  canvas.width = w; canvas.height = h;
+  const ctx = canvas.getContext("2d");
+  if (ctx) draw(ctx);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  return tex;
+}
+
+
+/* Chibi face expressions, painted per face item onto a curved
+ * transparent plane over the procedural skull (see faceTexture):
+ * big glossy eyes, blush, small mouth — whimsical-render cute. */
+interface FaceExpr {
+  eye: "open" | "wink" | "closed" | "narrow" | "wide";
+  brow: "up" | "flat" | "angry" | "soft";
+  mouth: "grin" | "flat" | "smirk" | "grit" | "shout" | "tongue" | "calm" | "o";
+  cheeks?: boolean; stubble?: boolean; star?: boolean;
+}
+const FACE_EXPRS: Record<string, FaceExpr> = {
+  "face-grin": { eye: "open", brow: "up", mouth: "grin", cheeks: true },
+  "face-focus": { eye: "narrow", brow: "angry", mouth: "flat" },
+  "face-wink": { eye: "wink", brow: "up", mouth: "smirk", cheeks: true },
+  "face-beard": { eye: "open", brow: "flat", mouth: "calm", stubble: true },
+  "face-smirk": { eye: "narrow", brow: "up", mouth: "smirk" },
+  "face-grit": { eye: "narrow", brow: "angry", mouth: "grit" },
+  "face-calm": { eye: "open", brow: "soft", mouth: "calm" },
+  "face-shout": { eye: "wide", brow: "up", mouth: "shout" },
+  "face-cheeky": { eye: "wink", brow: "up", mouth: "tongue", cheeks: true },
+  "face-sleepy": { eye: "closed", brow: "soft", mouth: "o" },
+  "face-determined": { eye: "narrow", brow: "angry", mouth: "grit" },
+  "face-starstruck": { eye: "wide", brow: "up", mouth: "grin", cheeks: true, star: true },
+};
+
+function mixHex(a: string, b: string, t: number): string {
+  const pa = parseInt(a.replace("#", ""), 16);
+  const pb = parseInt(b.replace("#", ""), 16);
+  const ch = (sh: number) => Math.round(((pa >> sh) & 255) * (1 - t) + ((pb >> sh) & 255) * t);
+  return `rgb(${ch(16)},${ch(8)},${ch(0)})`;
+}
+
+/** Painted chibi face on a transparent curved plane over the skull:
+ *  big glossy eyes low on the face, strong blush, small mouth —
+ *  the whimsical-render look. One texture per expression item. */
+export function faceTexture(faceId: string, skin: string, hairColor: string): THREE.CanvasTexture {
+  const o = FACE_EXPRS[faceId] ?? FACE_EXPRS["face-calm"] as FaceExpr;
+  const tex = canvasTexture(512, 512, (c) => {
+    c.clearRect(0, 0, 512, 512);
+    const cx = 256;
+    const eyeY = 238;
+    const eyeDX = 70;
+    const mouthY = 372;
+    const lip = mixHex(skin, "#9c4638", 0.62);
+    const lipDark = mixHex(skin, "#6e2f26", 0.72);
+    if (o.stubble) {
+      c.fillStyle = "rgba(35,24,16,0.28)";
+      c.beginPath();
+      c.ellipse(cx, 408, 104, 72, 0, 0.12 * Math.PI, 0.88 * Math.PI);
+      c.ellipse(cx, 382, 80, 46, 0, 0.88 * Math.PI, 0.12 * Math.PI, true);
+      c.fill();
+    }
+    // Blush on every face, stronger on cheeky/starstruck.
+    for (const side of [-1, 1]) {
+      const cheek = c.createRadialGradient(cx + side * 138, 322, 4, cx + side * 138, 322, 62);
+      cheek.addColorStop(0, o.cheeks ? "rgba(235,105,85,0.28)" : "rgba(235,125,95,0.12)");
+      cheek.addColorStop(1, "rgba(235,125,95,0)");
+      c.fillStyle = cheek;
+      c.fillRect(cx + side * 138 - 66, 256, 132, 132);
+    }
+    // Eyes: tall glossy ovals with double highlights and lashes.
+    for (const side of [-1, 1]) {
+      const ex = cx + side * eyeDX;
+      const closed = o.eye === "closed" || (o.eye === "wink" && side === 1);
+      if (closed) {
+        c.strokeStyle = "rgba(40,26,18,0.92)";
+        c.lineWidth = 9;
+        c.lineCap = "round";
+        c.beginPath();
+        c.moveTo(ex - 40, eyeY - 4);
+        c.quadraticCurveTo(ex, eyeY + 22, ex + 40, eyeY - 4);
+        c.stroke();
+      } else {
+        const h = o.eye === "narrow" ? 27 : o.eye === "wide" ? 48 : 40;
+        const w = 34;
+        c.beginPath();
+        c.ellipse(ex, eyeY, w, h, 0, 0, Math.PI * 2);
+        c.fillStyle = "#fffaf2";
+        c.fill();
+        c.save();
+        c.clip();
+        const iris = c.createRadialGradient(ex, eyeY + 6, 6, ex, eyeY + 6, 40);
+        iris.addColorStop(0, "#5a3a20");
+        iris.addColorStop(0.55, "#33200f");
+        iris.addColorStop(1, "#160d06");
+        c.fillStyle = iris;
+        c.beginPath(); c.ellipse(ex, eyeY + 4, 23, h * 0.82, 0, 0, Math.PI * 2); c.fill();
+        c.fillStyle = "#0b0603";
+        c.beginPath(); c.ellipse(ex, eyeY + 4, 11.5, h * 0.46, 0, 0, Math.PI * 2); c.fill();
+        c.fillStyle = "rgba(255,255,255,0.98)";
+        c.beginPath(); c.arc(ex + 8, eyeY - h * 0.34, 7, 0, Math.PI * 2); c.fill();
+        c.fillStyle = "rgba(255,255,255,0.8)";
+        c.beginPath(); c.arc(ex - 12, eyeY + h * 0.34, 5.5, 0, Math.PI * 2); c.fill();
+        if (o.star) {
+          c.fillStyle = "#f5b301";
+          c.beginPath();
+          for (let k = 0; k < 10; k++) {
+            const r = k % 2 === 0 ? 11 : 5;
+            const a = (k / 10) * Math.PI * 2 - Math.PI / 2;
+            const px = ex - 9 + Math.cos(a) * r;
+            const py = eyeY + 12 + Math.sin(a) * r;
+            if (k === 0) c.moveTo(px, py); else c.lineTo(px, py);
+          }
+          c.closePath(); c.fill();
+        }
+        // Upper-lid shadow.
+        c.fillStyle = "rgba(90,55,35,0.20)";
+        c.fillRect(ex - w, eyeY - h, w * 2, h * 0.42);
+        c.restore();
+        // Thick upper lash + flick.
+        c.strokeStyle = "rgba(35,22,15,0.95)";
+        c.lineWidth = 7;
+        c.lineCap = "round";
+        c.beginPath();
+        c.ellipse(ex, eyeY, w, h, 0, Math.PI * 1.08, Math.PI * 1.92);
+        c.stroke();
+        c.lineWidth = 7;
+        c.beginPath();
+        c.moveTo(ex + side * w * 0.92, eyeY - h * 0.42);
+        c.lineTo(ex + side * (w + 8), eyeY - h * 0.58);
+        c.stroke();
+      }
+      // Brow, angle per expression.
+      const browY = eyeY - (o.brow === "up" ? 76 : o.brow === "angry" ? 62 : 68);
+      const tilt = o.brow === "angry" ? side * 16 : o.brow === "soft" ? side * -6 : side * 3;
+      c.fillStyle = mixHex(hairColor.startsWith("#") ? hairColor : "#1c1c22", skin, 0.1);
+      c.beginPath();
+      c.moveTo(ex - side * 48, browY + tilt);
+      c.quadraticCurveTo(ex - side * 8, browY - 14 + tilt * 0.4, ex + side * 52, browY + 4 - tilt * 0.3);
+      c.quadraticCurveTo(ex + side * 12, browY + 13, ex - side * 44, browY + 14 + tilt);
+      c.closePath();
+      c.fill();
+    }
+    // Tiny nose shadow under the nose bump.
+    c.fillStyle = "rgba(80,45,25,0.20)";
+    c.beginPath(); c.ellipse(cx, 322, 17, 6, 0, 0, Math.PI * 2); c.fill();
+    // Mouth per expression — small and cute.
+    const lipShape = (smile: number) => {
+      c.fillStyle = lip;
+      c.beginPath();
+      c.moveTo(cx - 34, mouthY - smile * 9);
+      c.quadraticCurveTo(cx, mouthY - 12, cx + 34, mouthY - smile * 9);
+      c.quadraticCurveTo(cx + 20, mouthY + 15, cx, mouthY + 16);
+      c.quadraticCurveTo(cx - 20, mouthY + 15, cx - 34, mouthY - smile * 9);
+      c.fill();
+      c.strokeStyle = lipDark;
+      c.lineWidth = 4;
+      c.beginPath();
+      c.moveTo(cx - 34, mouthY - smile * 9);
+      c.quadraticCurveTo(cx, mouthY + 4 - smile * 6, cx + 34, mouthY - smile * 9);
+      c.stroke();
+    };
+    if (o.mouth === "grin") {
+      c.fillStyle = "#fffaf0";
+      c.beginPath();
+      c.moveTo(cx - 36, mouthY - 8);
+      c.quadraticCurveTo(cx, mouthY + 30, cx + 36, mouthY - 8);
+      c.quadraticCurveTo(cx, mouthY + 4, cx - 36, mouthY - 8);
+      c.fill();
+      c.strokeStyle = lipDark;
+      c.lineWidth = 6;
+      c.lineCap = "round";
+      c.beginPath();
+      c.moveTo(cx - 40, mouthY - 10);
+      c.quadraticCurveTo(cx, mouthY + 36, cx + 40, mouthY - 10);
+      c.stroke();
+    } else if (o.mouth === "calm") {
+      lipShape(0.6);
+    } else if (o.mouth === "flat") {
+      lipShape(-0.15);
+    } else if (o.mouth === "smirk") {
+      c.strokeStyle = lipDark;
+      c.lineWidth = 7;
+      c.lineCap = "round";
+      c.beginPath();
+      c.moveTo(cx - 32, mouthY + 4);
+      c.quadraticCurveTo(cx + 8, mouthY - 4, cx + 34, mouthY - 16);
+      c.stroke();
+    } else if (o.mouth === "grit") {
+      c.fillStyle = "#fffaf0";
+      c.beginPath();
+      c.roundRect(cx - 34, mouthY - 12, 68, 26, 10);
+      c.fill();
+      c.strokeStyle = lipDark;
+      c.lineWidth = 5;
+      c.stroke();
+      c.strokeStyle = "rgba(120,90,70,0.45)";
+      c.lineWidth = 2.5;
+      for (const dx of [-17, 0, 17]) {
+        c.beginPath(); c.moveTo(cx + dx, mouthY - 11); c.lineTo(cx + dx, mouthY + 13); c.stroke();
+      }
+      c.beginPath(); c.moveTo(cx - 34, mouthY + 1); c.lineTo(cx + 34, mouthY + 1); c.stroke();
+    } else if (o.mouth === "shout" || o.mouth === "o") {
+      const w = o.mouth === "shout" ? 27 : 18;
+      const h = o.mouth === "shout" ? 36 : 24;
+      c.fillStyle = lip;
+      c.beginPath(); c.ellipse(cx, mouthY + 8, w + 8, h + 7, 0, 0, Math.PI * 2); c.fill();
+      c.fillStyle = "#571f18";
+      c.beginPath(); c.ellipse(cx, mouthY + 8, w, h, 0, 0, Math.PI * 2); c.fill();
+      c.fillStyle = "#fffaf0";
+      c.beginPath(); c.ellipse(cx, mouthY + 8 - h + 7, w * 0.8, 8, 0, 0, Math.PI); c.fill();
+      c.fillStyle = "#d96a7a";
+      c.beginPath(); c.ellipse(cx, mouthY + 8 + h - 9, w * 0.64, 10, 0, Math.PI, Math.PI * 2); c.fill();
+    } else {
+      lipShape(0.85);
+      c.fillStyle = "#e0778a";
+      c.beginPath();
+      c.roundRect(cx - 2, mouthY + 10, 34, 34, 15);
+      c.fill();
+      c.strokeStyle = "rgba(140,50,60,0.55)";
+      c.lineWidth = 3;
+      c.beginPath(); c.moveTo(cx + 15, mouthY + 16); c.lineTo(cx + 15, mouthY + 36); c.stroke();
+    }
+  });
+  tex.anisotropy = 8;
+  return tex;
+}
+
+/* ------------------------------------------------------------------ */
+/* Textures                                                            */
+/* ------------------------------------------------------------------ */
+
+export function grassTexture(base = "#2b7038", alt = "#327c40"): THREE.CanvasTexture {
+  const tex = canvasTexture(256, 256, (c) => {
+    c.fillStyle = base;
+    c.fillRect(0, 0, 256, 256);
+    c.fillStyle = alt;
+    c.fillRect(0, 0, 128, 256);
+    let seed = 7;
+    const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+    for (let i = 0; i < 3200; i++) {
+      c.fillStyle = rnd() > 0.5 ? "rgba(255,255,255,0.05)" : "rgba(0,0,0,0.07)";
+      c.fillRect(rnd() * 256, rnd() * 256, 2, 2);
+    }
+  });
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(30, 30);
+  return tex;
+}
+
+export function dirtTexture(): THREE.CanvasTexture {
+  const tex = canvasTexture(256, 256, (c) => {
+    c.fillStyle = "#a9743f";
+    c.fillRect(0, 0, 256, 256);
+    let seed = 31;
+    const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+    for (let i = 0; i < 4200; i++) {
+      c.fillStyle = rnd() > 0.5 ? "rgba(255,230,190,0.10)" : "rgba(60,35,10,0.12)";
+      c.fillRect(rnd() * 256, rnd() * 256, 2.5, 2.5);
+    }
+  });
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(8, 8);
+  return tex;
+}
+
+export function ballTexture(): THREE.CanvasTexture {
+  return canvasTexture(256, 128, (c) => {
+    c.fillStyle = "#f8f7f2";
+    c.fillRect(0, 0, 256, 128);
+    c.strokeStyle = "#c22f2f";
+    c.lineWidth = 3;
+    c.setLineDash([6, 5]);
+    for (const cx of [64, 192]) {
+      c.beginPath();
+      c.ellipse(cx, 64, 34, 58, 0, 0, Math.PI * 2);
+      c.stroke();
+    }
+  });
+}
+
+export function glowTexture(): THREE.CanvasTexture {
+  return canvasTexture(128, 128, (c) => {
+    const g = c.createRadialGradient(64, 64, 0, 64, 64, 64);
+    g.addColorStop(0, "rgba(255,248,214,0.95)");
+    g.addColorStop(0.35, "rgba(255,240,190,0.35)");
+    g.addColorStop(1, "rgba(255,240,190,0)");
+    c.fillStyle = g;
+    c.fillRect(0, 0, 128, 128);
+  });
+}
+
+export function shadowTexture(): THREE.CanvasTexture {
+  return canvasTexture(128, 128, (c) => {
+    const g = c.createRadialGradient(64, 64, 4, 64, 64, 62);
+    g.addColorStop(0, "rgba(0,0,0,0.5)");
+    g.addColorStop(0.7, "rgba(0,0,0,0.28)");
+    g.addColorStop(1, "rgba(0,0,0,0)");
+    c.fillStyle = g;
+    c.fillRect(0, 0, 128, 128);
+  });
+}
+
+export function markerTexture(text: string): THREE.CanvasTexture {
+  return canvasTexture(192, 80, (c) => {
+    c.fillStyle = "#0f3d22";
+    c.fillRect(0, 0, 192, 80);
+    c.strokeStyle = "rgba(248,250,252,0.85)";
+    c.lineWidth = 5;
+    c.strokeRect(4, 4, 184, 72);
+    c.fillStyle = "#f8fafc";
+    c.font = "900 52px system-ui, sans-serif";
+    c.textAlign = "center";
+    c.textBaseline = "middle";
+    c.fillText(text, 96, 44);
+  });
+}
+
+/** Canvas design pattern for kit/bat/gloves: base + accent in the named
+ *  design. Tileable enough for the model's generated UVs; the repeat is
+ *  set per material in setLook. */
+export function patternTexture(pattern: string, base: string, accent: string): THREE.CanvasTexture {
+  const tex = canvasTexture(512, 512, (c) => {
+    c.fillStyle = base;
+    c.fillRect(0, 0, 512, 512);
+    c.fillStyle = accent;
+    c.strokeStyle = accent;
+    let seed = 41;
+    const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+    switch (pattern) {
+      case "pinstripe":
+        for (let x = 16; x < 512; x += 64) c.fillRect(x, 0, 7, 512);
+        break;
+      case "hoops":
+        for (let y = 24; y < 512; y += 128) c.fillRect(0, y, 512, 42);
+        break;
+      case "sash":
+        c.save();
+        c.translate(256, 256);
+        c.rotate(-0.62);
+        c.fillRect(-420, -64, 840, 128);
+        c.globalAlpha = 0.55;
+        c.fillRect(-420, 84, 840, 26);
+        c.restore();
+        break;
+      case "gradient": {
+        const g = c.createLinearGradient(0, 0, 0, 512);
+        g.addColorStop(0, accent);
+        g.addColorStop(0.55, base);
+        g.addColorStop(1, base);
+        c.fillStyle = g;
+        c.fillRect(0, 0, 512, 512);
+        c.globalAlpha = 0.35;
+        c.fillStyle = accent;
+        for (let y = 300; y < 512; y += 54) c.fillRect(0, y, 512, 10);
+        break;
+      }
+      case "checker":
+        for (let y = 0; y < 8; y++)
+          for (let x = 0; x < 8; x++)
+            if ((x + y) % 2 === 0) c.fillRect(x * 64, y * 64, 64, 64);
+        break;
+      case "camo":
+        for (let i = 0; i < 90; i++) {
+          c.globalAlpha = 0.5 + rnd() * 0.5;
+          c.beginPath();
+          c.ellipse(rnd() * 512, rnd() * 512, 26 + rnd() * 58, 16 + rnd() * 34, rnd() * 3, 0, Math.PI * 2);
+          c.fill();
+        }
+        c.globalAlpha = 1;
+        break;
+      case "flames":
+        for (let i = 0; i < 9; i++) {
+          const x = i * 64;
+          const h = 210 + ((i * 67) % 150);
+          c.beginPath();
+          c.moveTo(x - 34, 512);
+          c.quadraticCurveTo(x - 6, 512 - h * 0.55, x + 16, 512 - h);
+          c.quadraticCurveTo(x + 30, 512 - h * 0.5, x + 58, 512);
+          c.closePath();
+          c.fill();
+        }
+        c.globalAlpha = 0.65;
+        c.fillStyle = "#fde68a";
+        for (let i = 0; i < 9; i++) {
+          const x = i * 64 + 12;
+          const h = 120 + ((i * 53) % 90);
+          c.beginPath();
+          c.moveTo(x - 18, 512);
+          c.quadraticCurveTo(x, 512 - h * 0.6, x + 8, 512 - h);
+          c.quadraticCurveTo(x + 20, 512 - h * 0.5, x + 34, 512);
+          c.closePath();
+          c.fill();
+        }
+        break;
+      case "leopard":
+        for (let i = 0; i < 130; i++) {
+          const x = rnd() * 512, y = rnd() * 512, r = 12 + rnd() * 20;
+          c.lineWidth = 6;
+          c.beginPath();
+          c.arc(x, y, r, rnd() * 3, rnd() * 3 + 3.6);
+          c.stroke();
+        }
+        break;
+      case "stars":
+        for (let i = 0; i < 42; i++) {
+          const x = rnd() * 512, y = rnd() * 512, r = 13 + rnd() * 17;
+          c.beginPath();
+          for (let k = 0; k < 10; k++) {
+            const rad = k % 2 === 0 ? r : r * 0.45;
+            const a = (k / 10) * Math.PI * 2 - Math.PI / 2;
+            if (k === 0) c.moveTo(x + Math.cos(a) * rad, y + Math.sin(a) * rad);
+            else c.lineTo(x + Math.cos(a) * rad, y + Math.sin(a) * rad);
+          }
+          c.closePath();
+          c.fill();
+        }
+        break;
+      case "carbon":
+        for (let y = 0; y < 16; y++)
+          for (let x = 0; x < 16; x++) {
+            c.globalAlpha = (x + y) % 2 === 0 ? 0.85 : 0.25;
+            c.fillRect(x * 32, y * 32, 32, 32);
+          }
+        c.globalAlpha = 1;
+        break;
+      case "neon":
+        c.shadowColor = accent;
+        c.shadowBlur = 26;
+        for (let x = 30; x < 512; x += 96) c.fillRect(x, 0, 15, 512);
+        c.shadowBlur = 0;
+        break;
+      case "woodgrain":
+        for (let i = 0; i < 46; i++) {
+          c.globalAlpha = 0.16 + rnd() * 0.3;
+          c.lineWidth = 2 + rnd() * 5;
+          const x = rnd() * 512;
+          c.beginPath();
+          c.moveTo(x, 0);
+          c.bezierCurveTo(x + 18, 170, x - 18, 340, x + 8, 512);
+          c.stroke();
+        }
+        c.globalAlpha = 1;
+        break;
+      case "flag":
+        for (let y = 0; y < 512; y += 128) c.fillRect(0, y, 512, 64);
+        c.fillRect(0, 0, 220, 256);
+        c.fillStyle = base;
+        for (let i = 0; i < 20; i++) {
+          c.beginPath();
+          c.arc(28 + (i % 5) * 42, 32 + Math.floor(i / 5) * 58, 9, 0, Math.PI * 2);
+          c.fill();
+        }
+        break;
+      case "lightning":
+        for (let i = 0; i < 5; i++) {
+          const x = 40 + i * 104;
+          c.beginPath();
+          c.moveTo(x + 34, 0);
+          c.lineTo(x - 26, 280);
+          c.lineTo(x + 8, 280);
+          c.lineTo(x - 30, 512);
+          c.lineTo(x + 62, 210);
+          c.lineTo(x + 24, 210);
+          c.closePath();
+          c.fill();
+        }
+        break;
+      case "stripe":
+        c.fillRect(0, 196, 512, 120);
+        c.globalAlpha = 0.6;
+        c.fillRect(0, 340, 512, 30);
+        break;
+      case "polka":
+        for (let y = 0; y < 6; y++) for (let x = 0; x < 6; x++) {
+          c.beginPath(); c.arc(x * 92 + (y % 2 ? 70 : 28), y * 92 + 34, 21, 0, Math.PI * 2); c.fill();
+        }
+        break;
+      case "argyle":
+        for (let y = -1; y < 5; y++) for (let x = -1; x < 5; x++) {
+          c.save(); c.translate(x * 128 + (y % 2 ? 64 : 0), y * 128); c.rotate(Math.PI / 4);
+          c.globalAlpha = (x + y) % 2 === 0 ? 0.95 : 0.45; c.fillRect(-52, -52, 104, 104); c.restore();
+        }
+        c.globalAlpha = 1;
+        break;
+      case "plaid":
+        c.globalAlpha = 0.55;
+        for (let x = 0; x < 512; x += 86) c.fillRect(x, 0, 34, 512);
+        for (let y = 0; y < 512; y += 86) c.fillRect(0, y, 512, 34);
+        c.globalAlpha = 0.9;
+        for (let x = 42; x < 512; x += 86) c.fillRect(x, 0, 6, 512);
+        for (let y = 42; y < 512; y += 86) c.fillRect(0, y, 512, 6);
+        c.globalAlpha = 1;
+        break;
+      case "waves":
+        c.lineWidth = 26;
+        for (let y = 30; y < 560; y += 74) {
+          c.beginPath();
+          for (let x = 0; x <= 512; x += 16) c.lineTo(x, y + Math.sin((x / 512) * Math.PI * 4 + y) * 20);
+          c.stroke();
+        }
+        break;
+      case "circuit":
+        c.lineWidth = 7;
+        for (let i = 0; i < 26; i++) {
+          let x = rnd() * 512, y = rnd() * 512;
+          c.beginPath(); c.moveTo(x, y);
+          for (let k = 0; k < 4; k++) { if (k % 2) y += (rnd() - 0.5) * 190; else x += (rnd() - 0.5) * 190; c.lineTo(x, y); }
+          c.stroke();
+          c.beginPath(); c.arc(x, y, 11, 0, Math.PI * 2); c.fill();
+        }
+        break;
+      case "confetti":
+        for (let i = 0; i < 240; i++) {
+          c.save(); c.translate(rnd() * 512, rnd() * 512); c.rotate(rnd() * 3.2);
+          c.globalAlpha = 0.55 + rnd() * 0.45; c.fillRect(-16, -4, 32, 8); c.restore();
+        }
+        c.globalAlpha = 1;
+        break;
+      case "zebra":
+        for (let i = 0; i < 11; i++) {
+          c.beginPath();
+          const x = i * 52;
+          c.moveTo(x, 0);
+          c.bezierCurveTo(x + 34, 150, x - 26, 340, x + 16, 512);
+          c.lineTo(x + 42, 512);
+          c.bezierCurveTo(x + 4, 340, x + 58, 150, x + 30, 0);
+          c.closePath(); c.fill();
+        }
+        break;
+      case "galaxy":
+        for (let i = 0; i < 170; i++) {
+          c.globalAlpha = 0.35 + rnd() * 0.65;
+          c.beginPath(); c.arc(rnd() * 512, rnd() * 512, 1.5 + rnd() * 4.5, 0, Math.PI * 2); c.fill();
+        }
+        c.globalAlpha = 0.32;
+        for (let i = 0; i < 9; i++) {
+          const g = c.createRadialGradient(rnd() * 512, rnd() * 512, 4, rnd() * 512, rnd() * 512, 120);
+          g.addColorStop(0, accent); g.addColorStop(1, "transparent");
+          c.fillStyle = g; c.fillRect(0, 0, 512, 512);
+        }
+        c.globalAlpha = 1;
+        break;
+      case "tiedye":
+        for (let r = 360; r > 24; r -= 42) {
+          c.globalAlpha = 0.5;
+          c.beginPath();
+          for (let a = 0; a <= Math.PI * 2 + 0.1; a += 0.22) {
+            const rr = r + Math.sin(a * 5 + r) * 17;
+            const x = 256 + Math.cos(a) * rr, y = 256 + Math.sin(a) * rr * 0.92;
+            if (a === 0) c.moveTo(x, y); else c.lineTo(x, y);
+          }
+          c.closePath(); c.fill();
+        }
+        c.globalAlpha = 1;
+        break;
+      case "bricks":
+        c.lineWidth = 7;
+        for (let y = 0; y <= 512; y += 64) { c.beginPath(); c.moveTo(0, y); c.lineTo(512, y); c.stroke(); }
+        for (let row = 0; row < 8; row++)
+          for (let x = (row % 2 ? 64 : 0); x <= 512; x += 128) {
+            c.beginPath(); c.moveTo(x, row * 64); c.lineTo(x, row * 64 + 64); c.stroke();
+          }
+        break;
+      case "houndstooth":
+        for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) {
+          if ((x + y) % 2) continue;
+          c.save(); c.translate(x * 64 + 32, y * 64 + 32); c.rotate(Math.PI / 4);
+          c.fillRect(-24, -24, 48, 48); c.restore();
+          c.beginPath(); c.moveTo(x * 64 + 32, y * 64 + 8); c.lineTo(x * 64 + 58, y * 64 + 40); c.lineTo(x * 64 + 32, y * 64 + 34); c.closePath(); c.fill();
+        }
+        break;
+      case "mesh":
+        c.lineWidth = 4; c.globalAlpha = 0.75;
+        for (let x = -512; x < 512; x += 34) {
+          c.beginPath(); c.moveTo(x, 0); c.lineTo(x + 512, 512); c.stroke();
+          c.beginPath(); c.moveTo(x + 512, 0); c.lineTo(x, 512); c.stroke();
+        }
+        c.globalAlpha = 1;
+        break;
+      case "sunburst":
+        c.save(); c.translate(256, 560);
+        for (let i = 0; i < 13; i++) {
+          c.save(); c.rotate(-Math.PI / 2 + (i - 6) * 0.17);
+          c.globalAlpha = i % 2 ? 0.95 : 0.45; c.fillRect(-17, -640, 34, 640); c.restore();
+        }
+        c.restore(); c.globalAlpha = 1;
+        break;
+      default:
+        break;
+    }
+  });
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  return tex;
+}
+
+/** One fictional-brand ad panel drawn into a rect of a canvas. */
+export function drawBrandPanel(
+  c: CanvasRenderingContext2D, brand: Brand,
+  x: number, y: number, w: number, h: number, condense = 1,
+) {
+  c.save();
+  c.fillStyle = brand.bg;
+  c.fillRect(x, y, w, h);
+  c.strokeStyle = "rgba(255,255,255,0.5)";
+  c.lineWidth = Math.max(3, h * 0.035);
+  c.strokeRect(x + h * 0.07, y + h * 0.07, w - h * 0.14, h * 0.86);
+  const markR = h * 0.3;
+  drawBrandMark(c, brand, x + h * 0.52, y + h / 2, markR);
+  c.fillStyle = brand.fg;
+  c.textAlign = "left";
+  c.textBaseline = "middle";
+  const tx = x + h * 1.02;
+  const avail = (w - h * 1.2) / condense;
+  let size = h * 0.42;
+  c.font = `900 ${size}px system-ui, sans-serif`;
+  while (c.measureText(brand.name).width > avail && size > 12) {
+    size -= 3;
+    c.font = `900 ${size}px system-ui, sans-serif`;
+  }
+  c.save();
+  c.translate(tx, y + h * 0.38);
+  c.scale(condense, 1);
+  c.fillText(brand.name, 0, 0);
+  c.restore();
+  c.globalAlpha = 0.88;
+  let tagSize = h * 0.2;
+  c.font = `700 ${tagSize}px system-ui, sans-serif`;
+  while (c.measureText(brand.tagline).width > avail && tagSize > 9) {
+    tagSize -= 2;
+    c.font = `700 ${tagSize}px system-ui, sans-serif`;
+  }
+  c.save();
+  c.translate(tx, y + h * 0.72);
+  c.scale(condense, 1);
+  c.fillText(brand.tagline, 0, 0);
+  c.restore();
+  c.restore();
+}
+

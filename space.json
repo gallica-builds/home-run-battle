@@ -1,7 +1,7 @@
 {
-  "description": "A cute home-run derby game: aim the oval, tap to swing, earn Gold Balls, and customize your slugger. No purchases.",
+  "description": "Slugfest Stars: a cute home-run derby game \u2014 aim the oval, tap to swing, earn Gold Balls, and customize your slugger. No purchases.",
   "entry": "client/dist/index.html",
-  "name": "Home Run Battle",
+  "name": "Slugfest Stars",
   "platformVersion": 33,
   "runtime": "typescript",
   "slug": "home-run-battle"

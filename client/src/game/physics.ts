@@ -759,7 +759,7 @@ function supportsAt(x: number, z: number, stadium: StadiumConfig): Support[] {
   if (absSpray <= 58) {
     const deckY = deckHeightAt(radial, spray, stadium);
     if (deckY !== null) {
-      out.push({ y: deckY, surface: SURFACES.deck, event: "stands", slope: 0.19, kind: "deck" });
+      out.push({ y: deckY, surface: SURFACES.deck, event: "stands", slope: 0.48, kind: "deck" });
     }
     const topR = grandstandTopR(spray, stadium);
     if (radial > topR - 1.5 && radial < topR + 6) {
@@ -782,14 +782,15 @@ function supportsAt(x: number, z: number, stadium: StadiumConfig): Support[] {
         2.4 + Math.min(tier, 2) * 3.6 + (tier === 3 ? 3.2 : 0), t,
       );
       out.push({
-        y: yBase + GRANDSTAND.deckFrontM + frac * 0.8,
-        surface: SURFACES.deck, event: "stands", slope: 0.19, kind: "deck",
+        y: yBase + GRANDSTAND.deckFrontM +
+          frac * (GRANDSTAND.deckBackM - GRANDSTAND.deckFrontM),
+        surface: SURFACES.deck, event: "stands", slope: 0.48, kind: "deck",
       });
     }
     if (radial > baseR + 15.5 && radial < baseR + 22) {
       const frac = (radial - (baseR + 15.5)) / 6.5;
       out.push({
-        y: lerpN(ROOF_Y_M - 0.5, 14.6, t) + frac * lerpN(0.8, 1.0, t),
+        y: lerpN(ROOF_Y_M - 0.5, 15.4, t) + frac * lerpN(0.8, 1.0, t),
         surface: SURFACES.roof, event: "stands", slope: 0.13, kind: "roof",
       });
     }
@@ -800,13 +801,13 @@ function supportsAt(x: number, z: number, stadium: StadiumConfig): Support[] {
       const tier = Math.min(2, Math.floor((radial - 17) / 7.5));
       const frac = clamp((radial - 17 - tier * 7.5) / 7.5, 0, 1);
       out.push({
-        y: 2.4 + tier * 3.6 + 2.6 + frac * 1.0,
-        surface: SURFACES.deck, event: "stands", slope: 0.13, kind: "deck",
+        y: 2.4 + tier * 3.6 + 2.6 + frac * 2.4,
+        surface: SURFACES.deck, event: "stands", slope: 0.32, kind: "deck",
       });
     }
     if (radial > 38 && radial < 46) {
       out.push({
-        y: 14.6 + ((radial - 38) / 8) * 1.0,
+        y: 15.4 + ((radial - 38) / 8) * 1.0,
         surface: SURFACES.roof, event: "stands", slope: 0.13, kind: "roof",
       });
     }

@@ -1390,8 +1390,10 @@ export class ChibiCharacter {
     let handR = p.handR.clone();
     if (p.grip && p.batDir) {
       const dir = p.batDir.clone().normalize();
-      const palmLead = p.grip.clone().addScaledVector(dir, 0.1);
-      const palmRear = p.grip.clone().addScaledVector(dir, 0.215);
+      // Palm centres low on the tape: lead hand right above the knob
+      // (knob protrudes ~2 cm, not a dangling 6 cm), rear stacked on top.
+      const palmLead = p.grip.clone().addScaledVector(dir, 0.075);
+      const palmRear = p.grip.clone().addScaledVector(dir, 0.19);
       const wristBack = wristOffsetDir(dir, chestFront.clone().negate()).multiplyScalar(0.072);
       handL = (p.lead === "L" ? palmLead : palmRear).add(wristBack);
       handR = (p.lead === "L" ? palmRear : palmLead).add(wristBack);

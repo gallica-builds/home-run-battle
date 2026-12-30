@@ -1,0 +1,339 @@
+// Authored 3D player model (GLB) + bone posing.
+//
+// Batter and pitcher are the same authored skinned model
+// (assets/player.glb — "Baseball Player" by player.dev, CC BY 4.0,
+// bat split out and glove modelled in the Blender pipeline,
+// art/blender/build_models.py in the repo). No character geometry is
+// built in code: this module only loads the model file, recolours
+// its kit materials from the equipped Look, and drives its skeleton
+// from the game's JointPose targets with two-bone IK, so hands stay
+// stacked on the bat handle and feet stay planted in every pose.
+
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { clone as cloneSkinned } from "three/addons/utils/SkeletonUtils.js";
+import { wristOffsetDir, type JointPose, type Look } from "./character";
+import playerGlbUrl from "../assets/player.glb";
+import crowdFanGlbUrl from "../assets/crowd-fan.glb";
+
+const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+const UP = new THREE.Vector3(0, 1, 0);
+
+export interface PlayerTemplate {
+  body: THREE.Object3D;
+  bat: THREE.Mesh | null;
+  glove: THREE.Mesh | null;
+}
+
+let playerPromise: Promise<PlayerTemplate> | null = null;
+export function loadPlayerTemplate(): Promise<PlayerTemplate> {
+  if (!playerPromise) {
+    playerPromise = new GLTFLoader().loadAsync(playerGlbUrl).then((gltf) => {
+      let bat: THREE.Mesh | null = null;
+      let glove: THREE.Mesh | null = null;
+      const body = new THREE.Group();
+      for (const child of [...gltf.scene.children]) {
+        if (child.name === "Bat") bat = child as THREE.Mesh;
+        else if (child.name === "Glove") glove = child as THREE.Mesh;
+        else body.add(child);
+      }
+      body.traverse((o) => {
+        if (o instanceof THREE.Mesh) {
+          o.castShadow = true;
+          o.frustumCulled = false;
+        }
+      });
+      return { body, bat, glove };
+    });
+  }
+  return playerPromise;
+}
+
+export interface FanPart {
+  name: string;
+  geometry: THREE.BufferGeometry;
+  offset: THREE.Vector3;
+}
+
+let fanPromise: Promise<FanPart[]> | null = null;
+/** Seated crowd fan parts (assets/crowd-fan.glb, modelled in the
+ *  Blender pipeline): one geometry per instanced part, arms pivoting
+ *  at the shoulder so the crowd shader can raise them. */
+export function loadCrowdFan(): Promise<FanPart[]> {
+  if (!fanPromise) {
+    fanPromise = new GLTFLoader().loadAsync(crowdFanGlbUrl).then((gltf) => {
+      const parts: FanPart[] = [];
+      gltf.scene.traverse((o) => {
+        if (o instanceof THREE.Mesh) {
+          parts.push({
+            name: o.name,
+            geometry: o.geometry,
+            offset: o.position.clone(),
+          });
+        }
+      });
+      return parts;
+    });
+  }
+  return fanPromise;
+}
+
+/** Two-bone IK: mid joint (elbow/knee) for root->target. */
+function solveTwoBone(
+  root: THREE.Vector3, target: THREE.Vector3,
+  l1: number, l2: number, pole: THREE.Vector3,
+): { mid: THREE.Vector3; end: THREE.Vector3 } {
+  const to = target.clone().sub(root);
+  const dist = clamp(to.length(), Math.abs(l1 - l2) + 0.02, l1 + l2 - 0.004);
+  const dir = to.lengthSq() > 1e-8 ? to.normalize() : new THREE.Vector3(0, -1, 0);
+  const end = root.clone().addScaledVector(dir, dist);
+  const a = (l1 * l1 - l2 * l2 + dist * dist) / (2 * dist);
+  const h = Math.sqrt(Math.max(0, l1 * l1 - a * a));
+  const bend = pole.clone().addScaledVector(dir, -pole.dot(dir));
+  if (bend.lengthSq() < 1e-6) bend.set(0, -1, 0);
+  bend.normalize();
+  const mid = root.clone().addScaledVector(dir, a).addScaledVector(bend, h);
+  return { mid, end };
+}
+
+const ARM_UPPER = 0.314;
+const ARM_FORE = 0.271;
+const LEG_THIGH = 0.446;
+const LEG_SHIN = 0.448;
+
+export class PlayerModel {
+  group = new THREE.Group();
+  private bones = new Map<string, THREE.Bone>();
+  private restDir = new Map<string, THREE.Vector3>();
+  private materials = new Map<string, THREE.MeshStandardMaterial>();
+  private glove: THREE.Mesh | null = null;
+  readonly isPitcher: boolean;
+
+  constructor(template: PlayerTemplate, isPitcher: boolean) {
+    this.isPitcher = isPitcher;
+    const body = cloneSkinned(template.body) as THREE.Object3D;
+    this.group.add(body);
+    body.traverse((o) => {
+      if (o instanceof THREE.Bone) this.bones.set(o.name, o);
+      if (o instanceof THREE.Mesh) {
+        o.castShadow = true;
+        o.frustumCulled = false;
+        const mats = Array.isArray(o.material) ? o.material : [o.material];
+        const cloned = mats.map((m) => {
+          const c = (m as THREE.MeshStandardMaterial).clone();
+          if (c.name) this.materials.set(c.name, c);
+          return c;
+        });
+        o.material = Array.isArray(o.material) ? cloned : (cloned[0] as THREE.Material);
+      }
+    });
+    // Rest direction of each bone toward its first child bone — the
+    // axis IK aiming rotates from.
+    for (const [name, bone] of this.bones) {
+      const child = bone.children.find((c) => c instanceof THREE.Bone);
+      if (child) this.restDir.set(name, child.position.clone().normalize());
+    }
+    if (isPitcher && template.glove) {
+      this.glove = template.glove.clone();
+      this.glove.castShadow = true;
+      this.glove.frustumCulled = false;
+      this.group.add(this.glove);
+    }
+  }
+
+  /** Recolour the model's kit materials from the equipped look. */
+  setLook(look: Look) {
+    const set = (name: string, color: string) => {
+      const m = this.materials.get(name);
+      if (m && color && color !== "transparent") m.color.set(color);
+    };
+    set("Skin_1", look.skin);
+    set("Hair_Brown", look.hairColor);
+    set("Kit_White", look.jersey);
+    set("Kit_Navy", look.jerseyAccent);
+    set("Kit_Grey", look.pants);
+    set("Sock_Navy", look.sleevesAccent);
+    set("Cleat_Black", look.cleats);
+    set("Sole_White", look.cleatsAccent);
+    set("Cap_Navy", look.helmet);
+  }
+
+  private bone(name: string): THREE.Bone {
+    return this.bones.get(name) as THREE.Bone;
+  }
+
+  private localPos(bone: THREE.Bone): THREE.Vector3 {
+    return this.group.worldToLocal(bone.getWorldPosition(new THREE.Vector3()));
+  }
+
+  /** Set a bone's orientation in group-local space (parent chain and
+   *  group scale/rotation divided out). */
+  private setLocalQuat(bone: THREE.Bone, q: THREE.Quaternion) {
+    const groupQ = this.group.getWorldQuaternion(new THREE.Quaternion());
+    const parentQ = bone.parent
+      ? bone.parent.getWorldQuaternion(new THREE.Quaternion())
+      : new THREE.Quaternion();
+    const parentLocal = groupQ.clone().invert().multiply(parentQ);
+    bone.quaternion.copy(parentLocal.invert().multiply(q));
+    bone.updateMatrixWorld(true);
+  }
+
+  /** Aim a bone so its child joint lands toward `target` (local). */
+  private aim(boneName: string, target: THREE.Vector3) {
+    const bone = this.bone(boneName);
+    const rest = this.restDir.get(boneName);
+    if (!rest) return;
+    const from = this.localPos(bone);
+    const dir = target.clone().sub(from);
+    if (dir.lengthSq() < 1e-8) return;
+    dir.normalize();
+    const q = new THREE.Quaternion().setFromUnitVectors(rest, dir);
+    this.setLocalQuat(bone, q);
+  }
+
+  private setBasis(boneName: string, x: THREE.Vector3, y: THREE.Vector3, z: THREE.Vector3) {
+    const m = new THREE.Matrix4().makeBasis(x, y, z);
+    this.setLocalQuat(this.bone(boneName), new THREE.Quaternion().setFromRotationMatrix(m));
+  }
+
+  wristWorld(side: "L" | "R"): { wrist: THREE.Vector3; elbow: THREE.Vector3 } {
+    this.group.updateMatrixWorld(true);
+    return {
+      wrist: this.bone(`Hand_${side}`).getWorldPosition(new THREE.Vector3()),
+      elbow: this.bone(`LowerArm_${side}`).getWorldPosition(new THREE.Vector3()),
+    };
+  }
+
+  pose(p: JointPose) {
+    const facingVec = new THREE.Vector3(Math.cos(p.facing), 0, Math.sin(p.facing));
+    const side = new THREE.Vector3(facingVec.z, 0, -facingVec.x); // character's left
+    const spine = p.chest.clone().sub(p.pelvis);
+    const spineDir = spine.clone().normalize();
+
+    // Reset skeleton, then place hips.
+    for (const bone of this.bones.values()) bone.quaternion.identity();
+    const hips = this.bone("Hips");
+    hips.position.copy(p.pelvis).addScaledVector(spineDir, 0.02);
+    this.group.updateMatrixWorld(true);
+
+    const torsoBasis = (twist: number) => {
+      const x = side.clone().applyAxisAngle(spineDir, twist);
+      const z = new THREE.Vector3().crossVectors(x, spineDir).normalize();
+      const xx = new THREE.Vector3().crossVectors(spineDir, z).normalize();
+      return { x: xx, y: spineDir.clone(), z };
+    };
+    const hipsBasis = torsoBasis(0);
+    this.setBasis("Hips", hipsBasis.x, hipsBasis.y, hipsBasis.z);
+    const chestBasis = torsoBasis(p.torsoTwist);
+    const chestQ = new THREE.Quaternion().setFromRotationMatrix(
+      new THREE.Matrix4().makeBasis(chestBasis.x, chestBasis.y, chestBasis.z));
+    const hipsQ = new THREE.Quaternion().setFromRotationMatrix(
+      new THREE.Matrix4().makeBasis(hipsBasis.x, hipsBasis.y, hipsBasis.z));
+    this.setLocalQuat(this.bone("Spine"), hipsQ.clone().slerp(chestQ, 0.45));
+    this.setLocalQuat(this.bone("Chest"), chestQ);
+
+    // Head: gaze from headLook, yaw clamped against the chest, pitch
+    // clamped so he never stares at the dirt in stance — eyes up on
+    // the pitcher, then tracking the ball.
+    const look = p.headLook.clone();
+    if (look.lengthSq() < 1e-6) look.copy(chestBasis.z);
+    look.normalize();
+    const lookYaw = Math.atan2(look.x, look.z);
+    const torsoYaw = Math.atan2(chestBasis.z.x, chestBasis.z.z);
+    let relYaw = lookYaw - torsoYaw;
+    while (relYaw > Math.PI) relYaw -= Math.PI * 2;
+    while (relYaw < -Math.PI) relYaw += Math.PI * 2;
+    relYaw = clamp(relYaw, -1.15, 1.15);
+    const pitch = clamp(Math.asin(clamp(look.y, -1, 1)), -0.16, 0.7);
+    const headYaw = torsoYaw + relYaw;
+    const headFwd = new THREE.Vector3(
+      Math.sin(headYaw) * Math.cos(pitch), Math.sin(pitch),
+      Math.cos(headYaw) * Math.cos(pitch)).normalize();
+    const headX = new THREE.Vector3().crossVectors(UP, headFwd).normalize();
+    const headY = new THREE.Vector3().crossVectors(headFwd, headX).normalize();
+    const headQ = new THREE.Quaternion().setFromRotationMatrix(
+      new THREE.Matrix4().makeBasis(headX, headY, headFwd));
+    this.setLocalQuat(this.bone("Neck"), chestQ.clone().slerp(headQ, 0.35));
+    this.setLocalQuat(this.bone("Head"), headQ);
+    this.group.updateMatrixWorld(true);
+
+    // Legs: knees toward facing, soles on the pose foot plane.
+    const kneePole = facingVec.clone().add(new THREE.Vector3(0, -0.15, 0));
+    const leg = (s: "L" | "R", foot: THREE.Vector3, footYaw: number) => {
+      const hip = this.localPos(this.bone(`UpperLeg_${s}`));
+      const ankle = foot.clone().add(new THREE.Vector3(0, 0.10, 0));
+      const { mid: knee, end } = solveTwoBone(hip, ankle, LEG_THIGH, LEG_SHIN, kneePole);
+      this.aim(`UpperLeg_${s}`, knee);
+      this.aim(`LowerLeg_${s}`, end);
+      const toeDown = foot.y > 0.03 ? -0.45 : 0;
+      const fwd = new THREE.Vector3(Math.sin(footYaw), toeDown, Math.cos(footYaw)).normalize();
+      const x = new THREE.Vector3().crossVectors(UP, fwd).normalize();
+      const y = new THREE.Vector3().crossVectors(fwd, x).normalize();
+      this.setBasis(`Foot_${s}`, x, y, fwd);
+    };
+    leg("L", p.footL, p.footYawL);
+    leg("R", p.footR, p.footYawR);
+
+    // Arms: hands stacked on the handle for the batter (lead by the
+    // knob, rear on top), free targets for the pitcher.
+    let handL = p.handL.clone();
+    let handR = p.handR.clone();
+    if (p.grip && p.batDir) {
+      const dir = p.batDir.clone().normalize();
+      const palmLead = p.grip.clone().addScaledVector(dir, 0.075);
+      const palmRear = p.grip.clone().addScaledVector(dir, 0.19);
+      const wristBack = wristOffsetDir(dir, chestBasis.z.clone().negate())
+        .multiplyScalar(0.072);
+      handL = (p.lead === "L" ? palmLead : palmRear).add(wristBack);
+      handR = (p.lead === "L" ? palmRear : palmLead).add(wristBack);
+    }
+    const leadPole = new THREE.Vector3(0, -1, 0)
+      .addScaledVector(side, 0.38).addScaledVector(facingVec, 0.12);
+    const rearPole = new THREE.Vector3(0, -1, 0)
+      .addScaledVector(side, -0.48).addScaledVector(facingVec, -0.3);
+    let poleL = p.lead === "L" ? leadPole : rearPole;
+    let poleR = p.lead === "L" ? rearPole : leadPole;
+    if (!p.grip) {
+      const glovePole = new THREE.Vector3(0, -1, 0).addScaledVector(facingVec, 0.5);
+      const throwPole = new THREE.Vector3(0, 0.55, 0)
+        .addScaledVector(facingVec, -0.75)
+        .addScaledVector(side, p.lead === "L" ? -0.35 : 0.35);
+      poleL = p.lead === "L" ? glovePole : throwPole;
+      poleR = p.lead === "L" ? throwPole : glovePole;
+    }
+    const arm = (s: "L" | "R", target: THREE.Vector3, pole: THREE.Vector3) => {
+      const shoulder = this.localPos(this.bone(`UpperArm_${s}`));
+      const { mid: elbow, end: wrist } =
+        solveTwoBone(shoulder, target, ARM_UPPER, ARM_FORE, pole);
+      this.aim(`UpperArm_${s}`, elbow);
+      this.aim(`LowerArm_${s}`, wrist);
+      return wrist;
+    };
+    const wristL = arm("L", handL, poleL);
+    const wristR = arm("R", handR, poleR);
+
+    // Hands: batter's palms wrap the handle (fingers along the bat,
+    // covered by the batting gloves on the bat); pitcher's hands
+    // continue the forearm line.
+    if (p.grip && p.batDir) {
+      const dir = p.batDir.clone().normalize();
+      const x = new THREE.Vector3().crossVectors(UP, dir);
+      if (x.lengthSq() < 1e-4) x.set(1, 0, 0);
+      x.normalize();
+      const z = new THREE.Vector3().crossVectors(x, dir).normalize();
+      this.setBasis("Hand_L", x, dir, z);
+      this.setBasis("Hand_R", x, dir, z);
+    }
+    if (this.glove) {
+      const gloveWrist = p.lead === "L" ? wristL : wristR;
+      this.glove.position.copy(gloveWrist)
+        .addScaledVector(facingVec, 0.07).add(new THREE.Vector3(0, -0.03, 0));
+      const gy = UP.clone().addScaledVector(facingVec, 0.35).normalize();
+      const gx = new THREE.Vector3().crossVectors(gy, facingVec).normalize();
+      const gz = new THREE.Vector3().crossVectors(gx, gy).normalize();
+      this.glove.quaternion.setFromRotationMatrix(
+        new THREE.Matrix4().makeBasis(gx, gy, gz));
+    }
+    this.group.updateMatrixWorld(true);
+  }
+}

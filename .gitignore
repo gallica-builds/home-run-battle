@@ -5,3 +5,5 @@ app.db
 *.tsbuildinfo
 audits/
 pages-dist/
+captures/**/_harness.html
+pages-dist/

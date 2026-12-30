@@ -16,7 +16,7 @@
 //   * Combo milestone — streak reaches 3, 5, 7 or 10+
 //   * Down the line — fair homer sprayed beyond 40° (hugging the pole)
 //   * Item-ball homer — fire / bomb / twister / double ball taken deep
-//   * Long ball — any other homer of 460 ft or more
+// (Ordinary homers never replay, however deep — keep playing.)
 //
 // Tier 1 = one trigger, tier 2 = a headline trigger or two stacked,
 // tier 3 = monster/perfect/cycle class. Tier scales the effects
@@ -81,9 +81,8 @@ export function evaluateCritical(
   }
   if (result.bullseye) add("Bullseye — dead centre", 2);
   if (result.multiCount === 3) add("Triple crush — all three balls", 2);
-  if (reasons.length === 0 && result.distanceFt >= SWING.replayMinFt) {
-    add(`Long ball · ${result.distanceFt} ft`, 1);
-  }
+  // No generic long-ball replay: an ordinary homer, however deep,
+  // keeps playing fast. Replays are for critical homers only.
 
   if (reasons.length === 0) return { critical: false, tier: 0, reasons: [] };
   const tier = (weight >= 3 ? 3 : weight >= 2 ? 2 : 1) as 1 | 2 | 3;
@@ -118,7 +117,6 @@ export const CRITICAL_RULES: string[] = [
   "Down the line — a fair homer hugging the foul pole",
   "A risk/attack special-ball homer (fire, bomb, twister, double, heavy, ghost, multi, rocket, tiny, target) — assist balls don't count",
   "A bullseye on the target ball, or a triple crush on the multi ball",
-  `Any other long ball of ${SWING.replayMinFt} ft or more`,
 ];
 
 /* ------------------------------------------------------------------ */

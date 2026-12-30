@@ -147,18 +147,25 @@ export const GRANDSTAND = {
   frontOffsetM: 5,
   tiers: 4,
   tierDepthM: 4.2,
-  tierRiseM: 3.2,
+  tierRiseM: 2.6,
   /** First tier base height (m). */
   baseYM: 3.4,
-  /** Deck height above a tier's base at its front / back edge. */
+  /** Deck height above a tier's base at its front / back edge.
+   *  Scale audit (vs batter 1.70 m crouched / seated fan ~1.05 m):
+   *  the old 2.6->3.4 deck rose only ~16 cm per row, so every head
+   *  sat buried behind the torso in front and the crowd read as
+   *  sparse dots on a flat blue slope. 2.6->4.6 gives ~40 cm of
+   *  rise per 0.85 m row — a steep bowl where each row of heads
+   *  clears the row in front, like a real grandstand. Roof height
+   *  stays ~16.6 m so boards/floodlights keep their difficulty. */
   deckFrontM: 2.6,
-  deckBackM: 3.4,
+  deckBackM: 4.6,
 } as const;
 
 /** Roof-rim height (m): just over the top row's heads. */
 export const ROOF_Y_M =
   GRANDSTAND.baseYM + (GRANDSTAND.tiers - 1) * GRANDSTAND.tierRiseM +
-  GRANDSTAND.deckBackM + 0.8; // 16.8
+  GRANDSTAND.deckBackM + 0.8; // 16.6
 
 /** Radius (m) of the grandstand front row at a spray angle. */
 export function grandstandFrontR(deg: number, cfg: StadiumConfig): number {

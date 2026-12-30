@@ -24,10 +24,13 @@ import {
 } from "./stadiums";
 import { BRANDS, brandById, drawBrandMark, type Brand } from "./brands";
 import {
-  ChibiCharacter, chibiGripLocal, chibiPose, freezeStatic, wristOffsetDir,
-  POSE_XZ_BATTER, POSE_Y_HAND,
-  CHIBI_H, CHIBI_W, type JointPose, type Look,
+  chibiPose, freezeStatic, wristOffsetDir,
+  type JointPose, type Look,
 } from "./character";
+import {
+  PlayerModel, loadCrowdFan, loadPlayerTemplate,
+  type FanPart, type PlayerTemplate,
+} from "./playerModel";
 import {
   ballTexture, canvasTexture, dirtTexture, drawBrandPanel, glowTexture,
   grassTexture, markerTexture, patternTexture, shadowTexture,
@@ -43,8 +46,11 @@ export interface Particle {
   life: number; maxLife: number; color: string; size: number; gravity: number;
 }
 
-const BATTER_BASE = 1.34;
-const PITCHER_BASE = 1.56;
+// Authored GLB player is 1.88 m; pose targets are authored in that
+// model's space, so group scale is ~1 (batter a touch smaller so he
+// frames like the hero renders, pitcher full size on the mound).
+const BATTER_SCALE = 0.96;
+const PITCHER_SCALE = 1.0;
 const GROUND_Y = 0.03;
 const PODIUM_Y = 0.14;
 const MOUND_Y = 0.338;
@@ -55,7 +61,7 @@ export type CameraMode =
   // profile + over-shoulder, pitcher profile + batter's-eye front.
   | "captureBatterSide" | "captureBatterBack"
   | "capturePitcherSide" | "capturePitcherFront"
-  | "captureBatterFront" | "captureCrowd";
+  | "captureBatterFront" | "captureCrowd" | "captureScale";
 
 export interface SceneState {
   look: Look;
@@ -206,14 +212,17 @@ function sanitizePose(p: JointPose): JointPose {
     const leadShoulder = p.lead === "L" ? shoulderL : shoulderR;
     const rearShoulder = p.lead === "L" ? shoulderR : shoulderL;
     const checks: [THREE.Vector3, THREE.Vector3, number][] = [
-      [grip.clone().addScaledVector(dir, 0.1).add(wristBack), leadShoulder, 0.22],
-      [grip.clone().addScaledVector(dir, 0.215).add(wristBack), rearShoulder, 0.16],
+      [grip.clone().addScaledVector(dir, 0.075).add(wristBack), leadShoulder, 0.26],
+      [grip.clone().addScaledVector(dir, 0.19).add(wristBack), rearShoulder, 0.18],
     ];
     for (const [wrist, shoulder, minDist] of checks) {
       const delta = wrist.sub(shoulder);
       const dist = delta.length();
-      if (dist > 0.58) {
-        grip.addScaledVector(delta.normalize(), -(dist - 0.58) * 0.85);
+      // 0.56 authored ~= 0.45 in chibi space, just inside the real
+      // arm (0.245 + 0.235): the old 0.58 let the lead arm lock
+      // dead straight in stance (0.478 of 0.480) — the stiff hold.
+      if (dist > 0.56) {
+        grip.addScaledVector(delta.normalize(), -(dist - 0.56) * 0.85);
         moved = true;
       } else if (dist < minDist && dist > 1e-4) {
         grip.addScaledVector(delta.normalize(), (minDist - dist) * 0.85);
@@ -286,6 +295,15 @@ function mixPoseLag(a: JointPose, b: JointPose, tBody: number, tBat: number): Jo
   return p;
 }
 
+// POSE KEYS ARE AUTHORED, THEN COMPRESSED (chibiPose: body y x0.58,
+// hands y x0.76, xz x0.82). The old keys ignored that: grip y 1.24
+// authored landed 22 cm ABOVE the chest in chibi space — hands up
+// beside the ear, barrel at 62 degrees, lead arm locked straight
+// (wrist 0.478 from shoulder, arm max 0.480). Keys below are tuned
+// against the chibi result: hands at rear-shoulder height in front
+// of the chest, barrel ~45 degrees up/back, lead reach ~0.42 and
+// rear ~0.26 of 0.480 — both elbows visibly bent, elbows down.
+//
 // Real batting stance (right-handed, left of the plate): feet about
 // shoulder-width apart in the box with toes pointing at the opposite
 // box (+x), knees bent in an athletic crouch, hips hinged, chest
@@ -294,8 +312,8 @@ function mixPoseLag(a: JointPose, b: JointPose, tBody: number, tBat: number): Jo
 // the barrel angled ~45° up and back over the rear shoulder — not
 // upright like a flagpole, not a lunge, legs never crossed.
 const B_STANCE = pose({
-  pelvis: V(-0.98, 0.82, 0.02), chest: V(-0.87, 1.25, -0.01), facing: 0.02, torsoTwist: 0.12,
-  footL: V(-1.0, 0, -0.31), footR: V(-0.93, 0, 0.33),
+  pelvis: V(-0.98, 0.86, 0.02), chest: V(-0.86, 1.33, -0.01), facing: 0.02, torsoTwist: 0.12,
+  footL: V(-1.0, 0, -0.34), footR: V(-0.93, 0, 0.36),
   footYawL: 1.78, footYawR: 1.62,
   // Hands together IN FRONT of the chest at rear-shoulder height:
   // the LEFT (lead) arm wraps across the front of the body to the
@@ -303,27 +321,27 @@ const B_STANCE = pose({
   // the way a right-handed hitter actually holds the bat. (The old
   // grip sat behind the chest plane, which folded both elbows
   // backward.) Barrel angled up and back over the rear shoulder.
-  grip: V(-0.70, 1.24, 0.22), batDir: V(-0.28, 0.88, 0.38),
-  headLook: V(0.05, 0, -1),
+  grip: V(-0.54, 1.12, 0.21), batDir: V(-0.40, 0.72, 0.50),
+  headLook: V(0.05, 0.16, -1),
 });
 // Idle (menu / between pitches): relaxed, bat resting back over the
 // rear shoulder, hands low and loose at waist-to-chest height,
 // shoulders dropped. Nobody holds a ready stance while waiting.
 const B_IDLE = pose({
-  pelvis: V(-0.97, 0.86, 0.02), chest: V(-0.89, 1.29, 0.0), facing: 0.14, torsoTwist: 0.05,
+  pelvis: V(-0.97, 0.93, 0.02), chest: V(-0.88, 1.38, 0.0), facing: 0.14, torsoTwist: 0.05,
   footL: V(-1.0, 0, -0.29), footR: V(-0.93, 0, 0.32),
   footYawL: 1.72, footYawR: 1.58,
-  grip: V(-0.70, 1.10, 0.24), batDir: V(-0.36, 0.74, 0.52),
-  headLook: V(0.15, 0.02, -1),
+  grip: V(-0.52, 0.98, 0.18), batDir: V(-0.50, 0.56, 0.58),
+  headLook: V(0.15, 0.14, -1),
 });
 // Load/coil: hips and shoulders turn in a touch, hands drift back and
 // up slightly, front heel lifts, weight sinks into the back leg.
 const B_LOAD = pose({
-  pelvis: V(-0.99, 0.8, 0.09), chest: V(-0.89, 1.23, 0.06), facing: 0.18, torsoTwist: 0.32,
+  pelvis: V(-0.99, 0.86, 0.09), chest: V(-0.88, 1.32, 0.06), facing: 0.18, torsoTwist: 0.32,
   footL: V(-1.0, 0.04, -0.31), footR: V(-0.92, 0, 0.35),
   footYawL: 1.78, footYawR: 1.62,
-  grip: V(-0.72, 1.28, 0.26), batDir: V(-0.32, 0.86, 0.40),
-  headLook: V(0.05, 0, -1),
+  grip: V(-0.57, 1.16, 0.23), batDir: V(-0.44, 0.72, 0.52),
+  headLook: V(0.05, 0.16, -1),
 });
 // Stride + hip fire: front foot plants toward the pitcher, hips start
 // opening while hands and barrel stay back (bat drag).
@@ -331,7 +349,7 @@ const B_STRIDE = pose({
   pelvis: V(-0.96, 0.85, 0.0), chest: V(-0.88, 1.28, 0.0), facing: 0.1, torsoTwist: 0.38,
   footL: V(-1.0, 0, -0.52), footR: V(-0.92, 0.01, 0.36),
   footYawL: 1.72, footYawR: 1.78,
-  grip: V(-0.71, 1.26, 0.22), batDir: V(-0.42, 0.78, 0.42),
+  grip: V(-0.56, 1.07, 0.21), batDir: V(-0.50, 0.68, 0.50),
   headLook: V(0.03, 0, -1),
 });
 // Lag: hips nearly open, torso unwinding, barrel still behind the hands.
@@ -339,7 +357,7 @@ const B_LAG = pose({
   pelvis: V(-0.95, 0.86, -0.03), chest: V(-0.85, 1.29, -0.03), facing: -0.45, torsoTwist: 0.18,
   footL: V(-1.0, 0, -0.52), footR: V(-0.91, 0.05, 0.34),
   footYawL: 1.72, footYawR: 2.0,
-  grip: V(-0.68, 1.20, 0.16), batDir: V(-0.46, 0.68, 0.40),
+  grip: V(-0.53, 1.04, 0.15), batDir: V(-0.55, 0.60, 0.46),
   headLook: V(0, 0, -1),
 });
 // Extension: arms long through the zone just after contact.
@@ -347,7 +365,7 @@ const B_EXTEND = pose({
   pelvis: V(-0.93, 0.89, -0.04), chest: V(-0.78, 1.32, -0.05), facing: -1.05, torsoTwist: 0.0,
   footL: V(-1.0, 0, -0.52), footR: V(-0.9, 0.1, 0.32),
   footYawL: 1.7, footYawR: 2.25,
-  grip: V(-0.52, 1.14, -0.2), batDir: V(0.22, 0.48, -0.72),
+  grip: V(-0.52, 1.01, -0.18), batDir: V(0.24, 0.42, -0.72),
   headLook: V(-0.2, 0.15, -1),
 });
 // Balanced follow-through: barrel wrapped behind the back, chest to the
@@ -356,7 +374,7 @@ const B_FOLLOW = pose({
   pelvis: V(-0.92, 0.9, -0.08), chest: V(-0.84, 1.35, -0.1), facing: -1.42, torsoTwist: -0.1,
   footL: V(-1.0, 0, -0.52), footR: V(-0.88, 0.14, 0.26),
   footYawL: 1.7, footYawR: 2.5,
-  grip: V(-0.88, 1.3, -0.2), batDir: V(-0.45, 0.42, -0.62),
+  grip: V(-0.74, 1.13, -0.04), batDir: V(-0.50, 0.54, -0.48),
   headLook: V(-0.45, 0.3, -1),
 });
 // Customize presentation: the same natural stance opened a touch
@@ -366,7 +384,7 @@ const B_PRESENT = pose({
   pelvis: V(-0.95, 0.84, 0.05), chest: V(-0.9, 1.27, 0.08), facing: 0.85, torsoTwist: 0.08,
   footL: V(-0.8, 0, -0.22), footR: V(-1.1, 0, 0.32),
   footYawL: 0.95, footYawR: 0.8,
-  grip: V(-0.66, 1.20, 0.30), batDir: V(-0.44, 0.80, 0.38),
+  grip: V(-0.56, 1.04, 0.22), batDir: V(-0.46, 0.70, 0.48),
   headLook: V(0.1, 0.05, 1),
 });
 
@@ -377,7 +395,7 @@ const B_SLOT = pose({
   pelvis: V(-0.92, 0.87, -0.05), chest: V(-0.75, 1.28, -0.1), facing: -0.8, torsoTwist: 0.02,
   footL: V(-1.0, 0, -0.52), footR: V(-0.9, 0.07, 0.33),
   footYawL: 1.7, footYawR: 2.1,
-  grip: V(-0.64, 1.14, -0.08), batDir: V(-0.05, 0.82, -0.42),
+  grip: V(-0.55, 0.99, -0.02), batDir: V(-0.12, 0.72, -0.46),
   headLook: V(0, -0.05, -1),
 });
 
@@ -387,26 +405,33 @@ const B_SLOT = pose({
  *  so bat visibly meets ball with no clipping through it and no
  *  whiffing through empty air beside it. Aim off the ball and the
  *  barrel passes through the oval instead, missing where you aimed. */
+// Wrap: hands sweep across the chest toward the rear shoulder,
+// barrel rolling over behind the back — the key that stops the
+// spline overshooting the follow-through out in front of the body
+// (lead arm locked straight, hands floating toward the pitcher).
+const B_WRAP = pose({
+  pelvis: V(-0.92, 0.90, -0.06), chest: V(-0.82, 1.34, -0.08), facing: -1.28, torsoTwist: -0.06,
+  footL: V(-1.0, 0, -0.52), footR: V(-0.89, 0.12, 0.29),
+  footYawL: 1.7, footYawR: 2.4,
+  grip: V(-0.66, 1.05, -0.10), batDir: V(-0.38, 0.38, -0.68),
+  headLook: V(-0.35, 0.25, -1),
+});
+
 function contactPose(aimX: number, aimY: number): JointPose {
   const batDir = V(0.92, (aimY - 0.5) * 0.3, -0.2).normalize();
   // Barrel AXIS sits one ball-radius behind the ball centre (ball
   // crosses at z=-0.40 in three.js space): the barrel surface meets
   // the ball instead of the axis spearing through it.
   const sweet = V(aimX * 0.74, 0.55 + aimY * 0.8, -0.5);
-  // Inverse chibi transform: choose the authored grip so that
-  // after chibiPose compression + group scale, the barrel sweet
-  // spot (0.72 up the bat, bat group length scale 1.07) lands exactly on
-  // the oval centre in world space — bat visibly meets ball.
+  // Choose the authored grip so the barrel sweet spot (0.72 up the
+  // bat, bat group length scale 1.07) lands exactly on the oval
+  // centre in world space — bat visibly meets ball. Pose space is
+  // the GLB model's own space; group scale is BATTER_SCALE.
   const gripWorld = sweet.clone().addScaledVector(batDir, -0.72 * 1.07);
-  const local = V(
-    gripWorld.x / (BATTER_BASE * CHIBI_W),
-    (gripWorld.y - GROUND_Y) / (BATTER_BASE * CHIBI_H),
-    gripWorld.z / (BATTER_BASE * CHIBI_W),
-  );
   const grip = V(
-    -0.95 + (local.x + 0.95) / POSE_XZ_BATTER,
-    local.y / POSE_Y_HAND,
-    local.z / POSE_XZ_BATTER,
+    gripWorld.x / BATTER_SCALE,
+    (gripWorld.y - GROUND_Y) / BATTER_SCALE,
+    gripWorld.z / BATTER_SCALE,
   );
   return pose({
     // Hips/chest open toward the pitcher and shift with the aim so
@@ -427,7 +452,7 @@ function contactPose(aimX: number, aimY: number): JointPose {
 function pointPose(dir: -1 | 0 | 1): JointPose {
   const p = mixPose(B_STANCE, B_STANCE, 0);
   p.facing = -0.25;
-  p.grip = V(-0.66, 1.12, 0.14);
+  p.grip = V(-0.56, 1.00, 0.12);
   p.batDir = V(dir * 0.45, 0.35, -0.8).normalize();
   p.headLook = V(dir * 0.6, 0.2, -1);
   return p;
@@ -461,6 +486,7 @@ function swingPose(s: number, aimX: number, aimY: number, state: SceneState): Jo
     [0.095, B_SLOT],
     [0.11, contact],
     [0.17, B_EXTEND],
+    [0.23, B_WRAP],
     [0.3, B_FOLLOW],
     [0.46, B_FOLLOW],
     [0.62, mixPose(B_FOLLOW, stance, 0.35)],
@@ -480,8 +506,11 @@ function swingPose(s: number, aimX: number, aimY: number, state: SceneState): Jo
     const prev = keys[Math.max(0, seg - 1)] as [number, JointPose];
     const next = keys[Math.min(keys.length - 1, seg + 2)] as [number, JointPose];
     const hermite = (pa: THREE.Vector3, pb: THREE.Vector3, pPrev: THREE.Vector3, pNext: THREE.Vector3) => {
-      const m0 = pb.clone().sub(pPrev).multiplyScalar(dtSeg / Math.max(1e-4, t1 - prev[0]));
-      const m1 = pNext.clone().sub(pa).multiplyScalar(dtSeg / Math.max(1e-4, next[0] - t0));
+      // Tangents damped to 0.72: full finite-difference tangents
+      // overshot unevenly-spaced keys (grip swung 20 cm past the
+      // follow-through key, lead arm locking straight).
+      const m0 = pb.clone().sub(pPrev).multiplyScalar(0.72 * dtSeg / Math.max(1e-4, t1 - prev[0]));
+      const m1 = pNext.clone().sub(pa).multiplyScalar(0.72 * dtSeg / Math.max(1e-4, next[0] - t0));
       const u2 = u * u;
       const u3 = u2 * u;
       return pa.clone().multiplyScalar(2 * u3 - 3 * u2 + 1)
@@ -492,8 +521,8 @@ function swingPose(s: number, aimX: number, aimY: number, state: SceneState): Jo
     const hv = (get: (p: JointPose) => THREE.Vector3) =>
       hermite(get(a), get(b), get(prev[1]), get(next[1]));
     const hs = (get: (p: JointPose) => number) => {
-      const m0 = (get(b) - get(prev[1])) * (dtSeg / Math.max(1e-4, t1 - prev[0]));
-      const m1 = (get(next[1]) - get(a)) * (dtSeg / Math.max(1e-4, next[0] - t0));
+      const m0 = (get(b) - get(prev[1])) * (0.72 * dtSeg / Math.max(1e-4, t1 - prev[0]));
+      const m1 = (get(next[1]) - get(a)) * (0.72 * dtSeg / Math.max(1e-4, next[0] - t0));
       const u2 = u * u;
       const u3 = u2 * u;
       return (2 * u3 - 3 * u2 + 1) * get(a) + (u3 - 2 * u2 + u) * m0
@@ -536,11 +565,16 @@ function swingPose(s: number, aimX: number, aimY: number, state: SceneState): Jo
   body.handR = bat.handR;
   // Torso clearance: hands/grip never pass through the chest during
   // the arc (right arm clipped the body, worst in test swing).
-  if (body.grip && s > 0.02 && s < 0.5) {
+  // Clearance only through contact/extension, and only 0.27 m: the
+  // old 0.43 m radius through the whole follow-through shoved the
+  // hands 20+ cm out in front of the chest during the wrap (hands
+  // legitimately finish close to the rear shoulder), locking the
+  // lead arm straight — half the "bat moving is weird" read.
+  if (body.grip && s > 0.02 && s < 0.2) {
     const dx = body.grip.x - body.chest.x;
     const dz = body.grip.z - body.chest.z;
     const d = Math.hypot(dx, dz);
-    const minD = 0.43;
+    const minD = 0.27;
     if (d < minD && d > 1e-4) {
       const push = (minD - d) / d;
       body.grip = body.grip.clone();
@@ -583,14 +617,13 @@ export function sampleSwing(aimX = 0, aimY = 0.5): {
     const side = V(facingVec.z, 0, -facingVec.x);
     const centre = p.chest.clone().add(V(0, 0.04, 0));
     const wristBack = wristOffsetDir(dir, facingVec.clone().negate()).multiplyScalar(0.072);
-    const palmLead = grip.clone().addScaledVector(dir, 0.1);
-    const palmRear = grip.clone().addScaledVector(dir, 0.215);
+    const palmLead = grip.clone().addScaledVector(dir, 0.075);
+    const palmRear = grip.clone().addScaledVector(dir, 0.19);
     const cp = chibiPose(p, false);
-    const gl = chibiGripLocal(grip, "R");
     const sweetWorld = V(
-      gl.x * BATTER_BASE * CHIBI_W,
-      gl.y * BATTER_BASE * CHIBI_H + GROUND_Y,
-      gl.z * BATTER_BASE * CHIBI_W,
+      grip.x * BATTER_SCALE,
+      grip.y * BATTER_SCALE + GROUND_Y,
+      grip.z * BATTER_SCALE,
     ).addScaledVector(dir, 0.72 * 1.07);
     out.push({
       t: Math.round(t * 1000) / 1000,
@@ -734,10 +767,10 @@ function stanceWithAim(state: SceneState, coil: number): JointPose {
     p.grip = p.grip.clone();
     p.batDir = p.batDir.clone();
     const wag = t * 3.4;
-    p.grip.x += state.aimX * 0.06 + Math.sin(wag) * 0.008 * calm;
-    p.grip.y += (state.aimY - 0.5) * 0.14 + Math.cos(wag * 0.9) * 0.009 * calm;
-    p.batDir.x += state.aimX * 0.16 + Math.sin(wag) * 0.03 * calm;
-    p.batDir.y += (state.aimY - 0.5) * 0.2 + Math.cos(wag) * 0.022 * calm;
+    p.grip.x += state.aimX * 0.04 + Math.sin(wag) * 0.008 * calm;
+    p.grip.y += (state.aimY - 0.5) * 0.08 + Math.cos(wag * 0.9) * 0.009 * calm;
+    p.batDir.x += state.aimX * 0.1 + Math.sin(wag) * 0.03 * calm;
+    p.batDir.y += (state.aimY - 0.5) * 0.12 + Math.cos(wag) * 0.022 * calm;
     p.batDir.z += Math.cos(wag * 0.9) * 0.025 * calm;
     p.batDir.normalize();
   }
@@ -891,8 +924,8 @@ function pitcherPose(state: SceneState): JointPose {
   return state.pitcherHand === "L" ? mirrorPose(p) : p;
 }
 
-function applyJointPose(ch: ChibiCharacter, p: JointPose) {
-  ch.pose(p);
+function applyJointPose(ch: PlayerModel | null, p: JointPose) {
+  ch?.pose(p);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1072,8 +1105,10 @@ function fasciaTexture(cfg: StadiumConfig): THREE.CanvasTexture {
 }
 
 /* ------------------------------------------------------------------ */
-/* Crowd: low-poly seated people at true scale (head ~1 ball wide,   */
-/* seated height ~0.95 m), instanced per body part. A vertex shader  */
+/* Crowd: authored seated fans (crowd-fan.glb, seated height         */
+/* ~1.32 m, head Ø~0.31 m — true scale next to the 1.88 m player;    */
+/* the old 1.05 m code crowd read as tiny blobs), instanced per part.*/
+/* A vertex shader                                                   */
 /* animates them: idle sway, a travelling Mexican wave (phase from   */
 /* seat angle), and a cheer/jump burst driven by uExcite on hits.    */
 /* ------------------------------------------------------------------ */
@@ -1113,55 +1148,70 @@ function crowdMaterial(roughness: number): THREE.MeshStandardMaterial {
   mat.customProgramCacheKey = () => "crowd-person";
   return mat;
 }
-function makeCrowd(people: CrowdPerson[]): { mesh: THREE.InstancedMesh; total: number }[] {
-  const n = people.length;
-  const part = (
-    geo: THREE.BufferGeometry, roughness: number,
-    offset: [number, number, number], side: number,
-    colorOf: (p: CrowdPerson) => string,
-  ) => {
-    const mesh = new THREE.InstancedMesh(geo, crowdMaterial(roughness), n);
-    const phases = new Float32Array(n);
-    const sides = new Float32Array(n);
-    const dummy = new THREE.Object3D();
-    const color = new THREE.Color();
-    people.forEach((p, i) => {
-      dummy.position.set(p.x, p.y, p.z);
-      dummy.rotation.set(0, p.rotY, 0);
-      dummy.scale.setScalar(p.scale);
-      dummy.updateMatrix();
-      const m = new THREE.Matrix4().makeTranslation(offset[0], offset[1], offset[2]);
-      mesh.setMatrixAt(i, dummy.matrix.clone().multiply(m));
-      mesh.setColorAt(i, color.set(colorOf(p)));
-      phases[i] = p.phase;
-      sides[i] = side;
+let fanParts: FanPart[] | null = null;
+let fanLoading = false;
+const fanWaiters: (() => void)[] = [];
+function ensureFanParts() {
+  if (fanParts || fanLoading) return;
+  fanLoading = true;
+  loadCrowdFan().then((parts) => {
+    fanParts = parts;
+    for (const w of fanWaiters.splice(0)) w();
+  }).catch(() => { fanLoading = false; });
+}
+
+/** Instanced crowd from the authored crowd-fan.glb parts (Torso /
+ *  Head / Cap / Lap / ArmL / ArmR — seated height ~1.32 m at scale
+ *  1, true scale next to the 1.88 m player). Parts load async; the
+ *  meshes register into the stadium when they arrive. */
+function makeCrowd(
+  people: CrowdPerson[],
+  register: (sets: { mesh: THREE.InstancedMesh; total: number }[]) => void,
+) {
+  ensureFanParts();
+  const build = () => {
+    if (!fanParts) return;
+    const n = people.length;
+    const colorOf: Record<string, (p: CrowdPerson) => string> = {
+      Torso: (p) => p.shirt,
+      Head: (p) => p.skin,
+      Cap: (p) => p.cap,
+      Lap: (p) => p.pants,
+      ArmL: (p) => (p.armSkin ? p.skin : p.shirt),
+      ArmR: (p) => (p.armSkin ? p.skin : p.shirt),
+    };
+    const sets = fanParts.map((fp) => {
+      const geo = fp.geometry.clone();
+      const side = fp.name === "ArmL" ? -1 : fp.name === "ArmR" ? 1 : 0;
+      const mesh = new THREE.InstancedMesh(geo, crowdMaterial(0.9), n);
+      const phases = new Float32Array(n);
+      const sides = new Float32Array(n);
+      const dummy = new THREE.Object3D();
+      const color = new THREE.Color();
+      const pick = colorOf[fp.name] ?? ((p: CrowdPerson) => p.shirt);
+      people.forEach((person, i) => {
+        dummy.position.set(person.x, person.y, person.z);
+        dummy.rotation.set(0, person.rotY, 0);
+        dummy.scale.setScalar(person.scale);
+        dummy.updateMatrix();
+        const m = new THREE.Matrix4().makeTranslation(
+          fp.offset.x, fp.offset.y, fp.offset.z);
+        mesh.setMatrixAt(i, dummy.matrix.clone().multiply(m));
+        mesh.setColorAt(i, color.set(pick(person)));
+        phases[i] = person.phase;
+        sides[i] = side;
+      });
+      geo.setAttribute("aPhase", new THREE.InstancedBufferAttribute(phases, 1));
+      geo.setAttribute("aSide", new THREE.InstancedBufferAttribute(sides, 1));
+      mesh.instanceMatrix.needsUpdate = true;
+      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+      mesh.frustumCulled = false;
+      return { mesh, total: n };
     });
-    geo.setAttribute("aPhase", new THREE.InstancedBufferAttribute(phases, 1));
-    geo.setAttribute("aSide", new THREE.InstancedBufferAttribute(sides, 1));
-    mesh.instanceMatrix.needsUpdate = true;
-    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-    return { mesh, total: n };
+    register(sets);
   };
-  const torsoGeo = new THREE.CylinderGeometry(0.132, 0.163, 0.5, 6);
-  torsoGeo.scale(1, 1, 0.72);
-  const headGeo = new THREE.SphereGeometry(0.105, 7, 5);
-  const capGeo = new THREE.SphereGeometry(0.116, 7, 4, 0, Math.PI * 2, 0, Math.PI * 0.55);
-  capGeo.scale(1, 0.82, 1);
-  const brimGeo = new THREE.BoxGeometry(0.155, 0.018, 0.115);
-  const thighGeo = new THREE.CapsuleGeometry(0.06, 0.22, 1, 5);
-  thighGeo.rotateX(Math.PI / 2);
-  const armGeo = new THREE.CapsuleGeometry(0.044, 0.24, 1, 5);
-  armGeo.translate(0, -0.165, 0); // pivot at the shoulder
-  return [
-    part(torsoGeo, 0.9, [0, 0.42, 0], 0, (p) => p.shirt),
-    part(headGeo, 0.75, [0, 0.8, 0], 0, (p) => p.skin),
-    part(capGeo, 0.85, [0, 0.825, -0.008], 0, (p) => p.cap),
-    part(brimGeo, 0.85, [0, 0.835, 0.125], 0, (p) => p.cap),
-    part(thighGeo.clone(), 0.92, [-0.09, 0.15, 0.15], 0, (p) => p.pants),
-    part(thighGeo, 0.92, [0.09, 0.15, 0.15], 0, (p) => p.pants),
-    part(armGeo.clone(), 0.85, [-0.185, 0.62, 0], -1, (p) => (p.armSkin ? p.skin : p.shirt)),
-    part(armGeo, 0.85, [0.185, 0.62, 0], 1, (p) => (p.armSkin ? p.skin : p.shirt)),
-  ];
+  if (fanParts) build();
+  else fanWaiters.push(build);
 }
 
 function buildStadium(cfg: StadiumConfig): Stadium {
@@ -1408,9 +1458,15 @@ function buildStadium(cfg: StadiumConfig): Stadium {
       const off = 0.7 + row * 0.85;
       const deckY = yBase + GRANDSTAND.deckFrontM +
         (off / GRANDSTAND.tierDepthM) * (GRANDSTAND.deckBackM - GRANDSTAND.deckFrontM);
+      // Seat cushion strip + backrest ribbon behind it, so each row
+      // reads as a row of seats, not a painted stripe on a slope.
       group.add(curvedBand(-58, 58,
-        (deg) => arcPt(deg, tierR(deg, tier) + off - 0.4, deckY + 0.04),
-        (deg) => arcPt(deg, tierR(deg, tier) + off + 0.4, deckY + 0.14),
+        (deg) => arcPt(deg, tierR(deg, tier) + off - 0.42, deckY + 0.03),
+        (deg) => arcPt(deg, tierR(deg, tier) + off + 0.34, deckY + 0.13),
+        benchMat));
+      group.add(curvedBand(-58, 58,
+        (deg) => arcPt(deg, tierR(deg, tier) + off + 0.34, deckY + 0.1),
+        (deg) => arcPt(deg, tierR(deg, tier) + off + 0.46, deckY + 0.58),
         benchMat));
     }
   }
@@ -1427,17 +1483,31 @@ function buildStadium(cfg: StadiumConfig): Stadium {
     const br = grandstandFrontR(deg, cfg) - 0.7;
     const pos = vis(Math.sin(rad) * br, 0, Math.cos(rad) * br);
     const tri = new THREE.Mesh(
-      new THREE.ConeGeometry(0.85, 1.7, 3),
+      new THREE.ConeGeometry(0.48, 0.95, 3),
       new THREE.MeshStandardMaterial({
         color: buntColors[Math.abs(Math.round(deg / 3)) % 3], roughness: 0.85, side: THREE.DoubleSide,
       }),
     );
-    tri.position.set(pos.x, 3.45, pos.z);
+    tri.position.set(pos.x, 3.7, pos.z);
     tri.rotation.set(Math.PI, -rad, 0);
     tri.scale.z = 0.18;
     group.add(tri);
   }
-  const crowdCount = 2000;
+  // Seating is a GRID, not a scatter: every row filled seat by seat
+  // (~0.69 m apart in presented space, aisle gaps every 19 degrees),
+  // then shuffled so crowd-density thinning (mesh.count prefix)
+  // still empties the bowl evenly. The old 2000 random fans over
+  // 20 rows x ~260 m of arc meant one person every ~2.5 m — sparse
+  // dots on empty tiers, the "crowd is tiny" read.
+  const shufflePeople = (arr: CrowdPerson[]): CrowdPerson[] => {
+    for (let i = arr.length - 1; i > 0; i--) {
+      const j = Math.floor(rnd() * (i + 1));
+      const tmp = arr[i] as CrowdPerson;
+      arr[i] = arr[j] as CrowdPerson;
+      arr[j] = tmp;
+    }
+    return arr;
+  };
   const crowdColors = ["#e63946", "#f8fafc", "#1d7fe0", "#ffc61a", "#ff7ad9", "#22b84f", "#ff8a3a", "#7c5cd6", "#38b6ff", "#f2f4f8", "#e81f36", "#2b5cab", "#ffd9a0", "#5ee0c8"];
   const skinTones = ["#f2c79b", "#e0a878", "#b97a4e", "#7c4a2d", "#5a3420"];
   const capColors = ["#1d4ed8", "#c81e3a", "#0f766e", "#f59e0b", "#1c1c22", "#f8fafc", "#7c3aed"];
@@ -1448,7 +1518,7 @@ function buildStadium(cfg: StadiumConfig): Stadium {
     pos: THREE.Vector3, deckY: number, rotY: number, deg: number,
   ): CrowdPerson => ({
     x: pos.x, y: deckY + 0.12, z: pos.z, rotY,
-    scale: rnd() < 0.08 ? 0.7 + rnd() * 0.08 : 0.9 + rnd() * 0.24,
+    scale: rnd() < 0.08 ? 0.78 + rnd() * 0.08 : 0.98 + rnd() * 0.2,
     phase: deg / 360,
     shirt: pick(crowdColors), skin: pick(skinTones),
     cap: rnd() < 0.55 ? pick(capColors) : pick(hairColors),
@@ -1456,20 +1526,30 @@ function buildStadium(cfg: StadiumConfig): Stadium {
   });
   seed = 1234;
   const outfieldPeople: CrowdPerson[] = [];
-  for (let i = 0; i < crowdCount; i++) {
-    const deg = -57 + rnd() * 114;
-    const rad = (deg * Math.PI) / 180;
-    const tier = Math.floor(rnd() * GRANDSTAND.tiers);
-    const row = Math.floor(rnd() * 5);
-    const off = 0.7 + row * 0.85 + (rnd() - 0.5) * 0.25;
-    const r = tierR(deg, tier) + off;
-    const deckY = tierY(tier) + GRANDSTAND.deckFrontM +
-      (off / GRANDSTAND.tierDepthM) * (GRANDSTAND.deckBackM - GRANDSTAND.deckFrontM);
-    const pos = vis(Math.sin(rad) * r, 0, Math.cos(rad) * r);
-    outfieldPeople.push(person(pos, deckY, -rad + (rnd() - 0.5) * 0.25, deg));
+  for (let tier = 0; tier < GRANDSTAND.tiers; tier++) {
+    for (let row = 0; row < 5; row++) {
+      const off = 0.7 + row * 0.85;
+      const deckY = tierY(tier) + GRANDSTAND.deckFrontM +
+        (off / GRANDSTAND.tierDepthM) * (GRANDSTAND.deckBackM - GRANDSTAND.deckFrontM);
+      let deg = -57 + (row % 2) * 0.22;
+      while (deg < 57) {
+        const r = tierR(deg, tier) + off;
+        const aisle = Math.abs(((deg + 9.5) % 19 + 19) % 19 - 9.5) < 0.55;
+        if (!aisle) {
+          const jd = deg + (rnd() - 0.5) * 0.12;
+          const rad = (jd * Math.PI) / 180;
+          const pos = vis(Math.sin(rad) * r, 0, Math.cos(rad) * r);
+          outfieldPeople.push(person(pos, deckY, -rad + (rnd() - 0.5) * 0.14, jd));
+        }
+        deg += (1.12 / r) * 57.2958;
+      }
+    }
   }
-  const outfieldCrowd = makeCrowd(outfieldPeople);
-  for (const set of outfieldCrowd) group.add(set.mesh);
+  const crowdSets: { mesh: THREE.InstancedMesh; total: number }[] = [];
+  shufflePeople(outfieldPeople);
+  makeCrowd(outfieldPeople, (sets) => {
+    for (const set of sets) { group.add(set.mesh); crowdSets.push(set); }
+  });
   // Pennant flags flying along the roof edge + warm string lights
   // tracing the fascia — festival dressing from the renders.
   {
@@ -1499,7 +1579,7 @@ function buildStadium(cfg: StadiumConfig): Stadium {
       fi++;
     }
     group.add(flagInst, poleInst);
-    const bulbGeo = new THREE.SphereGeometry(0.17, 8, 6);
+    const bulbGeo = new THREE.SphereGeometry(0.11, 8, 6);
     const bulbInst = new THREE.InstancedMesh(bulbGeo, new THREE.MeshBasicMaterial({ color: "#ffe9a8" }), 90);
     const bd = new THREE.Object3D();
     for (let i = 0; i < 90; i++) {
@@ -1693,7 +1773,7 @@ function buildStadium(cfg: StadiumConfig): Stadium {
     const bulbCount = Math.max(8, Math.round(b.w / 2.4));
     for (let i = 0; i < bulbCount; i++) {
       const deg = a0 + ((a1 - a0) * i) / (bulbCount - 1);
-      const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.3, 8, 6), bulbMat);
+      const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.19, 8, 6), bulbMat);
       bulb.position.copy(arcPt(deg, grandstandTopR(deg, cfg) + 1.05, b.yTop + 0.62));
       group.add(bulb);
     }
@@ -1779,7 +1859,7 @@ function buildStadium(cfg: StadiumConfig): Stadium {
       blending: THREE.AdditiveBlending,
     }));
     sprite.position.copy(vis(f.x, f.y, f.z));
-    sprite.scale.set(13, 13, 1);
+    sprite.scale.set(8.5, 8.5, 1);
     floodlightGlows.push(sprite);
     group.add(sprite);
   }
@@ -1790,7 +1870,8 @@ function buildStadium(cfg: StadiumConfig): Stadium {
   // into empty grass behind the batter. Cameras stay INSIDE the net
   // (net at logic r=11.5 behind plate; batting/menu/customize cams
   // sit at r<8), so it never occludes play.
-  const crowdSets: { mesh: THREE.InstancedMesh; total: number }[] = [...outfieldCrowd];
+  // (crowdSets declared with the grandstand above; async GLB crowd
+  // registers into it when the fan model arrives)
   {
     // Padded backstop wall with fictional-brand ads + park name.
     const backWallTex = canvasTexture(4096, 256, (c) => {
@@ -1861,8 +1942,23 @@ function buildStadium(cfg: StadiumConfig): Stadium {
         tierMat));
       group.add(curvedBand(124, 236,
         (deg) => arcPt(deg, r, yBase + 2.6),
-        (deg) => arcPt(deg, r + 7.5, yBase + 3.6),
+        (deg) => arcPt(deg, r + 7.5, yBase + 5.0),
         tierMat));
+      const benchMat = new THREE.MeshStandardMaterial({
+        color: pal.fascia, roughness: 0.9, side: THREE.DoubleSide,
+      });
+      for (let row = 0; row < 5; row++) {
+        const off = 0.9 + row * 1.35;
+        const deckY = yBase + 2.6 + (off / 7.5) * 2.4;
+        group.add(curvedBand(124, 236,
+          (deg) => arcPt(deg, r + off - 0.45, deckY + 0.03),
+          (deg) => arcPt(deg, r + off + 0.36, deckY + 0.13),
+          benchMat));
+        group.add(curvedBand(124, 236,
+          (deg) => arcPt(deg, r + off + 0.36, deckY + 0.1),
+          (deg) => arcPt(deg, r + off + 0.5, deckY + 0.58),
+          benchMat));
+      }
     }
     group.add(curvedBand(128, 232,
       (deg) => arcPt(deg, 16.7, 4.4),
@@ -1870,27 +1966,34 @@ function buildStadium(cfg: StadiumConfig): Stadium {
       new THREE.MeshStandardMaterial({ map: fasciaTexture(cfg), roughness: 0.8, side: THREE.DoubleSide })));
     const backRoofMat = new THREE.MeshStandardMaterial({ color: pal.fascia, roughness: 0.9, side: THREE.DoubleSide });
     group.add(curvedBand(124, 236,
-      (deg) => arcPt(deg, 38, 14.6),
-      (deg) => arcPt(deg, 46, 15.6),
+      (deg) => arcPt(deg, 38, 15.4),
+      (deg) => arcPt(deg, 46, 16.4),
       backRoofMat));
-    // Crowd behind the plate (thins with mode density like the rest).
-    const backCount = 750;
+    // Crowd behind the plate: same seat grid, fans facing the field.
     seed = 777;
     const backPeople: CrowdPerson[] = [];
-    for (let i = 0; i < backCount; i++) {
-      const deg = 128 + rnd() * 104;
-      const rad = (deg * Math.PI) / 180;
-      const tier = Math.floor(rnd() * 3);
-      const row = Math.floor(rnd() * 4);
-      const off = 1.0 + row * 1.55 + (rnd() - 0.5) * 0.3;
-      const r = 17 + tier * 7.5 + off;
-      const deckY = 2.4 + tier * 3.6 + 2.6 + (off / 7.5) * 1.0;
-      const pos = vis(Math.sin(rad) * r, 0, Math.cos(rad) * r);
-      backPeople.push(person(pos, deckY, -rad + Math.PI + (rnd() - 0.5) * 0.25, deg));
+    for (let tier = 0; tier < 3; tier++) {
+      for (let row = 0; row < 5; row++) {
+        const off = 0.9 + row * 1.35;
+        const r = 17 + tier * 7.5 + off;
+        const deckY = 2.4 + tier * 3.6 + 2.6 + (off / 7.5) * 2.4;
+        let deg = 129 + (row % 2) * 0.5;
+        while (deg < 231) {
+          const aisle = Math.abs(((deg - 180 + 13) % 26 + 26) % 26 - 13) < 1.1;
+          if (!aisle) {
+            const jd = deg + (rnd() - 0.5) * 0.3;
+            const rad = (jd * Math.PI) / 180;
+            const pos = vis(Math.sin(rad) * r, 0, Math.cos(rad) * r);
+            backPeople.push(person(pos, deckY, -rad + (rnd() - 0.5) * 0.14, jd));
+          }
+          deg += (0.85 / r) * 57.2958;
+        }
+      }
     }
-    const backCrowd = makeCrowd(backPeople);
-    for (const set of backCrowd) group.add(set.mesh);
-    crowdSets.push(...backCrowd);
+    shufflePeople(backPeople);
+    makeCrowd(backPeople, (sets) => {
+      for (const set of sets) { group.add(set.mesh); crowdSets.push(set); }
+    });
     // Dugouts down both lines: roof, bench, railing, brand board.
     for (const side of [-1, 1] as const) {
       const dug = new THREE.Group();
@@ -1991,9 +2094,15 @@ function buildStadium(cfg: StadiumConfig): Stadium {
         });
         for (let row = 0; row < 4; row++) {
           const off = 0.7 + row * 0.9;
+          const slopeY = (deg: number) => yAt(deg) + GRANDSTAND.deckFrontM +
+            (off / GRANDSTAND.tierDepthM) * (GRANDSTAND.deckBackM - GRANDSTAND.deckFrontM);
           group.add(curvedBand(a0, a1,
-            (deg) => arcPt(deg, rAt(deg, off - 0.4), yAt(deg) + GRANDSTAND.deckFrontM + (off / GRANDSTAND.tierDepthM) * 0.8 + 0.04),
-            (deg) => arcPt(deg, rAt(deg, off + 0.4), yAt(deg) + GRANDSTAND.deckFrontM + (off / GRANDSTAND.tierDepthM) * 0.8 + 0.14),
+            (deg) => arcPt(deg, rAt(deg, off - 0.42), slopeY(deg) + 0.03),
+            (deg) => arcPt(deg, rAt(deg, off + 0.34), slopeY(deg) + 0.13),
+            benchMat));
+          group.add(curvedBand(a0, a1,
+            (deg) => arcPt(deg, rAt(deg, off + 0.34), slopeY(deg) + 0.1),
+            (deg) => arcPt(deg, rAt(deg, off + 0.46), slopeY(deg) + 0.58),
             benchMat));
         }
       }
@@ -2003,31 +2112,41 @@ function buildStadium(cfg: StadiumConfig): Stadium {
         (deg) => arcPt(deg, sideProfile(deg).r - 0.18, lerp(6.0, 6.1, sideProfile(deg).t)),
         new THREE.MeshStandardMaterial({ map: fasciaTexture(cfg), roughness: 0.8, side: THREE.DoubleSide })));
       group.add(curvedBand(a0, a1,
-        (deg) => arcPt(deg, sideProfile(deg).r + 15.5, lerp(ROOF_Y_M - 0.5, 14.6, sideProfile(deg).t)),
-        (deg) => arcPt(deg, sideProfile(deg).r + 22, lerp(ROOF_Y_M + 0.3, 15.6, sideProfile(deg).t)),
+        (deg) => arcPt(deg, sideProfile(deg).r + 15.5, lerp(ROOF_Y_M - 0.5, 15.4, sideProfile(deg).t)),
+        (deg) => arcPt(deg, sideProfile(deg).r + 22, lerp(ROOF_Y_M + 0.3, 16.4, sideProfile(deg).t)),
         new THREE.MeshStandardMaterial({ color: pal.fascia, roughness: 0.9, side: THREE.DoubleSide })));
     }
-    // Side crowd, seated in the same rows.
-    const sideCount = 750;
+    // Side crowd: seat grid down both lines, facing the field.
     seed = 4242;
     const sidePeople: CrowdPerson[] = [];
-    for (let i = 0; i < sideCount; i++) {
-      const range = i % 2 === 0 ? [54, 126] : [234, 306];
-      const deg = (range[0] as number) + rnd() * ((range[1] as number) - (range[0] as number));
-      const rad = (deg * Math.PI) / 180;
-      const tier = Math.floor(rnd() * 4);
-      const row = Math.floor(rnd() * 4);
-      const off = 0.7 + row * 0.9 + (rnd() - 0.5) * 0.25;
-      const { t, r: baseSideR } = sideProfile(deg);
-      const r = baseSideR + tier * GRANDSTAND.tierDepthM + off;
-      const yBase = lerp(GRANDSTAND.baseYM + tier * GRANDSTAND.tierRiseM, 2.4 + Math.min(tier, 2) * 3.6 + (tier === 3 ? 3.2 : 0), t);
-      const deckY = yBase + GRANDSTAND.deckFrontM + (off / GRANDSTAND.tierDepthM) * 0.8;
-      const pos = vis(Math.sin(rad) * r, 0, Math.cos(rad) * r);
-      sidePeople.push(person(pos, deckY, -rad + Math.PI + (rnd() - 0.5) * 0.25, deg));
+    for (const [a0, a1] of [[54, 126], [234, 306]] as [number, number][]) {
+      for (let tier = 0; tier < 4; tier++) {
+        for (let row = 0; row < 4; row++) {
+          const off = 0.7 + row * 0.9;
+          let deg = a0 + (row % 2) * 0.4;
+          while (deg < a1) {
+            const { t, r: baseSideR } = sideProfile(deg);
+            const r = baseSideR + tier * GRANDSTAND.tierDepthM + off;
+            const aisle = Math.abs(((deg % 24) + 24) % 24 - 12) < 0.8;
+            if (!aisle) {
+              const yBase = lerp(GRANDSTAND.baseYM + tier * GRANDSTAND.tierRiseM,
+                2.4 + Math.min(tier, 2) * 3.6 + (tier === 3 ? 3.2 : 0), t);
+              const deckY = yBase + GRANDSTAND.deckFrontM +
+                (off / GRANDSTAND.tierDepthM) * (GRANDSTAND.deckBackM - GRANDSTAND.deckFrontM);
+              const jd = deg + (rnd() - 0.5) * 0.2;
+              const rad = (jd * Math.PI) / 180;
+              const pos = vis(Math.sin(rad) * r, 0, Math.cos(rad) * r);
+              sidePeople.push(person(pos, deckY, -rad + (rnd() - 0.5) * 0.14, jd));
+            }
+            deg += (1.05 / Math.max(14, r)) * 57.2958;
+          }
+        }
+      }
     }
-    const sideCrowd = makeCrowd(sidePeople);
-    for (const set of sideCrowd) group.add(set.mesh);
-    crowdSets.push(...sideCrowd);
+    shufflePeople(sidePeople);
+    makeCrowd(sidePeople, (sets) => {
+      for (const set of sets) { group.add(set.mesh); crowdSets.push(set); }
+    });
     // Foul-territory padded walls from each dugout out to the pole.
     for (const side of [-1, 1] as const) {
       const pole = foulPolePos(cfg, side);
@@ -2075,42 +2194,6 @@ const PITCHER_LOOK: Look = {
   sponsor: "",
 };
 
-/** Bat silhouettes — shape is a real design axis, not just colour:
- *  standard, torpedo (mid-barrel bulge), axe-handle (flared knob),
- *  fungo (long thin), bottle (fat short barrel), skinny (whippy). */
-const BAT_PROFILES: Record<string, [number, number][]> = {
-  standard: [
-    [0.001, 0], [0.027, 0.004], [0.027, 0.02], [0.015, 0.038],
-    [0.0145, 0.3], [0.017, 0.45], [0.024, 0.62], [0.031, 0.76],
-    [0.032, 0.82], [0.025, 0.855], [0.001, 0.865],
-  ],
-  torpedo: [
-    [0.001, 0], [0.026, 0.004], [0.026, 0.02], [0.0145, 0.038],
-    [0.014, 0.28], [0.02, 0.42], [0.033, 0.56], [0.035, 0.66],
-    [0.028, 0.78], [0.02, 0.84], [0.001, 0.855],
-  ],
-  axe: [
-    [0.001, 0], [0.02, 0.002], [0.034, 0.018], [0.036, 0.045],
-    [0.016, 0.07], [0.0145, 0.3], [0.017, 0.45], [0.024, 0.62],
-    [0.031, 0.76], [0.032, 0.82], [0.025, 0.855], [0.001, 0.865],
-  ],
-  fungo: [
-    [0.001, 0], [0.023, 0.004], [0.023, 0.018], [0.013, 0.034],
-    [0.0125, 0.42], [0.015, 0.62], [0.02, 0.82], [0.023, 0.94],
-    [0.02, 0.985], [0.001, 0.995],
-  ],
-  bottle: [
-    [0.001, 0], [0.028, 0.004], [0.028, 0.02], [0.016, 0.038],
-    [0.015, 0.24], [0.024, 0.38], [0.038, 0.52], [0.04, 0.66],
-    [0.036, 0.76], [0.026, 0.8], [0.001, 0.81],
-  ],
-  skinny: [
-    [0.001, 0], [0.024, 0.004], [0.024, 0.018], [0.0135, 0.034],
-    [0.013, 0.34], [0.015, 0.52], [0.02, 0.7], [0.024, 0.82],
-    [0.023, 0.87], [0.017, 0.895], [0.001, 0.905],
-  ],
-};
-
 const ELEMENT_COLORS = {
   fire: { trail: [1, 0.45, 0.12], glow: "#ff7a2a", flame: "#ff6a1a" },
   lightning: { trail: [0.45, 0.85, 1], glow: "#7dd3fc", flame: "#38bdf8" },
@@ -2123,8 +2206,9 @@ export class Renderer {
   private renderer: THREE.WebGLRenderer;
   private scene = new THREE.Scene();
   private camera: THREE.PerspectiveCamera;
-  private batter: ChibiCharacter;
-  private pitcher: ChibiCharacter;
+  private batter: PlayerModel | null = null;
+  private pitcher: PlayerModel | null = null;
+  private scaleLineup: THREE.Group | null = null;
   private stadium: Stadium;
   private ball: THREE.Mesh;
   private flightBallMesh: THREE.Mesh;
@@ -2136,8 +2220,6 @@ export class Renderer {
   private batFlames: THREE.Sprite[] = [];
   private batterBlob: THREE.Mesh;
   private batBarrelMat = std("#c98a4b", 0.42);
-  private batMesh: THREE.Mesh | null = null;
-  private batShapeKey = "";
   private batGripMat = std("#8a5a2b", 0.85);
   private gloveMat = new THREE.MeshStandardMaterial({ roughness: 0.8 });
   private gloveAccentMat = new THREE.MeshStandardMaterial({ roughness: 0.75 });
@@ -2171,6 +2253,13 @@ export class Renderer {
   /** Adaptive resolution: EMA of frame interval; steps pixel ratio
    *  down under sustained load, back up when there's headroom. */
   private frameEmaMs = 16;
+  /** Adaptive crowd factor (1 = full bowl): thins instanced fans on
+   *  slow GPUs / software rendering so frame rate survives the
+   *  denser seat grid; recovers when headroom returns. */
+  // Start thinner; adaptive scaling fills the bowl back up when
+  // frame headroom proves the GPU can carry the authored crowd.
+  private crowdScale = 0.45;
+  private weakGpu = false;
   private pixelRatioCap = 1.2;
   private perfFrames = 0;
   perf() {
@@ -2193,8 +2282,32 @@ export class Renderer {
   private h = 0;
 
   constructor(canvas: HTMLCanvasElement) {
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance" });
-    this.renderer.shadowMap.enabled = true;
+    // Probe the GPU on a throwaway context first: MSAA is very
+    // expensive on software renderers, so weak GPUs skip it.
+    let weakGpu = false;
+    try {
+      const probe = document.createElement("canvas").getContext("webgl2");
+      const ext = probe?.getExtension("WEBGL_debug_renderer_info");
+      const gpu = probe && ext
+        ? String(probe.getParameter(ext.UNMASKED_RENDERER_WEBGL) ?? "")
+        : "";
+      weakGpu = !probe || /swiftshader|llvmpipe|software|basic render/i.test(gpu);
+      probe?.getExtension("WEBGL_lose_context")?.loseContext();
+    } catch { /* assume capable */ }
+    this.weakGpu = weakGpu;
+    this.renderer = new THREE.WebGLRenderer({
+      canvas, antialias: !weakGpu, powerPreference: "high-performance",
+    });
+    // Weak/software GPUs (SwiftShader, llvmpipe, old integrated):
+    // start at reduced pixel ratio + thinner crowd + no shadow map
+    // so the game loads and plays instead of chugging at 2 fps.
+    // The adaptive crowd/pixel-ratio scaling recovers quality if
+    // frame headroom appears.
+    if (this.weakGpu) {
+      this.pixelRatioCap = 0.5;
+      this.crowdScale = 0.1;
+    }
+    this.renderer.shadowMap.enabled = !this.weakGpu;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.3;
@@ -2230,15 +2343,37 @@ export class Renderer {
     freezeStatic(this.stadium.group);
     this.scene.add(this.stadium.group);
 
-    this.batter = new ChibiCharacter(false);
-    this.batter.group.position.y = GROUND_Y;
-    this.batter.group.scale.set(BATTER_BASE * CHIBI_W, BATTER_BASE * CHIBI_H, BATTER_BASE * CHIBI_W);
-    this.scene.add(this.batter.group);
-    this.pitcher = new ChibiCharacter(true);
-    this.pitcher.group.position.copy(vis(0, MOUND_Y, FIELD.moundZ - 1.3));
-    this.pitcher.group.scale.set(PITCHER_BASE * CHIBI_W, PITCHER_BASE * CHIBI_H, PITCHER_BASE * CHIBI_W);
-    this.pitcher.setLook(PITCHER_LOOK, true);
-    this.scene.add(this.pitcher.group);
+    // Authored GLB player for batter + pitcher (same model, kit
+    // recoloured per look). Loads async from the bundled asset;
+    // characters appear as soon as it lands (~100 ms local).
+    loadPlayerTemplate().then((template) => {
+      this.batter = new PlayerModel(template, false);
+      this.batter.group.position.y = GROUND_Y;
+      this.batter.group.scale.setScalar(BATTER_SCALE);
+      this.scene.add(this.batter.group);
+      this.pitcher = new PlayerModel(template, true);
+      this.pitcher.group.position.copy(vis(0, MOUND_Y, FIELD.moundZ - 1.3));
+      this.pitcher.group.scale.setScalar(PITCHER_SCALE);
+      this.pitcher.setLook(PITCHER_LOOK);
+      this.scene.add(this.pitcher.group);
+      if (template.bat) {
+        const batMesh = template.bat.clone();
+        batMesh.castShadow = true;
+        batMesh.frustumCulled = false;
+        const mats = Array.isArray(batMesh.material) ? batMesh.material : [batMesh.material];
+        batMesh.material = mats.map((m) => {
+          const c = (m as THREE.MeshStandardMaterial).clone();
+          this.batBarrelMat = c;
+          return c;
+        }) as THREE.Material[];
+        if (batMesh.material.length === 1) batMesh.material = batMesh.material[0] as THREE.Material;
+        this.batGroup.add(batMesh);
+      }
+      this.buildScaleLineup(template);
+      // Force look re-apply now that the models exist.
+      this.lookKey = "";
+      this.pitcherLookKey = "";
+    }).catch(() => { /* model failed: game still plays, no figures */ });
 
     // Contact shadow blobs (ground the figures even where the shadow
     // map is soft)
@@ -2417,22 +2552,11 @@ export class Renderer {
     this.reticle.add(zoneFrame, outer, inner, discFill, dot, halo);
     this.scene.add(this.reticle);
 
-    // The bat: a lathed profile (knob, slim handle, swelling barrel)
-    // anchored to the pose grip point each frame, so the knob sits
-    // under the bottom hand and both hands wrap the handle. Barrel
-    // and grip-tape colours follow the equipped bat.
-    const batMesh = new THREE.Mesh(
-      new THREE.LatheGeometry((BAT_PROFILES.standard as [number, number][]).map(([r, y]) => new THREE.Vector2(r, y)), 20),
-      this.batBarrelMat,
-    );
-    batMesh.castShadow = true;
-    this.batMesh = batMesh;
-    const tape = new THREE.Mesh(new THREE.CylinderGeometry(0.0168, 0.0168, 0.3, 14), this.batGripMat);
-    tape.position.y = 0.175;
-    const tapeRing = new THREE.Mesh(new THREE.TorusGeometry(0.0175, 0.004, 8, 18), this.batGripMat);
-    tapeRing.rotation.x = Math.PI / 2;
-    tapeRing.position.y = 0.33;
-    this.batGroup.add(batMesh, tape, tapeRing);
+    // The bat is the authored GLB prop split from the player model
+    // (added to batGroup when the model loads), anchored to the pose
+    // grip point each frame so the knob sits under the bottom hand
+    // and both hands wrap the handle. Barrel design follows the
+    // equipped bat via applyBatDesign.
     // Batting gloves sculpted around the handle in bat space, so
     // the grip rides the bat exactly in every pose. Bat-local frame, set every frame in
     // draw(): +Y up the bat, +Z toward the wrists/body. Each hand:
@@ -2531,9 +2655,9 @@ export class Renderer {
       hand.add(strap);
       return hand;
     };
-    this.batGroup.add(buildHand(0.1, true)); // lead, by the knob
-    this.batGroup.add(buildHand(0.215, false)); // rear, stacked on top
-    this.batGroup.scale.set(1.32, 1.07, 1.32);
+    this.batGroup.add(buildHand(0.075, true)); // lead, right above the knob
+    this.batGroup.add(buildHand(0.19, false)); // rear, stacked on top
+    this.batGroup.scale.set(1.07, 1.07, 1.07);
     this.scene.add(this.batGroup);
     // Glove-to-wrist bridges: tapered cuffs stretched every frame
     // from each sculpted glove's palm to the actual wrist/forearm,
@@ -2582,7 +2706,7 @@ export class Renderer {
     const markerGlow = new THREE.Sprite(new THREE.SpriteMaterial({
       map: glowTexture(), color: "#ffd23e", transparent: true, opacity: 0.5, depthWrite: false,
     }));
-    markerGlow.scale.set(13, 13, 1);
+    markerGlow.scale.set(8, 8, 1);
     this.calledMarker.add(markerGlow);
     this.calledMarker.visible = false;
     this.scene.add(this.calledMarker);
@@ -2617,6 +2741,114 @@ export class Renderer {
     this.scene.add(this.particles);
   }
 
+  /** Scale-evidence lineup (captureScale camera, playtest hook):
+   *  every model side by side at true relative scale with a metre
+   *  ruler — batter, pitcher, seated crowd fans on a bench, real
+   *  ball vs flight ball, bat, glove. This is the screenshot that
+   *  proves crowd/ball/player scale against each other. */
+  private buildScaleLineup(template: PlayerTemplate) {
+    const g = new THREE.Group();
+    g.position.set(0, 0, -5.2);
+    g.visible = false;
+    const label = (text: string, x: number, y: number) => {
+      const tex = canvasTexture(512, 96, (c) => {
+        c.fillStyle = "rgba(8,24,64,0.88)";
+        c.beginPath(); c.roundRect(6, 6, 500, 84, 20); c.fill();
+        c.fillStyle = "#ffffff";
+        c.font = "900 40px system-ui, sans-serif";
+        c.textAlign = "center"; c.textBaseline = "middle";
+        c.fillText(text, 256, 50);
+      });
+      const sp = new THREE.Sprite(new THREE.SpriteMaterial({
+        map: tex, transparent: true, depthWrite: false }));
+      sp.scale.set(1.5, 0.28, 1);
+      sp.position.set(x, y, 0.4);
+      g.add(sp);
+    };
+    // metre ruler
+    const rulerMat = std("#f8fafc", 0.6);
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 2.2, 8), rulerMat);
+    pole.position.set(-3.4, 1.1, 0);
+    g.add(pole);
+    for (let i = 0; i <= 4; i++) {
+      const tick = new THREE.Mesh(
+        new THREE.BoxGeometry(i % 2 ? 0.18 : 0.3, 0.025, 0.025),
+        std(i % 2 ? "#f8fafc" : "#ffc61a", 0.6));
+      tick.position.set(-3.4 + (i % 2 ? 0.09 : 0.15), i * 0.5, 0);
+      g.add(tick);
+      label(`${(i * 0.5).toFixed(1)}m`, -3.95, i * 0.5 + 0.02);
+    }
+    const batter = new PlayerModel(template, false);
+    batter.group.scale.setScalar(BATTER_SCALE);
+    batter.group.position.set(-1.35, 0, 0);
+    batter.pose(B_STANCE);
+    g.add(batter.group);
+    if (template.bat && B_STANCE.grip && B_STANCE.batDir) {
+      const bat = template.bat.clone();
+      bat.position.copy(B_STANCE.grip).multiplyScalar(BATTER_SCALE)
+        .add(batter.group.position);
+      bat.quaternion.setFromUnitVectors(
+        new THREE.Vector3(0, 1, 0), B_STANCE.batDir.clone().normalize());
+      g.add(bat);
+    }
+    label("BATTER 1.88m", -2.3, 2.25);
+    const pitcher = new PlayerModel(template, true);
+    pitcher.group.scale.setScalar(PITCHER_SCALE);
+    pitcher.group.position.set(-0.75, 0, 0);
+    pitcher.setLook(PITCHER_LOOK);
+    pitcher.pose(P_SET);
+    g.add(pitcher.group);
+    label("PITCHER", -0.75, 2.25);
+    // bench + seated fans (authored fan parts, coloured)
+    const bench = new THREE.Mesh(
+      new THREE.BoxGeometry(2.6, 0.12, 0.55), std("#2b5cab", 0.85));
+    bench.position.set(1.15, 0.42, -0.1);
+    g.add(bench);
+    const benchBack = new THREE.Mesh(
+      new THREE.BoxGeometry(2.6, 0.5, 0.1), std("#2b5cab", 0.85));
+    benchBack.position.set(1.15, 0.72, -0.42);
+    g.add(benchBack);
+    label("FAN seated 1.32m", 1.15, 2.25);
+    loadCrowdFan().then((parts) => {
+      const shirtCols = ["#e63946", "#ffc61a", "#1d7fe0"];
+      const skinCols = ["#b97a4e", "#f2c79b", "#7c4a2d"];
+      for (let f = 0; f < 3; f++) {
+        for (const part of parts) {
+          const col = part.name === "Head" ? skinCols[f]
+            : part.name === "Lap" ? "#2b3a52"
+            : part.name === "Cap" ? "#0f766e" : shirtCols[f];
+          const mesh = new THREE.Mesh(part.geometry, std(col as string, 0.9));
+          mesh.position.set(0.35 + f * 0.8 + part.offset.x, 0.48 + part.offset.y, part.offset.z);
+          mesh.castShadow = true;
+          g.add(mesh);
+        }
+      }
+    }).catch(() => {});
+    // balls: real Ø74mm vs in-game flight ball Ø124mm, on tees
+    const ballMat = new THREE.MeshStandardMaterial({ map: ballTexture(), roughness: 0.45 });
+    const real = new THREE.Mesh(new THREE.SphereGeometry(0.037, 20, 14), ballMat);
+    real.position.set(2.75, 0.55, 0);
+    const flight = new THREE.Mesh(new THREE.SphereGeometry(0.062, 20, 14), ballMat);
+    flight.position.set(3.15, 0.55, 0);
+    g.add(real, flight);
+    label("BALL 74mm / game", 2.95, 1.05);
+    if (template.bat) {
+      const bat = template.bat.clone();
+      bat.position.set(3.65, 0, 0);
+      g.add(bat);
+      label("BAT 86cm", 3.65, 1.15);
+    }
+    if (template.glove) {
+      const glove = template.glove.clone();
+      glove.position.set(4.15, 0.35, 0);
+      g.add(glove);
+      label("GLOVE", 4.15, 1.05);
+    }
+    this.scaleLineup = g;
+    this.scene.add(g);
+  }
+
+
   resize() {
     const rect = this.renderer.domElement.getBoundingClientRect();
     this.w = Math.max(300, rect.width);
@@ -2646,8 +2878,8 @@ export class Renderer {
   draw(state: SceneState, dt: number) {
     if (this.w === 0) this.resize();
     if (dt > 0 && dt < 0.25) {
-      this.frameEmaMs = this.frameEmaMs * 0.95 + dt * 1000 * 0.05;
-      if (++this.perfFrames >= 90) {
+      this.frameEmaMs = this.frameEmaMs * 0.9 + dt * 1000 * 0.1;
+      if (++this.perfFrames >= 30) {
         this.perfFrames = 0;
         const dpr = window.devicePixelRatio || 1;
         if (this.frameEmaMs > 24 && this.pixelRatioCap > 0.8) {
@@ -2658,6 +2890,11 @@ export class Renderer {
           this.pixelRatioCap = Math.min(1.2, this.pixelRatioCap + 0.12);
           this.renderer.setPixelRatio(Math.min(this.pixelRatioCap, dpr));
           this.renderer.setSize(this.w, this.h, false);
+        }
+        if (this.frameEmaMs > 34 && this.crowdScale > 0.3) {
+          this.crowdScale = Math.max(0.3, this.crowdScale * 0.62);
+        } else if (this.frameEmaMs < 15 && this.crowdScale < 1) {
+          this.crowdScale = Math.min(1, this.crowdScale * 1.25);
         }
       }
     }
@@ -2691,7 +2928,7 @@ export class Renderer {
     const key = Object.values(state.look).join("|") + (front ? "F" : "B");
     if (key !== this.lookKey) {
       this.lookKey = key;
-      this.batter.setLook(state.look, front);
+      this.batter?.setLook(state.look);
       const tapeTex = patternTexture(state.look.tapePattern, state.look.tape, state.look.tapeAccent);
       tapeTex.repeat.set(2, 1);
       this.batGripMat.map?.dispose();
@@ -2699,13 +2936,8 @@ export class Renderer {
       this.batGripMat.color.set("#ffffff");
       this.batGripMat.needsUpdate = true;
       this.applyBatDesign(state.look);
-      if (state.look.batShape !== this.batShapeKey && this.batMesh) {
-        this.batShapeKey = state.look.batShape;
-        const profile = BAT_PROFILES[state.look.batShape] ?? BAT_PROFILES.standard as [number, number][];
-        this.batMesh.geometry.dispose();
-        this.batMesh.geometry = new THREE.LatheGeometry(
-          profile.map(([r, y]) => new THREE.Vector2(r, y)), 20);
-      }
+      // Bat shape items tint the authored bat via applyBatDesign;
+      // the model geometry itself is fixed.
       const gloveTex = patternTexture(
         state.look.glovesPattern, state.look.gloves, state.look.glovesAccent);
       gloveTex.repeat.set(2, 1);
@@ -2724,7 +2956,8 @@ export class Renderer {
     // Classic moderate, Arcade/Duel a full house. Instances were
     // scattered randomly, so showing a prefix thins evenly.
     for (const set of this.stadium.crowdMeshes) {
-      set.mesh.count = Math.round(set.total * clamp(state.crowdDensity, 0, 1));
+      set.mesh.count = Math.round(
+        set.total * clamp(state.crowdDensity, 0, 1) * this.crowdScale);
     }
     // Crowd life: shader wave always travels; cheer/jump bursts on
     // contact, board hits and hot combos, decaying smoothly.
@@ -2744,8 +2977,16 @@ export class Renderer {
     this.batterBlob.scale.setScalar(front ? 0.82 : 1);
     // Soles rest exactly on the podium top in the editor and on
     // the home dirt in play — never sunk, never floating.
-    this.batter.group.position.y = front ? PODIUM_Y : GROUND_Y;
-    this.batter.group.scale.set(BATTER_BASE * CHIBI_W * state.look.bodyW, BATTER_BASE * CHIBI_H * state.look.bodyH, BATTER_BASE * CHIBI_W * state.look.bodyW);
+    if (this.batter) {
+      this.batter.group.position.y = front ? PODIUM_Y : GROUND_Y;
+      this.batter.group.scale.set(
+        BATTER_SCALE * state.look.bodyW,
+        BATTER_SCALE * state.look.bodyH,
+        BATTER_SCALE * state.look.bodyW);
+      this.batter.group.visible = state.camera !== "captureScale";
+    }
+    if (this.pitcher) this.pitcher.group.visible = state.camera !== "captureScale";
+    if (this.scaleLineup) this.scaleLineup.visible = state.camera === "captureScale";
     // Bat flame aura by combo tier + element colour.
     const tier = state.combo >= 5 ? 3 : state.combo >= 3 ? 2 : state.combo >= 2 ? 1 : 0;
     const elem = ELEMENT_COLORS[state.element];
@@ -2768,11 +3009,11 @@ export class Renderer {
     const pKey = Object.values(state.pitcherLook).join("|");
     if (pKey !== this.pitcherLookKey) {
       this.pitcherLookKey = pKey;
-      this.pitcher.setLook(state.pitcherLook, true);
-      this.pitcher.group.scale.set(
-        PITCHER_BASE * CHIBI_W * state.pitcherLook.bodyW,
-        PITCHER_BASE * CHIBI_H * state.pitcherLook.bodyH,
-        PITCHER_BASE * CHIBI_W * state.pitcherLook.bodyW);
+      this.pitcher?.setLook(state.pitcherLook);
+      this.pitcher?.group.scale.set(
+        PITCHER_SCALE * state.pitcherLook.bodyW,
+        PITCHER_SCALE * state.pitcherLook.bodyH,
+        PITCHER_SCALE * state.pitcherLook.bodyW);
     }
     // Temporal smoothing: piecewise keyframe joins had velocity
     // discontinuities (janky delivery). Critically-damped follow —
@@ -2792,11 +3033,10 @@ export class Renderer {
       this.batGroup.visible = true;
       // Grip world must use the same body scale as the character
       // group, or gloves drift off the wrists for non-athletic builds.
-      const gl = chibiGripLocal(bPose.grip, state.batterHand);
       this.batGroup.position.set(
-        gl.x * BATTER_BASE * CHIBI_W * state.look.bodyW,
-        gl.y * BATTER_BASE * CHIBI_H * state.look.bodyH + (front ? PODIUM_Y : GROUND_Y),
-        gl.z * BATTER_BASE * CHIBI_W * state.look.bodyW,
+        bPose.grip.x * BATTER_SCALE * state.look.bodyW,
+        bPose.grip.y * BATTER_SCALE * state.look.bodyH + (front ? PODIUM_Y : GROUND_Y),
+        bPose.grip.z * BATTER_SCALE * state.look.bodyW,
       );
       // Full basis, not just up-vector alignment: +Y up the bat,
       // +Z toward the wrists (palm side), so the sculpted fingers
@@ -2815,15 +3055,15 @@ export class Renderer {
       // lead wrist), overlapping both ends so there is never a gap.
       const leadSide = bPose.lead;
       const rearSide = leadSide === "L" ? "R" : "L";
-      const palmLocalY = [0.1, 0.215];
+      const palmLocalY = [0.075, 0.19];
       const sides = [leadSide, rearSide] as ("L" | "R")[];
       this.gloveBridges.forEach((bridge, i) => {
-        const w = this.batter.wristWorld(sides[i] as "L" | "R");
+        const w = this.batter?.wristWorld(sides[i] as "L" | "R");
         if (!w) { bridge.visible = false; return; }
         const palm = new THREE.Vector3(0, palmLocalY[i] as number, 0.045)
           .applyMatrix4(new THREE.Matrix4().compose(
             this.batGroup.position, this.batGroup.quaternion,
-            new THREE.Vector3(1.32, 1.07, 1.32)));
+            new THREE.Vector3(1.07, 1.07, 1.07)));
         const forearm = w.wrist.clone().lerp(w.elbow, 0.22);
         const mid = palm.clone().add(forearm).multiplyScalar(0.5);
         const axis = forearm.clone().sub(palm);
@@ -2880,7 +3120,7 @@ export class Renderer {
         const base = state.stadium.palette.dome ? 0.55 : 0.28;
         const m = glowSprite.material as THREE.SpriteMaterial;
         m.opacity = active ? Math.min(1, base + state.floodlightFlash * 0.8) : base;
-        const gs = active ? 13 + state.floodlightFlash * 20 : 13;
+        const gs = active ? 8.5 + state.floodlightFlash * 14 : 8.5;
         glowSprite.scale.set(gs, gs, 1);
       }
     });
@@ -2933,7 +3173,11 @@ export class Renderer {
         : 1;
       // Past the plate the ball keeps travelling (bounce/roll):
       // it shrinks only slightly with distance, never drops dead.
-      const s = (0.9 + Math.min(state.pitchT, 1) * 0.85) * sizeMul *
+      // Scale audit: base ball Ø0.124 m (chibi-hero size, ~1/4 of
+      // the batter's head width). At the plate it read Ø0.22 m —
+      // 2.6x the barrel diameter. Cap the approach growth so it
+      // crosses at ~Ø0.17 m: still readable, no longer a melon.
+      const s = (0.85 + Math.min(state.pitchT, 1) * 0.55) * sizeMul *
         clamp(1 - Math.max(0, state.pitchT - 1) * 0.22, 0.78, 1);
       this.ball.scale.set(s, s, s);
       // Spin reads the pitch: curves/sliders bite sideways, the
@@ -3042,7 +3286,11 @@ export class Renderer {
         : state.pitchType === "heavyball" ? 1.35
         : state.pitchType === "moonball" ? 1.25
         : 1;
-      const s = (1.85 + clamp(state.flightBall.z / 60, 0, 1.6)) * sizeMul;
+      // THE scale bug: flight scale GREW with distance (1.85 ->
+      // 3.45), so a deep ball rendered Ø0.43 m — twice a crowd
+      // head, half a seated fan. A real ball only shrinks as it
+      // travels: start at contact size, decay toward true size.
+      const s = (1.42 - 0.47 * clamp(state.flightBall.z / 90, 0, 1)) * sizeMul;
       this.flightBallMesh.scale.set(s, s, s);
       this.flightBallMesh.rotation.x -= dt * 18;
       this.flightGlow.visible = true;
@@ -3074,7 +3322,7 @@ export class Renderer {
         (state.pitchType ? itemGlow[state.pitchType] : undefined) ??
         ELEMENT_COLORS[state.element].glow);
       this.flightGlow.position.copy(pos);
-      const gs = 0.9 + clamp(state.flightBall.z / 45, 0, 2.2);
+      const gs = 0.55 + clamp(state.flightBall.z / 60, 0, 0.55);
       this.flightGlow.scale.set(gs, gs, 1);
     } else {
       this.flightBallMesh.visible = false;
@@ -3348,6 +3596,14 @@ export class Renderer {
         cut = modeChanged;
         break;
       }
+      case "captureScale": {
+        // Model lineup at z=-7: batter, pitcher, fans, balls, bat,
+        // glove + metre ruler, all at true relative scale.
+        targetPos = V(0.2, 1.15, 2.4);
+        targetLook = V(0.2, 1.0, -5.2);
+        cut = modeChanged;
+        break;
+      }
       case "captureCrowd": {
         // Inside the outfield stands: people scale + wave/cheer read.
         const c = vis(-14, 0, 52);
@@ -3414,19 +3670,24 @@ export class Renderer {
         break;
       }
       case "flight": {
-        // Tracked balls only (edge-of-HR / big moments — App decides).
-        // ONE continuous dolly from behind the plate out to a side
-        // tracking angle, blended by ball distance: no mid-flight cut
-        // (the old z>30 broadcast cut + mismatched look/pos smoothing
-        // is what kinked the apparent arc).
+        // Tracked balls only (critical / board / pole — App decides).
+        // Broadcast ballcam from BEHIND the plate: the camera rises
+        // and pans toward the spray side but never leaves home, so
+        // field, wall and crowd are always in frame behind the ball.
+        // The old side-tracking dolly stared into empty sky and lost
+        // the ball in a blue void for seconds. Look locks onto the
+        // ball with a small lead; position only drifts.
         const b = state.flightBall ?? { x: 0, y: 4, z: 40 };
         const ballV = vis(b.x, Math.max(1.1, b.y), b.z);
-        const k = smoothstep(6, 62, b.z);
-        const side = b.x < 0 ? -1 : 1;
-        const homePos = V(0.6 + b.x * 0.03, 2.4 + b.y * 0.04, 5.4);
-        const sidePos = V(side * 26, 8.5 + b.y * 0.12, ballV.z + 15);
-        targetPos = homePos.lerp(sidePos, k);
-        targetLook = ballV.clone().add(V(0, 0.4 * (1 - k), 4 * (1 - k)));
+        const k = smoothstep(4, 70, b.z);
+        targetPos = V(
+          clamp(ballV.x * 0.22, -9, 9) * k,
+          2.7 + k * (5.5 + clamp(b.y, 0, 34) * 0.14),
+          6.2 + k * 2.2,
+        );
+        // Look slightly BELOW the ball so wall/crowd stay in the
+        // lower frame even at apex — never a void.
+        targetLook = ballV.clone().add(V(0, -1.6 * k, 0));
         break;
       }
       case "replay": {
@@ -3442,14 +3703,20 @@ export class Renderer {
         const boardV = vis(board.x, board.y, board.z);
         switch (state.replayCam) {
           case "whipSide":
-            // Side tracking dolly — fast pan travelling with the ball.
-            targetPos = V(side * 24, 7.5, (ballV?.z ?? -30) + 12);
-            targetLook = ballV ?? V(0, 6, -40);
+            // Elevated behind-plate pan travelling with the ball —
+            // wall and crowd always behind it, never sky void.
+            targetPos = V(side * 7, 9.5, 8.2);
+            targetLook = ballV
+              ? ballV.clone().add(V(0, -1.4, 0))
+              : V(0, 6, -40);
             break;
           case "lowHero":
-            // Ground-level hero: ball sails overhead toward the wall.
-            targetPos = V(side * 9, 1.5, -44);
-            targetLook = ballV ?? V(0, 10, -70);
+            // Low behind the infield: ball sails over the wall with
+            // the grandstand filling the frame behind it.
+            targetPos = V(side * 6, 2.0, -18);
+            targetLook = ballV
+              ? ballV.clone().add(V(0, -1.2, 0))
+              : V(0, 10, -70);
             break;
           case "boardFinale": {
             // Behind/above the board as it clears or smacks it.
@@ -3583,8 +3850,8 @@ export class Renderer {
       // a look that snaps while the position lags bends the ball's
       // apparent path.
       const lookK = cut || this.reducedMotion ? 1
-        : state.camera === "flight" || state.camera === "replay"
-          ? 1 - Math.pow(0.000001, Math.min(dt, 0.05))
+        : state.camera === "flight"
+          ? 1 - Math.pow(1e-9, Math.min(dt, 0.05))
           : 1 - Math.pow(0.000001, Math.min(dt, 0.05));
       this.camPos.lerp(targetPos, k);
       this.camLook.lerp(targetLook, lookK);

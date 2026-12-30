@@ -350,6 +350,9 @@ export function App() {
      *  frame sequences can be captured and judged pose by pose. */
     poseFreeze: null as {
       swingT: number; pitcherT: number; camera: CameraMode; time: number;
+      /** Frozen batted ball (logic metres) for scale-evidence frames:
+       *  ball landing among the crowd at comparable depth. */
+      flightBall: { x: number; y: number; z: number } | null;
     } | null,
   });
 
@@ -587,15 +590,11 @@ export function App() {
         cycleCompleted: e.state.lastCycleCompleted,
       });
       e.critical = critical;
-      // Fast-paced flow: the tracking camera is only for balls on the
-      // edge of a homer or big moments (critical / board / pole /
-      // wall-scraper). Ordinary hits stay on the batting camera,
-      // resolve quickly, and the next pitch comes fast.
-      e.trackBall =
-        critical.critical ||
-        result.hitsJumbotron || result.hitsFloodlight || result.hitsFoulPole ||
-        (homer && result.distanceFt < 448) ||
-        (!homer && result.distanceFt >= 352);
+      // Fast-paced flow: NO ballcam flight. A critical homer goes
+      // straight into the director replay at contact (below, once
+      // the callout fires); every other ball stays on the batting
+      // camera, resolves quickly, next pitch fast. Tap skips.
+      e.trackBall = false;
       e.pendingBonuses = critical.critical
         ? [{ label: "⚡ CRITICAL!", detail: critical.reasons[0] ?? "", points: 0 }, ...e.state.lastBonuses]
         : e.state.lastBonuses;
@@ -652,6 +651,34 @@ export function App() {
       } else {
         sfx.crowdCheer(clamp(0.2 + result.distanceFt / 700, 0.2, 0.65));
       }
+      if (critical.critical && e.mode !== "training" && !e.replayDone) {
+        // Critical shot: director replay RIGHT at the hit, like the
+        // original — no ballcam flight first. The replay re-runs
+        // the swing slow-mo, then launches the ball through its
+        // camera package. Tap skips it.
+        e.replayDone = true;
+        const pkg = pickReplayPackage(e.lastReplayPackageId);
+        e.replayPackage = pkg;
+        e.lastReplayPackageId = pkg.id;
+        setReplayInfo({
+          name: pkg.name,
+          reasons: critical.reasons,
+          tier: critical.tier,
+        });
+        e.flight = null;
+        e.trail = [];
+        e.replayT = 0;
+        e.replayShot = 0;
+        e.replayShotAt = 0;
+        e.replayLaunched = false;
+        e.replayFinalePlayed = false;
+        setReplayDist(0);
+        sfx.crowdSwell(true);
+        e.swingT = 0;
+        e.phase = "replay";
+        e.phaseT = 0;
+        setReplaying(true);
+      }
     } else {
       sfx.crowdHush(false);
       sfx.crowdGroan();
@@ -692,12 +719,14 @@ export function App() {
       afterPlay(1.5);
       return;
     }
-    if (e.phase === "flight" && !e.critical?.critical) {
-      // Tap fast-forwards an ordinary flight to its feedback card.
+    if (e.phase === "flight") {
+      // Tap skips ballcam AND the replay it would have earned —
+      // straight to the feedback card, next pitch fast.
       e.flight = null;
+      e.replayDone = true;
       setBanner(null);
       showHitCard();
-      afterPlay(1.25);
+      afterPlay(1.1);
       return;
     }
     if (e.phase !== "pitch" || !e.pitch || e.swingT >= 0 || e.pending) return;
@@ -1187,10 +1216,21 @@ export function App() {
           targetY: e.pitch?.targetY ?? 0.5,
           calledShot: s?.calledShot ?? null,
           pointing: e.time < e.pointUntil,
-          flightBall: e.flight && (e.phase === "flight" || e.phase === "replay")
-            ? { x: e.flight.x, y: e.flight.y, z: e.flight.z }
-            : null,
-          trail: e.trail,
+          flightBall: e.poseFreeze?.flightBall
+            ?? (e.flight && (e.phase === "flight" || e.phase === "replay")
+              ? { x: e.flight.x, y: e.flight.y, z: e.flight.z }
+              : null),
+          trail: e.poseFreeze?.flightBall
+            ? Array.from({ length: 24 }, (_, i) => {
+                const t = i / 23;
+                const b = e.poseFreeze?.flightBall as { x: number; y: number; z: number };
+                return {
+                  x: b.x * t,
+                  y: 1 + (b.y - 1) * t + Math.sin(t * Math.PI) * 9,
+                  z: b.z * t,
+                };
+              })
+            : e.trail,
           swingT: screenRef.current === "customize" ? e.customizeSwingT : e.swingT,
           pitcherT: e.pitcherT,
           boardFlash: e.boardFlash,
@@ -1219,8 +1259,8 @@ export function App() {
           combo: s?.streak ?? 0,
           element: elementFor(effectiveSlugger),
           crowdDensity: screenRef.current === "game" || screenRef.current === "result"
-            ? e.mode === "training" ? 0.1 : e.mode === "classic" ? 0.55 : 1
-            : screenRef.current === "customize" ? 0.16 : 0.62,
+            ? e.mode === "training" ? 0.18 : e.mode === "classic" ? 0.78 : 1
+            : screenRef.current === "customize" ? 0.25 : 0.65,
           multiCount: e.lastResult?.multiCount ?? 1,
         };
         renderer.draw(scene, rawDt);
@@ -1361,12 +1401,14 @@ export function App() {
       gripCam: (on = true) => { engine.current.gripCam = on; },
       freezePose: (opts: {
         swingT?: number; pitcherT?: number; camera?: CameraMode; time?: number;
+        flightBall?: { x: number; y: number; z: number } | null;
       } | null) => {
         engine.current.poseFreeze = opts === null ? null : {
           swingT: opts.swingT ?? -1,
           pitcherT: opts.pitcherT ?? -1,
           camera: opts.camera ?? "captureBatterSide",
           time: opts.time ?? 2.4,
+          flightBall: opts.flightBall ?? null,
         };
       },
       hint: () => specialHintRef.current,
@@ -1835,6 +1877,9 @@ export function App() {
                   ))}
                   <span className="candy-chip candy-chip-gold px-2.5 py-1 text-[10px] font-black">🎬 6 directors rotate · tap skips</span>
                 </div>
+                <p className="mt-2 text-[10px] font-bold text-[#123a7d]/60">
+                  Player model: “Baseball Player” by player.dev (CC BY 4.0) · crowd, glove &amp; bat from our Blender pipeline · tap skips ballcam &amp; replay
+                </p>
                 <h3 className="candy-ribbon mt-4 text-[13px] font-black text-white">🎯 SPECIAL BALLS ×16</h3>
                 <p className="mt-1 text-[10px] font-bold text-[#123a7d]/60">Arcade / Duel · practice any in Training · hint chip tells you live</p>
                 <div className="mt-1 grid grid-cols-2 gap-1.5 landscape:grid-cols-4">

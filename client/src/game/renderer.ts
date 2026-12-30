@@ -328,11 +328,11 @@ const B_STANCE = pose({
 // rear shoulder, hands low and loose at waist-to-chest height,
 // shoulders dropped. Nobody holds a ready stance while waiting.
 const B_IDLE = pose({
-  pelvis: V(-0.97, 0.93, 0.02), chest: V(-0.88, 1.38, 0.0), facing: 0.14, torsoTwist: 0.05,
-  footL: V(-1.0, 0, -0.29), footR: V(-0.93, 0, 0.32),
+  pelvis: V(-0.97, 0.87, 0.02), chest: V(-0.87, 1.33, 0.0), facing: 0.32, torsoTwist: 0.1,
+  footL: V(-1.0, 0, -0.32), footR: V(-0.93, 0, 0.34),
   footYawL: 1.72, footYawR: 1.58,
-  grip: V(-0.52, 0.98, 0.18), batDir: V(-0.50, 0.56, 0.58),
-  headLook: V(0.15, 0.14, -1),
+  grip: V(-0.53, 1.10, 0.20), batDir: V(-0.42, 0.72, 0.50),
+  headLook: V(0.2, 0.14, -1),
 });
 // Load/coil: hips and shoulders turn in a touch, hands drift back and
 // up slightly, front heel lifts, weight sinks into the back leg.
@@ -2258,7 +2258,7 @@ export class Renderer {
    *  denser seat grid; recovers when headroom returns. */
   // Start thinner; adaptive scaling fills the bowl back up when
   // frame headroom proves the GPU can carry the authored crowd.
-  private crowdScale = 0.3;
+  private crowdScale = 0.5;
   private weakGpu = false;
   private pixelRatioCap = 1.0;
   private perfFrames = 0;

@@ -1290,7 +1290,7 @@ export function App() {
           element: elementFor(effectiveSlugger),
           crowdDensity: screenRef.current === "game" || screenRef.current === "result"
             ? e.mode === "training" ? 0.18 : e.mode === "classic" ? 0.78 : 1
-            : screenRef.current === "customize" ? 0.25 : 0.65,
+            : screenRef.current === "customize" ? 0.25 : 0.9,
           multiCount: e.lastResult?.multiCount ?? 1,
         };
         renderer.draw(scene, rawDt);

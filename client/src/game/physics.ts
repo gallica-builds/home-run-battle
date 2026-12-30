@@ -713,14 +713,18 @@ function integrate(f: FlightState, dt: number): FlightState {
   const ax = -dragK * speed * f.vx;
   const ay = -9.81 - dragK * speed * f.vy + liftK * speed * Math.hypot(f.vx, f.vz);
   const az = -dragK * speed * f.vz;
+  const vx = f.vx + ax * dt;
+  const vy = f.vy + ay * dt;
+  const vz = f.vz + az * dt;
   return {
     ...f,
-    x: f.x + f.vx * dt,
-    y: f.y + f.vy * dt,
-    z: f.z + f.vz * dt,
-    vx: f.vx + ax * dt,
-    vy: f.vy + ay * dt,
-    vz: f.vz + az * dt,
+    // Trapezoidal position update: exact under constant
+    // acceleration, so vertical motion never gains/loses energy
+    // to the integrator (explicit Euler lagged vy by a step).
+    x: f.x + (f.vx + vx) * 0.5 * dt,
+    y: f.y + (f.vy + vy) * 0.5 * dt,
+    z: f.z + (f.vz + vz) * 0.5 * dt,
+    vx, vy, vz,
     event: null,
     eventBoardIndex: -1,
     eventFloodlightIndex: -1,

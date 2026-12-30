@@ -33,10 +33,29 @@ export interface PlayerTemplate {
   glove: THREE.Mesh | null;
 }
 
+/** GLB fetch with retries. A single failed/slow fetch used to leave
+ *  the menu with a floating bat + gloves and no batter, pitcher or
+ *  crowd (the rejected promise was cached forever and the error
+ *  swallowed). Retries back off and cache-bust; a final failure
+ *  clears the cache so a later call can try again. */
+async function loadGlb(url: string) {
+  let lastErr: unknown = null;
+  for (let attempt = 0; attempt < 8; attempt++) {
+    try {
+      const src = attempt === 0 ? url : `${url}${url.includes("?") ? "&" : "?"}retry=${attempt}`;
+      return await new GLTFLoader().loadAsync(src);
+    } catch (err) {
+      lastErr = err;
+      await new Promise((r) => setTimeout(r, Math.min(4000, 350 * 2 ** attempt)));
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error("Model failed to load");
+}
+
 let playerPromise: Promise<PlayerTemplate> | null = null;
 export function loadPlayerTemplate(): Promise<PlayerTemplate> {
   if (!playerPromise) {
-    playerPromise = new GLTFLoader().loadAsync(playerGlbUrl).then((gltf) => {
+    playerPromise = loadGlb(playerGlbUrl).then((gltf) => {
       let bat: THREE.Mesh | null = null;
       let glove: THREE.Mesh | null = null;
       const body = new THREE.Group();
@@ -52,7 +71,7 @@ export function loadPlayerTemplate(): Promise<PlayerTemplate> {
         }
       });
       return { body, bat, glove };
-    });
+    }).catch((err: unknown) => { playerPromise = null; throw err; });
   }
   return playerPromise;
 }
@@ -69,7 +88,7 @@ let fanPromise: Promise<FanPart[]> | null = null;
  *  at the shoulder so the crowd shader can raise them. */
 export function loadCrowdFan(): Promise<FanPart[]> {
   if (!fanPromise) {
-    fanPromise = new GLTFLoader().loadAsync(crowdFanGlbUrl).then((gltf) => {
+    fanPromise = loadGlb(crowdFanGlbUrl).then((gltf) => {
       const parts: FanPart[] = [];
       gltf.scene.traverse((o) => {
         if (o instanceof THREE.Mesh) {
@@ -81,7 +100,7 @@ export function loadCrowdFan(): Promise<FanPart[]> {
         }
       });
       return parts;
-    });
+    }).catch((err: unknown) => { fanPromise = null; throw err; });
   }
   return fanPromise;
 }
@@ -140,7 +159,7 @@ export class PlayerModel {
   private lookKey = "";
   readonly isPitcher: boolean;
 
-  constructor(template: PlayerTemplate, isPitcher: boolean) {
+  constructor(template: PlayerTemplate, isPitcher: boolean, plain = false) {
     this.isPitcher = isPitcher;
     const body = cloneSkinned(template.body) as THREE.Object3D;
     this.group.add(body);
@@ -177,8 +196,12 @@ export class PlayerModel {
       const m = this.materials.get(name);
       if (m) m.visible = false;
     }
-    this.splitKitAtBelt(body);
-    if (!isPitcher) this.removeBareHands(body);
+    // plain = fallback construction if the kit split / hand removal
+    // ever throws: a visible figure beats an empty plate.
+    if (!plain) {
+      this.splitKitAtBelt(body);
+      if (!isPitcher) this.removeBareHands(body);
+    }
     this.accessories = buildAccessories();
     this.bone("Head").add(this.accessories.root);
     // Sponsor chest patch + name/number back print ride the chest,

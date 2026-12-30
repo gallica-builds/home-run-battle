@@ -280,6 +280,8 @@ export function App() {
   const [pitcherUi, setPitcherUi] = useState<Pitcher>(PITCHERS[0] as Pitcher);
   const [gripUi, setGripUi] = useState(false);
   const [replayInfo, setReplayInfo] = useState<{ name: string; reasons: string[]; tier: number; exitMph: number } | null>(null);
+  /** Batter/pitcher models loaded; until then no ghost bat, just a chip. */
+  const [modelsReady, setModelsReady] = useState(false);
   // Bonuses ride on the post-play hit card (after the ball lands),
   // not a text stack over the flight.
   const showPopups = useCallback((_bonuses: Bonus[]) => { void _bonuses; }, []);
@@ -327,6 +329,8 @@ export function App() {
     floodlightFlashIndex: -1,
     trackBall: false,
     followBall: false,
+    /** Smoothed flight time dilation (no speed jumps at cam cuts). */
+    stepScaleCur: 1.45,
     landingSpot: null as { x: number; y: number; z: number } | null,
     touchdownAt: -1,
     betweenDur: 0.34,
@@ -888,6 +892,8 @@ export function App() {
     if (!canvas) return;
     const renderer = new Renderer(canvas);
     rendererRef.current = renderer;
+    renderer.onModelsReady = () => setModelsReady(true);
+    if (renderer.modelsReady) setModelsReady(true);
     renderer.resize();
     const onResize = () => renderer.resize();
     window.addEventListener("resize", onResize);
@@ -1160,6 +1166,17 @@ export function App() {
                   setReplaying(false);
                   setBanner(null);
                 }
+              }
+              // Ease time dilation between regimes (ordinary 1.45x,
+              // tracked 1x, margin slow-mo): an instant stepScale
+              // change is a visible speed jump mid-arc. Replay cuts
+              // stay instant — those are director edits, not physics.
+              if (e.phase === "flight") {
+                const k = 1 - Math.exp(-dt * 5);
+                e.stepScaleCur += (stepScale - e.stepScaleCur) * k;
+                stepScale = e.stepScaleCur;
+              } else {
+                e.stepScaleCur = stepScale;
               }
               if (e.flight) {
                 e.flight = stepFlight(e.flight, dt * stepScale, stadiumRef.current);
@@ -1980,6 +1997,11 @@ export function App() {
             <p className="candy-chip mx-auto mt-2.5 w-fit max-w-full px-3.5 py-1 text-center text-[11px] font-black leading-snug landscape:hidden">
               🎯 Drag the oval onto the ball — tap as it crosses!
             </p>
+            {!modelsReady && (
+              <p role="status" className="candy-chip candy-chip-gold mx-auto mt-2.5 w-fit max-w-full px-3.5 py-1 text-center text-[11px] font-black leading-snug landscape:mx-0">
+                ⚾ Loading players…
+              </p>
+            )}
           </div>
         )}
 

@@ -164,13 +164,25 @@ const smoothstep = (a: number, b: number, x: number) => {
 
 /** Logic metres -> three.js, with the outfield compressed toward home so
  *  the stadium reads at arcade scale. Identity inside the infield. */
+/** Radial compression curve: slope 1 at home, easing smoothly to
+ *  0.74 in the deep outfield. The old piecewise-linear version
+ *  (slope 1 inside 7 m, 0.74 outside) dropped the ball's presented
+ *  horizontal speed 26% in a single frame at r=7 while vertical
+ *  speed was untouched — the arc kinked upward feet higher than
+ *  its line, a phantom vertical acceleration. tanh keeps the
+ *  derivative continuous everywhere, so presented velocity and
+ *  acceleration are smooth through every phase of flight. */
+function visRadius(r: number): number {
+  return 0.74 * r + 0.26 * 7 * Math.tanh(r / 7);
+}
+
 function vis(x: number, y: number, z: number): THREE.Vector3 {
   const r = Math.hypot(x, z);
-  // Arcade scale cheat, stronger than before: home plate stays true, the
-  // mound pulls in so the pitcher reads, and the shell compresses so the
-  // boards/crowd fill the frame like the original instead of shrinking
-  // into a distant diorama.
-  const scale = r <= 7 ? 1 : (7 + (r - 7) * 0.74) / r;
+  // Arcade scale cheat: home plate stays true, the mound pulls in
+  // so the pitcher reads, and the shell compresses so the
+  // boards/crowd fill the frame like the original instead of
+  // shrinking into a distant diorama.
+  const scale = r < 1e-6 ? 1 : visRadius(r) / r;
   // Height is NOT compressed: the old y-squash that grew with radius
   // bent the presented arc (ball visibly kinked as it travelled).
   return new THREE.Vector3(x * scale, y, -z * scale);
@@ -181,7 +193,7 @@ function vis(x: number, y: number, z: number): THREE.Vector3 {
  *  physics size × this scale, or they render wider than the physics
  *  footprint and the ball visibly clips through their edges. */
 function visScale(r: number): number {
-  return r <= 7 ? 1 : (7 + (r - 7) * 0.74) / r;
+  return r < 1e-6 ? 1 : visRadius(r) / r;
 }
 
 function std(color: string, roughness = 0.75, metalness = 0): THREE.MeshStandardMaterial {
@@ -1381,7 +1393,12 @@ function ensureFanParts() {
   loadCrowdFan().then((parts) => {
     fanParts = parts;
     for (const w of fanWaiters.splice(0)) w();
-  }).catch(() => { fanLoading = false; });
+  }).catch(() => {
+    // Keep the waiters and try again: a failed fan fetch used to
+    // leave empty stands for the whole session.
+    fanLoading = false;
+    setTimeout(ensureFanParts, 4000);
+  });
 }
 
 /** Instanced crowd from the authored crowd-fan.glb (seated height
@@ -2601,6 +2618,11 @@ const ELEMENT_COLORS = {
 } as const;
 
 export class Renderer {
+  /** True once batter + pitcher models are in the scene. Until
+   *  then the bat/gloves stay hidden (no floating ghost bat) and
+   *  the shell shows a loading chip. */
+  modelsReady = false;
+  onModelsReady: (() => void) | null = null;
   private renderer: THREE.WebGLRenderer;
   private scene = new THREE.Scene();
   private camera: THREE.PerspectiveCamera;
@@ -2764,12 +2786,19 @@ export class Renderer {
     // Authored GLB player for batter + pitcher (same model, kit
     // recoloured per look). Loads async from the bundled asset;
     // characters appear as soon as it lands (~100 ms local).
-    loadPlayerTemplate().then((template) => {
-      this.batter = new PlayerModel(template, false);
+    const loadPlayers = () => loadPlayerTemplate().then((template) => {
+      // Construction fallback: if the kit split / hand removal ever
+      // throws on a model variant, rebuild plain rather than leave
+      // an empty plate with a floating bat.
+      const build = (isPitcher: boolean) => {
+        try { return new PlayerModel(template, isPitcher); }
+        catch { return new PlayerModel(template, isPitcher, true); }
+      };
+      this.batter = build(false);
       this.batter.group.position.y = GROUND_Y;
       this.batter.group.scale.setScalar(BATTER_SCALE);
       this.scene.add(this.batter.group);
-      this.pitcher = new PlayerModel(template, true);
+      this.pitcher = build(true);
       this.pitcher.group.position.copy(vis(0, MOUND_Y, FIELD.moundZ - 1.3));
       this.pitcher.group.scale.setScalar(PITCHER_SCALE);
       this.pitcher.setLook(PITCHER_LOOK);
@@ -2791,11 +2820,18 @@ export class Renderer {
           shapeMesh.material = this.batBarrelMat;
         }
       }
-      this.buildScaleLineup(template);
+      try { this.buildScaleLineup(template); } catch { /* capture-only */ }
       // Force look re-apply now that the models exist.
       this.lookKey = "";
       this.pitcherLookKey = "";
-    }).catch(() => { /* model failed: game still plays, no figures */ });
+      this.modelsReady = true;
+      this.onModelsReady?.();
+    }).catch(() => {
+      // loadGlb already retried with backoff; keep trying on a slow
+      // cadence instead of an empty stadium for the whole session.
+      setTimeout(loadPlayers, 5000);
+    });
+    loadPlayers();
 
     // Contact shadow blobs (ground the figures even where the shadow
     // map is soft)
@@ -3565,7 +3601,7 @@ export class Renderer {
     applyJointPose(this.pitcher, this.prevPitcherPose);
     // Anchor the bat to the grip: knob at the grip point, barrel along
     // batDir, hands stacked on the tape above it.
-    if (bPose.grip && bPose.batDir) {
+    if (bPose.grip && bPose.batDir && this.batter) {
       this.batGroup.visible = true;
       // Grip world must use the same body scale as the character
       // group, or gloves drift off the wrists for non-athletic builds.

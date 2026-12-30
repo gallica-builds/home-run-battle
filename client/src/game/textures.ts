@@ -461,20 +461,57 @@ export function patternTexture(pattern: string, base: string, accent: string): T
         }
         break;
       }
-      case "checker":
-        for (let y = 0; y < 8; y++)
-          for (let x = 0; x < 8; x++)
-            if ((x + y) % 2 === 0) c.fillRect(x * 64, y * 64, 64, 64);
-        break;
-      case "camo":
-        for (let i = 0; i < 90; i++) {
-          c.globalAlpha = 0.5 + rnd() * 0.5;
-          c.beginPath();
-          c.ellipse(rnd() * 512, rnd() * 512, 26 + rnd() * 58, 16 + rnd() * 34, rnd() * 3, 0, Math.PI * 2);
-          c.fill();
+      case "checker": {
+        // Race-flag checks with a star struck into every dark
+        // square and a pinline grid — not a bare chessboard.
+        for (let y = 0; y < 4; y++)
+          for (let x = 0; x < 4; x++)
+            if ((x + y) % 2 === 0) c.fillRect(x * 128, y * 128, 128, 128);
+        c.save(); c.fillStyle = base;
+        for (let y = 0; y < 4; y++)
+          for (let x = 0; x < 4; x++)
+            if ((x + y) % 2 === 0) drawStar(c, x * 128 + 64, y * 128 + 64, 34);
+        c.restore();
+        c.globalAlpha = 0.35; c.lineWidth = 3;
+        for (let i = 0; i <= 4; i++) {
+          c.beginPath(); c.moveTo(i * 128, 0); c.lineTo(i * 128, 512); c.stroke();
+          c.beginPath(); c.moveTo(0, i * 128); c.lineTo(512, i * 128); c.stroke();
         }
         c.globalAlpha = 1;
         break;
+      }
+      case "camo": {
+        // Layered camo: big soft blobs, mid blobs in a deepened
+        // accent, then twig strokes and star flecks on top.
+        for (let i = 0; i < 46; i++) {
+          c.globalAlpha = 0.4 + rnd() * 0.35;
+          c.beginPath();
+          c.ellipse(rnd() * 512, rnd() * 512, 52 + rnd() * 84, 30 + rnd() * 48, rnd() * 3, 0, Math.PI * 2);
+          c.fill();
+        }
+        c.globalAlpha = 1;
+        c.save(); c.fillStyle = mixHex(accent.startsWith("#") ? accent : "#1a2e05", "#000000", 0.45);
+        for (let i = 0; i < 60; i++) {
+          c.globalAlpha = 0.5 + rnd() * 0.5;
+          c.beginPath();
+          c.ellipse(rnd() * 512, rnd() * 512, 22 + rnd() * 44, 13 + rnd() * 26, rnd() * 3, 0, Math.PI * 2);
+          c.fill();
+        }
+        c.restore();
+        c.globalAlpha = 0.8; c.lineWidth = 4; c.lineCap = "round";
+        for (let i = 0; i < 26; i++) {
+          const x = rnd() * 512, y = rnd() * 512, a = rnd() * Math.PI * 2;
+          c.beginPath(); c.moveTo(x, y);
+          c.lineTo(x + Math.cos(a) * 44, y + Math.sin(a) * 44);
+          c.moveTo(x + Math.cos(a) * 22, y + Math.sin(a) * 22);
+          c.lineTo(x + Math.cos(a + 0.8) * 38, y + Math.sin(a + 0.8) * 38);
+          c.stroke();
+        }
+        c.globalAlpha = 0.55;
+        for (let i = 0; i < 10; i++) drawStar(c, rnd() * 512, rnd() * 512, 10 + rnd() * 7);
+        c.globalAlpha = 1;
+        break;
+      }
       case "flames":
         for (let i = 0; i < 9; i++) {
           const x = i * 64;
@@ -499,15 +536,26 @@ export function patternTexture(pattern: string, base: string, accent: string): T
           c.fill();
         }
         break;
-      case "leopard":
-        for (let i = 0; i < 130; i++) {
-          const x = rnd() * 512, y = rnd() * 512, r = 12 + rnd() * 20;
-          c.lineWidth = 6;
-          c.beginPath();
-          c.arc(x, y, r, rnd() * 3, rnd() * 3 + 3.6);
-          c.stroke();
+      case "leopard": {
+        // Rosettes: pale centre, broken dark ring, solid core fleck.
+        for (let i = 0; i < 74; i++) {
+          const x = rnd() * 512, y = rnd() * 512, r = 17 + rnd() * 24;
+          c.save();
+          c.globalAlpha = 0.5;
+          c.fillStyle = mixHex(base.startsWith("#") ? base : "#d97706", "#ffffff", 0.45);
+          c.beginPath(); c.ellipse(x, y, r * 0.82, r * 0.66, rnd() * 3, 0, Math.PI * 2); c.fill();
+          c.restore();
+          c.lineWidth = 7 + rnd() * 4;
+          for (let k = 0; k < 3; k++) {
+            const a0 = rnd() * Math.PI * 2;
+            c.beginPath();
+            c.ellipse(x, y, r, r * 0.78, 0, a0, a0 + 1.1 + rnd() * 0.9);
+            c.stroke();
+          }
+          c.beginPath(); c.arc(x + (rnd() - 0.5) * r, y + (rnd() - 0.5) * r * 0.7, 3.5 + rnd() * 3, 0, Math.PI * 2); c.fill();
         }
         break;
+      }
       case "stars":
         for (let i = 0; i < 42; i++) {
           const x = rnd() * 512, y = rnd() * 512, r = 13 + rnd() * 17;
@@ -599,11 +647,18 @@ export function patternTexture(pattern: string, base: string, accent: string): T
         }
         break;
       }
-      case "polka":
-        for (let y = 0; y < 6; y++) for (let x = 0; x < 6; x++) {
-          c.beginPath(); c.arc(x * 92 + (y % 2 ? 70 : 28), y * 92 + 34, 21, 0, Math.PI * 2); c.fill();
+      case "polka": {
+        // Polka party, but the dots are baseballs with seams and
+        // star confetti between them.
+        for (let y = 0; y < 4; y++) for (let x = 0; x < 4; x++) {
+          const cx = x * 128 + (y % 2 ? 96 : 32), cy = y * 128 + 64;
+          drawBallGlyph(c, cx, cy, 34, base);
+          c.globalAlpha = 0.75;
+          drawStar(c, cx + 64, cy - 44, 15);
+          c.globalAlpha = 1;
         }
         break;
+      }
       case "argyle":
         for (let y = -1; y < 5; y++) for (let x = -1; x < 5; x++) {
           c.save(); c.translate(x * 128 + (y % 2 ? 64 : 0), y * 128); c.rotate(Math.PI / 4);
@@ -620,14 +675,27 @@ export function patternTexture(pattern: string, base: string, accent: string): T
         for (let y = 42; y < 512; y += 86) c.fillRect(0, y, 512, 6);
         c.globalAlpha = 1;
         break;
-      case "waves":
-        c.lineWidth = 26;
-        for (let y = 30; y < 560; y += 74) {
+      case "waves": {
+        // Layered swell: deep band, main crest line, foam dashes.
+        for (let y = 16; y < 560; y += 104) {
+          c.globalAlpha = 0.32; c.lineWidth = 52;
           c.beginPath();
-          for (let x = 0; x <= 512; x += 16) c.lineTo(x, y + Math.sin((x / 512) * Math.PI * 4 + y) * 20);
+          for (let x = 0; x <= 512; x += 16) c.lineTo(x, y + 26 + Math.sin((x / 512) * Math.PI * 4 + y) * 22);
           c.stroke();
+          c.globalAlpha = 0.95; c.lineWidth = 24;
+          c.beginPath();
+          for (let x = 0; x <= 512; x += 16) c.lineTo(x, y + Math.sin((x / 512) * Math.PI * 4 + y) * 22);
+          c.stroke();
+          c.save(); c.strokeStyle = "#ffffff"; c.globalAlpha = 0.85; c.lineWidth = 6;
+          c.setLineDash([16, 22]);
+          c.beginPath();
+          for (let x = 0; x <= 512; x += 16) c.lineTo(x, y - 16 + Math.sin((x / 512) * Math.PI * 4 + y) * 22);
+          c.stroke();
+          c.restore();
         }
+        c.globalAlpha = 1;
         break;
+      }
       case "circuit":
         c.lineWidth = 7;
         for (let i = 0; i < 26; i++) {
@@ -645,17 +713,38 @@ export function patternTexture(pattern: string, base: string, accent: string): T
         }
         c.globalAlpha = 1;
         break;
-      case "zebra":
-        for (let i = 0; i < 11; i++) {
+      case "zebra": {
+        // Tapered, forked zebra stripes with soft shadow edges —
+        // animal print, not barcode.
+        for (let i = 0; i < 8; i++) {
+          const x = i * 72 - 18;
+          const w = 30 + ((i * 37) % 16);
+          c.globalAlpha = 0.22;
           c.beginPath();
-          const x = i * 52;
-          c.moveTo(x, 0);
-          c.bezierCurveTo(x + 34, 150, x - 26, 340, x + 16, 512);
-          c.lineTo(x + 42, 512);
-          c.bezierCurveTo(x + 4, 340, x + 58, 150, x + 30, 0);
+          c.moveTo(x + 6, -10);
+          c.bezierCurveTo(x + 44, 150, x - 16, 340, x + 26, 522);
+          c.lineTo(x + 26 + w, 522);
+          c.bezierCurveTo(x - 16 + w, 340, x + 44 + w, 150, x + 6 + w, -10);
           c.closePath(); c.fill();
+          c.globalAlpha = 1;
+          c.beginPath();
+          c.moveTo(x, -10);
+          c.bezierCurveTo(x + 38, 150, x - 22, 340, x + 20, 522);
+          c.lineTo(x + 20 + w * 0.72, 522);
+          c.bezierCurveTo(x - 22 + w * 0.8, 340, x + 38 + w, 150, x + w, -10);
+          c.closePath(); c.fill();
+          // Fork: a thin branch stripe splitting off mid-way.
+          if (i % 2 === 0) {
+            c.beginPath();
+            c.moveTo(x + w * 0.5, 210);
+            c.quadraticCurveTo(x + w + 30, 300, x + w + 34, 430);
+            c.lineTo(x + w + 18, 430);
+            c.quadraticCurveTo(x + w + 8, 310, x + w * 0.2, 240);
+            c.closePath(); c.fill();
+          }
         }
         break;
+      }
       case "galaxy":
         for (let i = 0; i < 170; i++) {
           c.globalAlpha = 0.35 + rnd() * 0.65;
@@ -976,6 +1065,21 @@ export function patternTexture(pattern: string, base: string, accent: string): T
       default:
         break;
     }
+    // Fabric finish on every design: woven cross-hatch + a soft
+    // top-light falloff, so flat colour areas read as garment
+    // cloth instead of painted plastic.
+    c.globalAlpha = 0.05;
+    c.fillStyle = "#ffffff";
+    for (let y = 0; y < 512; y += 4) c.fillRect(0, y, 512, 1.6);
+    c.fillStyle = "#000000";
+    for (let x = 0; x < 512; x += 4) c.fillRect(x, 0, 1.6, 512);
+    c.globalAlpha = 1;
+    const sheen = c.createLinearGradient(0, 0, 0, 512);
+    sheen.addColorStop(0, "rgba(255,255,255,0.10)");
+    sheen.addColorStop(0.45, "rgba(255,255,255,0)");
+    sheen.addColorStop(1, "rgba(0,0,0,0.10)");
+    c.fillStyle = sheen;
+    c.fillRect(0, 0, 512, 512);
   });
   tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
   return tex;

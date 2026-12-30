@@ -722,13 +722,23 @@ export function App() {
       e.phase = "miss";
       e.missT = e.phaseT;
       if (e.pitch) {
-        const px = e.pitch.targetX * 0.74;
-        const py = 0.55 + e.pitch.targetY * 0.8;
+        // Continue from where the ball ACTUALLY is, at the speed it
+        // is actually travelling. The old spawn reset it to the
+        // plate at a crawl, so a late swing/take (ball already past
+        // the plate) visibly replayed a few frames near the hit
+        // point. Now it just follows its arc off screen: through
+        // the plate, dirt bounce, backstop, roll.
+        const t = clamp(e.phaseT / e.pitch.flightTime, 0, 1.34);
+        const pos = pitchPosition(e.pitch, t);
+        const ahead = pitchPosition(e.pitch, Math.min(1.4, t + 0.02));
+        const dtPos = 0.02 * e.pitch.flightTime;
         e.missBall = {
-          x: px, y: py, z: 0.4,
-          vx: e.pitch.breakX * 1.6 + e.pitch.targetX * 0.4,
-          vy: -1.7 + (e.pitch.targetY - 0.5) * 1.2,
-          vz: -(6.5 + 2.5 / Math.max(0.5, e.pitch.flightTime)),
+          x: pos.x * 0.74,
+          y: 0.55 + pos.y * 0.8,
+          z: FIELD.moundZ * (1 - t) + 0.4 * t,
+          vx: ((ahead.x - pos.x) * 0.74) / dtPos,
+          vy: ((ahead.y - pos.y) * 0.8) / dtPos,
+          vz: (0.4 - FIELD.moundZ) / e.pitch.flightTime,
           age: 0,
         };
       }
@@ -1330,7 +1340,12 @@ export function App() {
             y: (e.missBall.y - 0.55) / 0.8,
             z: e.missBall.z,
           };
-        } else if (inGame && e.phase === "windup" && e.pitch) {
+        } else if (inGame && e.pitch &&
+            (e.phase === "windup" || (e.phase === "between" && !e.missBall))) {
+          // Placeholder coords only: ballInHand makes the renderer
+          // seat the ball in the pitcher's throwing hand instead of
+          // parking it floating at the release point. Between
+          // pitches he simply holds it at the set.
           pitchBall = { x: e.pitch.releaseX, y: e.pitch.releaseY, z: FIELD.moundZ - 0.4 };
         }
         const s = e.state;
@@ -1354,6 +1369,8 @@ export function App() {
           aimY: e.aimY,
           showReticle: inGame && e.phase !== "flight" && e.phase !== "replay" && e.phase !== "miss",
           pitchBall,
+          ballInHand: inGame && (e.phase === "windup" ||
+            (e.phase === "between" && !e.missBall)),
           pitchType: e.pitch?.type ?? null,
           pitchT: e.missBall && e.phase !== "pitch" && e.phase !== "windup"
             ? 1 + e.missBall.age * 0.55

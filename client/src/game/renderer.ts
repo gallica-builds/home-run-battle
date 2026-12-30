@@ -71,6 +71,9 @@ export interface SceneState {
   aimX: number; aimY: number; showReticle: boolean;
   /** Ball in zone units + z metres (logic space), or null. */
   pitchBall: { x: number; y: number; z: number } | null;
+  /** Windup: the ball rides in the pitcher's throwing hand until
+   *  release — never parked floating at the release point. */
+  ballInHand: boolean;
   pitchType: string | null;
   /** 0..1 progress of the pitch toward the plate (camera anticipation). */
   pitchT: number;
@@ -2648,6 +2651,9 @@ export class Renderer {
   private camBlend: { fromPos: THREE.Vector3; fromLook: THREE.Vector3; t: number } | null = null;
   private lastCamera: CameraMode | null = null;
   private prevPitcherPose: JointPose | null = null;
+  /** Last in-hand ball position (world): the pitch blends out of
+   *  the hand from exactly here, so release has no teleport. */
+  private handBallPos: THREE.Vector3 | null = null;
   /** Adaptive resolution: EMA of frame interval; steps pixel ratio
    *  down under sustained load, back up when there's headroom. */
   private frameEmaMs = 16;
@@ -3693,6 +3699,22 @@ export class Renderer {
       const pos = vis(m.x, m.y, state.pitchBall.z);
       const settle = smoothstep(0, 0.45, state.pitchT);
       pos.y = lerp(state.releaseYM || 2.25, pos.y, settle);
+      if (state.ballInHand && this.pitcher) {
+        // In the throwing hand through the whole delivery: seated
+        // just past the wrist along the forearm line, where the
+        // fingers wrap it. It leaves from here at release.
+        const { wrist, elbow } = this.pitcher.wristWorld(state.pitcherHand);
+        const fore = wrist.clone().sub(elbow).normalize();
+        pos.copy(wrist).addScaledVector(fore, 0.085);
+        this.handBallPos = pos.clone();
+      } else if (this.handBallPos && state.pitchT < 0.1) {
+        // First frames after release: blend from the hand's actual
+        // release point onto the pitch trajectory — no floating
+        // start, no snap to a pre-parked spot.
+        pos.lerpVectors(this.handBallPos, pos, smoothstep(0, 0.1, state.pitchT));
+      } else if (state.pitchT >= 0.1) {
+        this.handBallPos = null;
+      }
       this.ball.position.copy(pos);
       const sizeMul =
         state.pitchType === "giantball" ? 2.35
@@ -3763,7 +3785,7 @@ export class Renderer {
         targetball: "#ef4444",
       };
       const gc = state.pitchType ? glowCol[state.pitchType] : undefined;
-      this.pitchGlow.visible = !!gc;
+      this.pitchGlow.visible = !!gc && !state.ballInHand;
       if (gc) {
         const gm = this.pitchGlow.material as THREE.SpriteMaterial;
         gm.color.set(gc);
@@ -3790,7 +3812,7 @@ export class Renderer {
         decoy.rotation.x += dt * 22;
       });
       // Target ball wears its bullseye ring, facing the camera.
-      this.targetRing.visible = state.pitchType === "targetball";
+      this.targetRing.visible = state.pitchType === "targetball" && !state.ballInHand;
       if (this.targetRing.visible) {
         this.targetRing.position.copy(pos);
         this.targetRing.lookAt(this.camera.position);

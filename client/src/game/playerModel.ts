@@ -222,54 +222,64 @@ export class PlayerModel {
   }
 
   /** The GLB paints the jersey primitive down over the pelvis
-   *  (briefs under the belt) and the belt itself in the sleeve
-   *  primitive. Re-bucket triangles at the belt line (rest y≈1.09):
-   *  jersey cuts at the belt, belt + everything below is one bottom
-   *  garment in the pants design. No underwear look. */
+   *  (briefs under the belt, rest y 0.88–1.09) and the belt band
+   *  itself in the sleeve primitive (core triangles at y≈1.05).
+   *  Re-bucket those triangles into a Kit_Bottom mesh wearing the
+   *  pants design: the jersey cuts AT the belt and belt + pelvis +
+   *  pants read as one bottom garment. No underwear look.
+   *
+   *  GLTFLoader gives one single-material SkinnedMesh per primitive
+   *  (never a material array), so the split runs per primitive and
+   *  the below-belt triangles move to a sibling skinned mesh bound
+   *  to the same skeleton. The previous array-material version
+   *  silently never ran — that was the underwear screenshot. */
   private splitKitAtBelt(body: THREE.Object3D) {
+    const grey = this.materials.get("Kit_Grey");
+    if (!grey) return;
+    const bottom = grey.clone();
+    bottom.name = "Kit_Bottom";
+    this.materials.set("Kit_Bottom", bottom);
+    const meshes: THREE.SkinnedMesh[] = [];
     body.traverse((o) => {
-      if (!(o instanceof THREE.SkinnedMesh) || !Array.isArray(o.material)) return;
-      const mats = o.material as THREE.MeshStandardMaterial[];
-      const whiteIdx = mats.findIndex((m) => m.name === "Kit_White");
-      const navyIdx = mats.findIndex((m) => m.name === "Kit_Navy");
-      const greyIdx = mats.findIndex((m) => m.name === "Kit_Grey");
-      if (whiteIdx < 0 || navyIdx < 0 || greyIdx < 0) return;
-      const geo = o.geometry.clone();
-      const pos = geo.getAttribute("position");
-      const index = geo.getIndex();
-      if (!pos || !index) return;
-      const bottom = (mats[greyIdx] as THREE.MeshStandardMaterial).clone();
-      bottom.name = "Kit_Bottom";
-      this.materials.set("Kit_Bottom", bottom);
-      const bottomIdx = mats.length;
-      const buckets = new Map<number, number[]>();
-      const push = (mat: number, a: number, b: number, c: number) => {
-        const arr = buckets.get(mat) ?? [];
-        arr.push(a, b, c);
-        buckets.set(mat, arr);
-      };
-      for (const group of geo.groups) {
-        const mat = group.materialIndex ?? 0;
-        for (let i = group.start; i + 2 < group.start + group.count; i += 3) {
-          const a = index.getX(i), b = index.getX(i + 1), c = index.getX(i + 2);
-          const cy = (pos.getY(a) + pos.getY(b) + pos.getY(c)) / 3;
-          const cx = (pos.getX(a) + pos.getX(b) + pos.getX(c)) / 3;
-          const belowBelt =
-            (mat === whiteIdx && cy < 1.095) ||
-            (mat === navyIdx && cy < 1.1 && Math.abs(cx) < 0.26);
-          push(belowBelt ? bottomIdx : mat, a, b, c);
-        }
-      }
-      const merged: number[] = [];
-      geo.clearGroups();
-      for (const [mat, tris] of [...buckets.entries()].sort((x, y) => x[0] - y[0])) {
-        geo.addGroup(merged.length, tris.length, mat);
-        merged.push(...tris);
-      }
-      geo.setIndex(merged);
-      o.geometry = geo;
-      o.material = [...mats, bottom];
+      if (o instanceof THREE.SkinnedMesh && !Array.isArray(o.material)) meshes.push(o);
     });
+    for (const o of meshes) {
+      const name = (o.material as THREE.MeshStandardMaterial).name;
+      if (name !== "Kit_White" && name !== "Kit_Navy") continue;
+      const pos = o.geometry.getAttribute("position");
+      const index = o.geometry.getIndex();
+      if (!pos || !index || !o.parent) continue;
+      const above: number[] = [];
+      const below: number[] = [];
+      for (let i = 0; i + 2 < index.count; i += 3) {
+        const a = index.getX(i), b = index.getX(i + 1), c = index.getX(i + 2);
+        const cy = (pos.getY(a) + pos.getY(b) + pos.getY(c)) / 3;
+        const cx = (pos.getX(a) + pos.getX(b) + pos.getX(c)) / 3;
+        // Jersey primitive: everything under the belt top (1.09) is
+        // pelvis. Sleeve primitive: only the core belt band moves;
+        // the sleeves themselves (side triangles) stay sleeves.
+        const isBelow = name === "Kit_White"
+          ? cy < 1.09
+          : cy < 1.1 && Math.abs(cx) < 0.26;
+        (isBelow ? below : above).push(a, b, c);
+      }
+      if (below.length === 0) continue;
+      const topGeo = o.geometry.clone();
+      topGeo.clearGroups();
+      topGeo.setIndex(above);
+      o.geometry = topGeo;
+      const bottomGeo = o.geometry.clone();
+      bottomGeo.clearGroups();
+      bottomGeo.setIndex(below);
+      const bottomMesh = new THREE.SkinnedMesh(bottomGeo, bottom);
+      bottomMesh.castShadow = true;
+      bottomMesh.frustumCulled = false;
+      bottomMesh.position.copy(o.position);
+      bottomMesh.quaternion.copy(o.quaternion);
+      bottomMesh.scale.copy(o.scale);
+      bottomMesh.bind(o.skeleton, o.bindMatrix);
+      o.parent.add(bottomMesh);
+    }
   }
 
   /** Remove the batter's bare skin hands entirely: the sculpted
@@ -355,13 +365,18 @@ export class PlayerModel {
     if (face) {
       face.color.set("#ffffff").lerp(new THREE.Color(look.skin), 0.45);
     }
-    fabric("Kit_White", look.jerseyPattern, look.jersey, look.jerseyAccent, 3, 2);
-    fabric("Kit_Navy", look.sleevesPattern, look.sleeves, look.sleevesAccent, 2, 1);
-    fabric("Kit_Grey", look.pantsPattern, look.pants, look.pantsAccent, 2, 2);
+    // The GLB's kit UVs run ~16–20 units per metre (u 0–20 around
+    // the torso, v 0–14 up it), so a repeat of 3 tiled the artwork
+    // ~60×28 — every design collapsed into dense stripes ("meh").
+    // These repeats put one artwork tile across ~0.45 m of garment:
+    // the emblem reads big on the chest, one tile around a leg.
+    fabric("Kit_White", look.jerseyPattern, look.jersey, look.jerseyAccent, 0.14, 0.11);
+    fabric("Kit_Navy", look.sleevesPattern, look.sleeves, look.sleevesAccent, 0.2, 0.16);
+    fabric("Kit_Grey", look.pantsPattern, look.pants, look.pantsAccent, 0.16, 0.11);
     // Belt + pelvis are the same garment as the pants (see
     // splitKitAtBelt): one bottom piece, jersey cut at the belt.
-    fabric("Kit_Bottom", look.pantsPattern, look.pants, look.pantsAccent, 2, 2);
-    fabric("Cleat_Black", look.cleatsPattern, look.cleats, look.cleatsAccent, 1, 1);
+    fabric("Kit_Bottom", look.pantsPattern, look.pants, look.pantsAccent, 0.16, 0.11);
+    fabric("Cleat_Black", look.cleatsPattern, look.cleats, look.cleatsAccent, 0.55, 0.45);
     set("Sock_Navy", look.jerseyAccent);
     this.collarMat.color.set(look.jerseyAccent);
     set("Sole_White", look.cleatsAccent);

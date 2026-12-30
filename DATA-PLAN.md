@@ -12,7 +12,17 @@ its own actions (profile, Gold Balls, stats in `app.db`).
   modelled in Blender. Pipeline: `art/blender/build_models.py`
   (source model in `art/source/player-source.glb` in the repo).
 - `client/src/assets/crowd-fan.glb` — seated crowd fan modelled in
-  the same Blender pipeline, instanced per part.
+  the same Blender pipeline, merged into one instanced mesh per
+  LOD tier (full fan near, armless far) with per-instance colours.
+
+Customization geometry the GLB does not carry (hats, hairstyles,
+glasses, eye patches, facial hair, expressions, wristbands,
+sponsor patch, back number, bat silhouettes, tape wrap) is
+parametric, sized from the player model's own measurements, in
+`client/src/game/accessories.ts`, `playerModel.ts` and
+`renderer.ts`. The GLB's built-in cap/hair are hidden because the
+cap brim is modelled at eye level. Kit designs are canvas pattern
+textures (`textures.ts`); sponsor brands are fictional (`brands.ts`).
 
 Stadium, boards and effects are original procedural geometry in
 `client/src/game/renderer.ts`. No other third-party assets.

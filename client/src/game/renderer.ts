@@ -15,6 +15,7 @@
 // barrel sweeps through the aim oval at contact.
 
 import * as THREE from "three";
+import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { FIELD } from "./tuning";
 import { zoneToMetres } from "./physics";
 import {
@@ -94,9 +95,15 @@ export interface SceneState {
   floodlightFlash: number;
   /** Which floodlight is flashing (0..3), -1 none. */
   floodlightFlashIndex: number;
-  /** Flight camera tracks this ball (edge-of-HR / big moments only);
-   *  ordinary hits stay on the batting camera and resolve fast. */
+  /** Flight camera tracks this ball (critical homers only, after
+   *  the director replay). */
   trackBall: boolean;
+  /** Ordinary hit: batting camera pans toward the ball so the
+   *  landing spot is seen, then holds ~0.5 s before the next pitch. */
+  followBall: boolean;
+  /** Where the ball touched down (logic metres), for the landing
+   *  ring; null until touchdown. */
+  landingSpot: { x: number; y: number; z: number } | null;
   poleFlash: number;
   /** 0..1 contact flash at the plate, scaled by contact quality. */
   contactFlash: number;
@@ -1120,34 +1127,121 @@ interface CrowdPerson {
   x: number; y: number; z: number; rotY: number; scale: number;
   /** Seat angle / 360 — the wave travels around the bowl. */
   phase: number;
-  shirt: string; skin: string; cap: string; pants: string; armSkin: boolean;
+  shirt: string; accent: string; skin: string; cap: string; pants: string;
+  armSkin: boolean; hasCap: boolean;
+  /** Build variety: width/height multipliers on the fan model. */
+  width: number; height: number;
 }
-function crowdMaterial(roughness: number): THREE.MeshStandardMaterial {
-  const mat = new THREE.MeshStandardMaterial({ roughness });
+/** One merged fan geometry (all parts in a single instanced mesh):
+ *  per-vertex part id + arm pivot, per-instance colours. The old
+ *  per-part instancing was 6 parts x 3 stands = 18 draw calls and
+ *  ~2.9M triangles of standard-material shading; merged + Lambert +
+ *  a far LOD without arms keeps the same bowl at a fraction of the
+ *  cost, and the saved budget buys detail: two-tone shirts, cap vs
+ *  hair, varied builds, foam fingers and signs in the near stands. */
+function mergedFanGeometry(full: boolean): THREE.BufferGeometry {
+  const parts = (fanParts ?? []).filter((fp) =>
+    full || (fp.name !== "ArmL" && fp.name !== "ArmR"));
+  const partId: Record<string, number> = {
+    Torso: 0, Head: 1, Cap: 2, Lap: 3, ArmL: 4, ArmR: 4,
+  };
+  let vTotal = 0;
+  let iTotal = 0;
+  for (const fp of parts) {
+    vTotal += fp.geometry.attributes.position?.count ?? 0;
+    iTotal += fp.geometry.index?.count ?? 0;
+  }
+  const pos = new Float32Array(vTotal * 3);
+  const nor = new Float32Array(vTotal * 3);
+  const part = new Float32Array(vTotal);
+  const side = new Float32Array(vTotal);
+  const pivot = new Float32Array(vTotal * 3);
+  const idx = new Uint32Array(iTotal);
+  let vOff = 0;
+  let iOff = 0;
+  for (const fp of parts) {
+    const g = fp.geometry;
+    const p = g.attributes.position as THREE.BufferAttribute;
+    const n = g.attributes.normal as THREE.BufferAttribute;
+    for (let i = 0; i < p.count; i++) {
+      const x = p.getX(i) + fp.offset.x;
+      const y = p.getY(i) + fp.offset.y;
+      const z = p.getZ(i) + fp.offset.z;
+      pos.set([x, y, z], (vOff + i) * 3);
+      nor.set([n.getX(i), n.getY(i), n.getZ(i)], (vOff + i) * 3);
+      // Torso chest stripe + collar ride the accent colour.
+      let pid = partId[fp.name] ?? 0;
+      if (fp.name === "Torso" && ((y > 0.5 && y < 0.63) || y > 0.87)) pid = 5;
+      part[vOff + i] = pid;
+      side[vOff + i] = fp.name === "ArmL" ? -1 : fp.name === "ArmR" ? 1 : 0;
+      pivot.set([fp.offset.x, fp.offset.y, fp.offset.z], (vOff + i) * 3);
+    }
+    const gi = g.index as THREE.BufferAttribute;
+    for (let i = 0; i < gi.count; i++) idx[iOff + i] = gi.getX(i) + vOff;
+    vOff += p.count;
+    iOff += gi.count;
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute("normal", new THREE.BufferAttribute(nor, 3));
+  geo.setAttribute("aPart", new THREE.BufferAttribute(part, 1));
+  geo.setAttribute("aSide", new THREE.BufferAttribute(side, 1));
+  geo.setAttribute("aPivot", new THREE.BufferAttribute(pivot, 3));
+  geo.setIndex(new THREE.BufferAttribute(idx, 1));
+  return geo;
+}
+
+function crowdMaterial(): THREE.MeshLambertMaterial {
+  const mat = new THREE.MeshLambertMaterial();
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = CROWD_UNIFORMS.uTime;
     shader.uniforms.uExcite = CROWD_UNIFORMS.uExcite;
     shader.vertexShader = shader.vertexShader
       .replace("#include <common>", `#include <common>
         uniform float uTime; uniform float uExcite;
-        attribute float aPhase; attribute float aSide;`)
+        attribute float aPart; attribute float aSide;
+        attribute vec3 aPivot;
+        attribute vec3 aShirt; attribute vec3 aAccent;
+        attribute vec3 aSkin; attribute vec3 aCap; attribute vec3 aPants;
+        attribute vec3 aFlags;
+        varying vec3 vCrowdColor;`)
       .replace("#include <begin_vertex>", `#include <begin_vertex>
-        float hash = fract(sin(aPhase * 127.1) * 43758.5453);
-        float wave = pow(max(0.0, sin(uTime * 0.85 - aPhase * 6.28318)), 6.0);
+        float phase = aFlags.x;
+        float hash = fract(sin(phase * 127.1) * 43758.5453);
+        float wave = pow(max(0.0, sin(uTime * 0.85 - phase * 6.28318)), 6.0);
         float cheer = uExcite * (0.5 + 0.5 * sin(uTime * 9.0 + hash * 40.0));
+        if (aPart > 1.5 && aPart < 2.5 && aFlags.z < 0.5) {
+          // No cap: the cap shell flattens into hair.
+          transformed = mix(vec3(0.0, 1.08, 0.0), transformed, 0.8);
+          transformed.z = min(transformed.z, 0.15);
+        }
         if (abs(aSide) > 0.5) {
           float raise = clamp(0.14 + wave * 1.9 + cheer * 2.1
             + 0.1 * sin(uTime * 2.3 + hash * 40.0), 0.0, 2.75);
           float ca = cos(aSide * raise); float sa = sin(aSide * raise);
-          transformed.xy = mat2(ca, sa, -sa, ca) * transformed.xy;
-          transformed.z += sin(raise) * 0.06;
+          vec3 rel = transformed - aPivot;
+          rel.xy = mat2(ca, sa, -sa, ca) * rel.xy;
+          rel.z += sin(raise) * 0.06;
+          transformed = aPivot + rel;
         }
         transformed.y += wave * 0.09 + cheer * 0.13
-          + sin(uTime * 2.2 + hash * 40.0) * 0.012;`);
+          + sin(uTime * 2.2 + hash * 40.0) * 0.012;
+        vCrowdColor =
+          aPart < 0.5 ? aShirt :
+          aPart < 1.5 ? aSkin :
+          aPart < 2.5 ? aCap :
+          aPart < 3.5 ? aPants :
+          aPart < 4.5 ? (aFlags.y > 0.5 ? aSkin : aShirt) : aAccent;`);
+    shader.fragmentShader = shader.fragmentShader
+      .replace("#include <common>", `#include <common>
+        varying vec3 vCrowdColor;`)
+      .replace("#include <color_fragment>", `#include <color_fragment>
+        diffuseColor.rgb *= vCrowdColor;`);
   };
-  mat.customProgramCacheKey = () => "crowd-person";
+  mat.customProgramCacheKey = () => "crowd-person-merged";
   return mat;
 }
+
 let fanParts: FanPart[] | null = null;
 let fanLoading = false;
 const fanWaiters: (() => void)[] = [];
@@ -1160,10 +1254,12 @@ function ensureFanParts() {
   }).catch(() => { fanLoading = false; });
 }
 
-/** Instanced crowd from the authored crowd-fan.glb parts (Torso /
- *  Head / Cap / Lap / ArmL / ArmR — seated height ~1.32 m at scale
- *  1, true scale next to the 1.88 m player). Parts load async; the
- *  meshes register into the stadium when they arrive. */
+/** Instanced crowd from the authored crowd-fan.glb (seated height
+ *  ~1.32 m at scale 1, true scale next to the 1.88 m player).
+ *  Near fans get the full merged fan; far fans drop the arms (the
+ *  wave still bobs the body). Near stands also get foam fingers
+ *  and signs on a shuffled subset. Parts load async; the meshes
+ *  register into the stadium when they arrive. */
 function makeCrowd(
   people: CrowdPerson[],
   register: (sets: { mesh: THREE.InstancedMesh; total: number }[]) => void,
@@ -1171,47 +1267,143 @@ function makeCrowd(
   ensureFanParts();
   const build = () => {
     if (!fanParts) return;
-    const n = people.length;
-    const colorOf: Record<string, (p: CrowdPerson) => string> = {
-      Torso: (p) => p.shirt,
-      Head: (p) => p.skin,
-      Cap: (p) => p.cap,
-      Lap: (p) => p.pants,
-      ArmL: (p) => (p.armSkin ? p.skin : p.shirt),
-      ArmR: (p) => (p.armSkin ? p.skin : p.shirt),
-    };
-    const sets = fanParts.map((fp) => {
-      const geo = fp.geometry.clone();
-      const side = fp.name === "ArmL" ? -1 : fp.name === "ArmR" ? 1 : 0;
-      const mesh = new THREE.InstancedMesh(geo, crowdMaterial(0.9), n);
-      const phases = new Float32Array(n);
-      const sides = new Float32Array(n);
-      const dummy = new THREE.Object3D();
-      const color = new THREE.Color();
-      const pick = colorOf[fp.name] ?? ((p: CrowdPerson) => p.shirt);
-      people.forEach((person, i) => {
+    const near = people.filter((p) => Math.hypot(p.x, p.z) < 74);
+    const far = people.filter((p) => Math.hypot(p.x, p.z) >= 74);
+    const sets: { mesh: THREE.InstancedMesh; total: number }[] = [];
+    const dummy = new THREE.Object3D();
+    const color = new THREE.Color();
+    const crowdMesh = (group: CrowdPerson[], full: boolean) => {
+      if (group.length === 0) return;
+      const geo = mergedFanGeometry(full);
+      const n = group.length;
+      const cols = {
+        aShirt: new Float32Array(n * 3), aAccent: new Float32Array(n * 3),
+        aSkin: new Float32Array(n * 3), aCap: new Float32Array(n * 3),
+        aPants: new Float32Array(n * 3), aFlags: new Float32Array(n * 3),
+      };
+      const mesh = new THREE.InstancedMesh(geo, crowdMaterial(), n);
+      group.forEach((person, i) => {
         dummy.position.set(person.x, person.y, person.z);
         dummy.rotation.set(0, person.rotY, 0);
+        dummy.scale.set(
+          person.scale * person.width, person.scale * person.height,
+          person.scale);
+        dummy.updateMatrix();
+        mesh.setMatrixAt(i, dummy.matrix);
+        const put = (arr: Float32Array, hex: string) => {
+          color.set(hex);
+          arr.set([color.r, color.g, color.b], i * 3);
+        };
+        put(cols.aShirt, person.shirt);
+        put(cols.aAccent, person.accent);
+        put(cols.aSkin, person.skin);
+        put(cols.aCap, person.cap);
+        put(cols.aPants, person.pants);
+        cols.aFlags.set(
+          [person.phase, person.armSkin ? 1 : 0, person.hasCap ? 1 : 0], i * 3);
+      });
+      for (const [name, arr] of Object.entries(cols)) {
+        geo.setAttribute(name, new THREE.InstancedBufferAttribute(arr, 3));
+      }
+      mesh.instanceMatrix.needsUpdate = true;
+      mesh.frustumCulled = false;
+      sets.push({ mesh, total: n });
+    };
+    crowdMesh(near, true);
+    crowdMesh(far, false);
+    // Foam fingers + signs: near-stand detail, one instanced mesh
+    // each, bobbing with the wave phase of their owner.
+    const foamOwners = near.filter((_, i) => i % 13 === 0);
+    if (foamOwners.length > 0) {
+      const palm = new THREE.BoxGeometry(0.17, 0.24, 0.055);
+      const finger = new THREE.BoxGeometry(0.075, 0.24, 0.055);
+      finger.translate(0.03, 0.22, 0);
+      const thumb = new THREE.BoxGeometry(0.06, 0.13, 0.055);
+      thumb.translate(-0.11, 0.02, 0);
+      const geo = mergeGeometries([palm, finger, thumb]) as THREE.BufferGeometry;
+      const phases = new Float32Array(foamOwners.length);
+      const mesh = new THREE.InstancedMesh(
+        geo, new THREE.MeshLambertMaterial(), foamOwners.length);
+      const foamCols = ["#ffc61a", "#e63946", "#38b6ff", "#ff7ad9", "#5ee06e"];
+      foamOwners.forEach((person, i) => {
+        const sideOff = 0.34 * person.scale;
+        dummy.position.set(
+          person.x + Math.cos(person.rotY) * sideOff,
+          person.y + 1.42 * person.scale,
+          person.z - Math.sin(person.rotY) * sideOff);
+        dummy.rotation.set(-0.15, person.rotY, 0.18);
         dummy.scale.setScalar(person.scale);
         dummy.updateMatrix();
-        const m = new THREE.Matrix4().makeTranslation(
-          fp.offset.x, fp.offset.y, fp.offset.z);
-        mesh.setMatrixAt(i, dummy.matrix.clone().multiply(m));
-        mesh.setColorAt(i, color.set(pick(person)));
+        mesh.setMatrixAt(i, dummy.matrix);
+        mesh.setColorAt(i, color.set(foamCols[i % foamCols.length] as string));
         phases[i] = person.phase;
-        sides[i] = side;
       });
       geo.setAttribute("aPhase", new THREE.InstancedBufferAttribute(phases, 1));
-      geo.setAttribute("aSide", new THREE.InstancedBufferAttribute(sides, 1));
+      bobMaterial(mesh.material as THREE.MeshLambertMaterial);
       mesh.instanceMatrix.needsUpdate = true;
       if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
       mesh.frustumCulled = false;
-      return { mesh, total: n };
-    });
+      sets.push({ mesh, total: foamOwners.length });
+    }
+    const signOwners = near.filter((_, i) => i % 29 === 7);
+    if (signOwners.length > 0) {
+      const tex = canvasTexture(256, 160, (c) => {
+        c.fillStyle = "#fffaf0";
+        c.fillRect(0, 0, 256, 160);
+        c.strokeStyle = "#0b2a5e"; c.lineWidth = 10;
+        c.strokeRect(6, 6, 244, 148);
+        c.fillStyle = "#e0321c";
+        c.font = "900 52px system-ui, sans-serif";
+        c.textAlign = "center";
+        c.fillText("GO!", 128, 66);
+        c.fillStyle = "#0b2a5e";
+        c.font = "900 34px system-ui, sans-serif";
+        c.fillText("SLUGGERS", 128, 118);
+      });
+      const geo = new THREE.PlaneGeometry(0.62, 0.39);
+      const phases = new Float32Array(signOwners.length);
+      const mesh = new THREE.InstancedMesh(
+        geo,
+        new THREE.MeshLambertMaterial({ map: tex, side: THREE.DoubleSide }),
+        signOwners.length);
+      signOwners.forEach((person, i) => {
+        dummy.position.set(
+          person.x, person.y + 1.58 * person.scale, person.z);
+        dummy.rotation.set(-0.1, person.rotY, 0);
+        dummy.scale.setScalar(person.scale);
+        dummy.updateMatrix();
+        mesh.setMatrixAt(i, dummy.matrix);
+        phases[i] = person.phase;
+      });
+      geo.setAttribute("aPhase", new THREE.InstancedBufferAttribute(phases, 1));
+      bobMaterial(mesh.material as THREE.MeshLambertMaterial);
+      mesh.instanceMatrix.needsUpdate = true;
+      mesh.frustumCulled = false;
+      sets.push({ mesh, total: signOwners.length });
+    }
     register(sets);
   };
   if (fanParts) build();
   else fanWaiters.push(build);
+}
+
+/** Wave/cheer bob for foam fingers and signs (aPhase per instance). */
+function bobMaterial(mat: THREE.MeshLambertMaterial) {
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uTime = CROWD_UNIFORMS.uTime;
+    shader.uniforms.uExcite = CROWD_UNIFORMS.uExcite;
+    shader.vertexShader = shader.vertexShader
+      .replace("#include <common>", `#include <common>
+        uniform float uTime; uniform float uExcite;
+        attribute float aPhase;`)
+      .replace("#include <begin_vertex>", `#include <begin_vertex>
+        float hash = fract(sin(aPhase * 127.1) * 43758.5453);
+        float wave = pow(max(0.0, sin(uTime * 0.85 - aPhase * 6.28318)), 6.0);
+        transformed.y += wave * 0.16 + uExcite * 0.12
+          + sin(uTime * 2.6 + hash * 40.0) * 0.03;
+        transformed.x += sin(uTime * 2.1 + hash * 40.0) * 0.02;`);
+  };
+  mat.customProgramCacheKey = () => "crowd-bob";
 }
 
 function buildStadium(cfg: StadiumConfig): Stadium {
@@ -1516,14 +1708,22 @@ function buildStadium(cfg: StadiumConfig): Stadium {
   const pick = (arr: string[]) => arr[Math.floor(rnd() * arr.length)] as string;
   const person = (
     pos: THREE.Vector3, deckY: number, rotY: number, deg: number,
-  ): CrowdPerson => ({
-    x: pos.x, y: deckY + 0.12, z: pos.z, rotY,
-    scale: rnd() < 0.08 ? 0.78 + rnd() * 0.08 : 0.98 + rnd() * 0.2,
-    phase: deg / 360,
-    shirt: pick(crowdColors), skin: pick(skinTones),
-    cap: rnd() < 0.55 ? pick(capColors) : pick(hairColors),
-    pants: pick(pantsColors), armSkin: rnd() < 0.55,
-  });
+  ): CrowdPerson => {
+    const shirt = pick(crowdColors);
+    const hasCap = rnd() < 0.55;
+    return {
+      x: pos.x, y: deckY + 0.12, z: pos.z, rotY,
+      scale: rnd() < 0.08 ? 0.78 + rnd() * 0.08 : 0.98 + rnd() * 0.2,
+      phase: deg / 360,
+      shirt,
+      // Two-tone shirts on about half the bowl; the rest solid.
+      accent: rnd() < 0.5 ? pick(crowdColors) : shirt,
+      skin: pick(skinTones),
+      cap: hasCap ? pick(capColors) : pick(hairColors),
+      pants: pick(pantsColors), armSkin: rnd() < 0.55, hasCap,
+      width: 0.88 + rnd() * 0.32, height: 0.92 + rnd() * 0.16,
+    };
+  };
   seed = 1234;
   const outfieldPeople: CrowdPerson[] = [];
   for (let tier = 0; tier < GRANDSTAND.tiers; tier++) {
@@ -2169,6 +2369,73 @@ function buildStadium(cfg: StadiumConfig): Stadium {
     }
   }
 
+  // Static merge: hundreds of small dressing meshes (bunting,
+  // benches, bulbs, dugouts, trees) collapse into one mesh per
+  // material. Dynamic pieces stay out: boards (rotating ads),
+  // foul poles + floodlight lamps (hit flash), instanced crowd,
+  // sprites and the sky shader.
+  {
+    group.updateMatrixWorld(true);
+    const dynamicMats = new Set<THREE.Material>([
+      ...poleMats, ...floodlightMats,
+    ]);
+    const boardTextures = new Set(boards.map((b) => b.texture));
+    const buckets = new Map<string, {
+      mat: THREE.Material; geos: THREE.BufferGeometry[];
+      meshes: THREE.Mesh[]; receive: boolean; cast: boolean;
+    }>();
+    group.traverse((o) => {
+      if (!(o instanceof THREE.Mesh) || o instanceof THREE.InstancedMesh) return;
+      const mat = o.material as THREE.Material;
+      if (Array.isArray(mat) || dynamicMats.has(mat)) return;
+      const stdMat = mat as THREE.MeshStandardMaterial;
+      if (stdMat.map && boardTextures.has(stdMat.map as THREE.CanvasTexture)) return;
+      if ((mat as THREE.ShaderMaterial).isShaderMaterial) return;
+      const key = [
+        mat.type, stdMat.color?.getHexString() ?? "",
+        stdMat.map?.uuid ?? "", stdMat.roughness ?? "",
+        stdMat.metalness ?? "", stdMat.emissive?.getHexString() ?? "",
+        mat.transparent ? "t" : "", mat.opacity, mat.side,
+        (mat as THREE.MeshBasicMaterial).blending ?? "",
+      ].join("|");
+      let bucket = buckets.get(key);
+      if (!bucket) {
+        bucket = { mat, geos: [], meshes: [], receive: false, cast: false };
+        buckets.set(key, bucket);
+      }
+      const geo = o.geometry.clone();
+      for (const name of Object.keys(geo.attributes)) {
+        if (name !== "position" && name !== "normal" && name !== "uv") {
+          geo.deleteAttribute(name);
+        }
+      }
+      if (!geo.attributes.uv) {
+        const count = geo.attributes.position?.count ?? 0;
+        geo.setAttribute("uv", new THREE.BufferAttribute(new Float32Array(count * 2), 2));
+      }
+      if (!geo.index) {
+        const count = geo.attributes.position?.count ?? 0;
+        geo.setIndex(Array.from({ length: count }, (_, i) => i));
+      }
+      geo.applyMatrix4(o.matrixWorld);
+      bucket.geos.push(geo);
+      bucket.meshes.push(o);
+      bucket.receive = bucket.receive || o.receiveShadow;
+      bucket.cast = bucket.cast || o.castShadow;
+    });
+    for (const bucket of buckets.values()) {
+      if (bucket.meshes.length < 2) continue;
+      const merged = mergeGeometries(bucket.geos, false);
+      if (!merged) continue;
+      const mesh = new THREE.Mesh(merged, bucket.mat);
+      mesh.receiveShadow = bucket.receive;
+      mesh.castShadow = bucket.cast;
+      mesh.frustumCulled = false;
+      for (const old of bucket.meshes) old.parent?.remove(old);
+      group.add(mesh);
+    }
+  }
+
   return { group, boards, poleMats, crowdMeshes: crowdSets, floodlightMats, floodlightGlows };
 }
 
@@ -2181,7 +2448,8 @@ const PITCHER_LOOK: Look = {
   jersey: "#a31f2d", jerseyAccent: "#f8fafc", jerseyPattern: "pinstripe",
   pants: "#e8ecf2", pantsAccent: "#a31f2d", pantsPattern: "pinstripe",
   cleats: "#1c1c22", cleatsAccent: "#f8fafc", cleatsPattern: "stripe",
-  glasses: "glasses-none", eyePatch: "patch-none",
+  glasses: "glasses-none", glassesColor: "#111827",
+  eyePatch: "patch-none", eyePatchColor: "#111827", eyePatchAccent: "#f8fafc",
   helmet: "#a31f2d", helmetAccent: "#f8fafc", helmetPattern: "stripe",
   bat: "#c98a4b", batAccent: "#8a5a2b", batPattern: "woodgrain",
   gloves: "#a31f2d", glovesAccent: "#f8fafc", glovesPattern: "stripe",
@@ -2221,7 +2489,10 @@ export class Renderer {
   private batterBlob: THREE.Mesh;
   private batBarrelMat = std("#c98a4b", 0.42);
   private batGripMat = std("#8a5a2b", 0.85);
-  private gloveMat = new THREE.MeshStandardMaterial({ roughness: 0.8 });
+  private batAuthored: THREE.Mesh | null = null;
+  private batShapes = new Map<string, THREE.Mesh>();
+  private tapeWrap: THREE.Mesh | null = null;
+  private landingRing: THREE.Mesh | null = null;
   private gloveAccentMat = new THREE.MeshStandardMaterial({ roughness: 0.75 });
   private gloveSolidMat = new THREE.MeshStandardMaterial({ roughness: 0.82 });
   private gloveShadeMat = new THREE.MeshStandardMaterial({ roughness: 0.88 });
@@ -2256,12 +2527,24 @@ export class Renderer {
   /** Adaptive crowd factor (1 = full bowl): thins instanced fans on
    *  slow GPUs / software rendering so frame rate survives the
    *  denser seat grid; recovers when headroom returns. */
-  // Start thinner; adaptive scaling fills the bowl back up when
-  // frame headroom proves the GPU can carry the authored crowd.
-  private crowdScale = 0.5;
+  // Start near-full on capable GPUs; adaptive scaling thins the
+  // bowl / resolution only under sustained load and recovers when
+  // headroom returns. (Thresholds are vsync-aware: at 60 Hz the
+  // frame interval can never read below ~16.7 ms, so the old
+  // "<13.5 ms to recover" rule meant quality never came back.)
+  private crowdScale = 0.85;
   private weakGpu = false;
-  private pixelRatioCap = 1.0;
+  private pixelRatioCap = 1.25;
   private perfFrames = 0;
+  /** Playtest capture: pin crowd density / resolution so frame
+   *  sequences judge full quality even on software WebGL. */
+  captureQuality(crowdScale: number, pixelRatioCap: number) {
+    this.crowdScale = crowdScale;
+    this.pixelRatioCap = pixelRatioCap;
+    this.renderer.setPixelRatio(
+      Math.min(pixelRatioCap, window.devicePixelRatio || 1));
+    if (this.w > 0) this.renderer.setSize(this.w, this.h, false);
+  }
   perf() {
     const info = this.renderer.info;
     return {
@@ -2305,7 +2588,7 @@ export class Renderer {
     // frame headroom appears.
     if (this.weakGpu) {
       this.pixelRatioCap = 0.5;
-      this.crowdScale = 0.1;
+      this.crowdScale = 0.2;
     }
     this.renderer.shadowMap.enabled = !this.weakGpu;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
@@ -2367,7 +2650,11 @@ export class Renderer {
           return c;
         }) as THREE.Material[];
         if (batMesh.material.length === 1) batMesh.material = batMesh.material[0] as THREE.Material;
+        this.batAuthored = batMesh;
         this.batGroup.add(batMesh);
+        for (const shapeMesh of this.batShapes.values()) {
+          shapeMesh.material = this.batBarrelMat;
+        }
       }
       this.buildScaleLineup(template);
       // Force look re-apply now that the models exist.
@@ -2657,7 +2944,54 @@ export class Renderer {
     };
     this.batGroup.add(buildHand(0.075, true)); // lead, right above the knob
     this.batGroup.add(buildHand(0.19, false)); // rear, stacked on top
+    // Tape wrap: a real sleeve over the handle (the tape item used
+    // to texture a material no mesh used, so tape was invisible).
+    this.tapeWrap = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.0195, 0.0205, 0.31, 18), this.batGripMat);
+    this.tapeWrap.position.y = 0.145;
+    this.tapeWrap.castShadow = true;
+    this.batGroup.add(this.tapeWrap);
+    // Bat silhouettes: shape items swap the whole profile, not
+    // just the barrel tint. Lathe profiles (radius, height) with
+    // the grip zone shared so hands/tape always wrap the handle;
+    // "standard" keeps the authored GLB bat.
+    const profiles: Record<string, [number, number][]> = {
+      torpedo: [[0.001, 0], [0.027, 0.004], [0.027, 0.02], [0.0155, 0.045],
+        [0.0155, 0.3], [0.026, 0.42], [0.043, 0.54], [0.04, 0.66],
+        [0.028, 0.8], [0.012, 0.855], [0.001, 0.86]],
+      axe: [[0.001, 0], [0.036, 0.002], [0.034, 0.028], [0.017, 0.06],
+        [0.017, 0.32], [0.024, 0.46], [0.037, 0.6], [0.037, 0.82],
+        [0.03, 0.855], [0.001, 0.86]],
+      fungo: [[0.001, 0], [0.022, 0.004], [0.013, 0.04], [0.013, 0.5],
+        [0.018, 0.68], [0.025, 0.84], [0.023, 0.93], [0.001, 0.95]],
+      bottle: [[0.001, 0], [0.028, 0.004], [0.016, 0.045], [0.016, 0.3],
+        [0.03, 0.44], [0.051, 0.56], [0.051, 0.78], [0.036, 0.845],
+        [0.001, 0.86]],
+      skinny: [[0.001, 0], [0.02, 0.004], [0.0125, 0.04], [0.0125, 0.42],
+        [0.019, 0.62], [0.027, 0.78], [0.024, 0.88], [0.001, 0.9]],
+    };
+    for (const [shape, pts] of Object.entries(profiles)) {
+      const geo = new THREE.LatheGeometry(
+        pts.map(([r, y]) => new THREE.Vector2(r, y)), 26);
+      const mesh = new THREE.Mesh(geo, this.batBarrelMat);
+      if (shape === "axe") mesh.scale.z = 0.8; // oval barrel
+      mesh.castShadow = true;
+      mesh.frustumCulled = false;
+      mesh.visible = false;
+      this.batShapes.set(shape, mesh);
+      this.batGroup.add(mesh);
+    }
     this.batGroup.scale.set(1.07, 1.07, 1.07);
+    // Landing ring: pulses where the ball touched down so the
+    // result reads at a glance during the 0.5 s hold.
+    this.landingRing = new THREE.Mesh(
+      new THREE.TorusGeometry(1, 0.07, 10, 40),
+      new THREE.MeshBasicMaterial({
+        color: "#ffd23e", transparent: true, opacity: 0, depthWrite: false,
+      }));
+    this.landingRing.rotation.x = -Math.PI / 2;
+    this.landingRing.visible = false;
+    this.scene.add(this.landingRing);
     this.scene.add(this.batGroup);
     // Glove-to-wrist bridges: tapered cuffs stretched every frame
     // from each sculpted glove's palm to the actual wrist/forearm,
@@ -2882,22 +3216,27 @@ export class Renderer {
       // frames exceed 250 ms and dropping them meant adaptive
       // quality never engaged at all.
       this.frameEmaMs = this.frameEmaMs * 0.9 + Math.min(dt, 0.5) * 1000 * 0.1;
-      if (++this.perfFrames >= 30) {
+      if (++this.perfFrames >= 24) {
         this.perfFrames = 0;
         const dpr = window.devicePixelRatio || 1;
-        if (this.frameEmaMs > 24 && this.pixelRatioCap > 0.45) {
-          this.pixelRatioCap = Math.max(0.45, this.pixelRatioCap - 0.18);
+        // Vsync-aware: a healthy 60 Hz frame reads ~16.7 ms, so
+        // "recover" means holding that, not beating it. Resolution
+        // is the first lever down and the last one back up; crowd
+        // density only thins under real distress.
+        if (this.frameEmaMs > 21 && this.pixelRatioCap > 0.5) {
+          this.pixelRatioCap = Math.max(0.5, this.pixelRatioCap - 0.22);
           this.renderer.setPixelRatio(Math.min(this.pixelRatioCap, dpr));
           this.renderer.setSize(this.w, this.h, false);
-        } else if (this.frameEmaMs < 13.5 && this.pixelRatioCap < 1.0) {
-          this.pixelRatioCap = Math.min(1.0, this.pixelRatioCap + 0.12);
+        } else if (this.frameEmaMs < 17.4 && this.pixelRatioCap < 1.75
+          && this.crowdScale >= 0.99) {
+          this.pixelRatioCap = Math.min(1.75, this.pixelRatioCap + 0.15);
           this.renderer.setPixelRatio(Math.min(this.pixelRatioCap, dpr));
           this.renderer.setSize(this.w, this.h, false);
         }
-        if (this.frameEmaMs > 34 && this.crowdScale > 0.08) {
-          this.crowdScale = Math.max(0.08, this.crowdScale * 0.62);
-        } else if (this.frameEmaMs < 15 && this.crowdScale < 1) {
-          this.crowdScale = Math.min(1, this.crowdScale * 1.25);
+        if (this.frameEmaMs > 27 && this.crowdScale > 0.1) {
+          this.crowdScale = Math.max(0.1, this.crowdScale * 0.66);
+        } else if (this.frameEmaMs < 17.8 && this.crowdScale < 1) {
+          this.crowdScale = Math.min(1, this.crowdScale * 1.3);
         }
       }
     }
@@ -2932,29 +3271,55 @@ export class Renderer {
     if (key !== this.lookKey) {
       this.lookKey = key;
       this.batter?.setLook(state.look);
-      const tapeTex = patternTexture(state.look.tapePattern, state.look.tape, state.look.tapeAccent);
+      const tapeTex = patternTexture(
+        state.look.tapePattern === "solid" ? "trim" : state.look.tapePattern,
+        state.look.tape, state.look.tapeAccent);
       tapeTex.repeat.set(2, 1);
       this.batGripMat.map?.dispose();
       this.batGripMat.map = tapeTex;
       this.batGripMat.color.set("#ffffff");
       this.batGripMat.needsUpdate = true;
       this.applyBatDesign(state.look);
-      // Bat shape items tint the authored bat via applyBatDesign;
-      // the model geometry itself is fixed.
-      const gloveTex = patternTexture(
-        state.look.glovesPattern, state.look.gloves, state.look.glovesAccent);
-      gloveTex.repeat.set(2, 1);
-      this.gloveMat.map?.dispose();
-      this.gloveMat.map = gloveTex;
-      this.gloveMat.color.set("#ffffff");
-      this.gloveMat.needsUpdate = true;
+      // Bat shape items swap the silhouette; standard keeps the
+      // authored GLB bat.
+      const shape = state.look.batShape;
+      if (this.batAuthored) this.batAuthored.visible = !this.batShapes.has(shape);
+      for (const [id, mesh] of this.batShapes) mesh.visible = id === shape;
+      // Glove design texture on the sculpted gloves themselves
+      // (it used to land on a material no glove mesh used).
+      const gloveBase = state.look.gloves === "transparent" ? "#f8fafc" : state.look.gloves;
+      this.gloveSolidMat.map?.dispose();
+      if (state.look.glovesPattern) {
+        const gloveTex = patternTexture(
+          state.look.glovesPattern === "solid" ? "trim" : state.look.glovesPattern,
+          gloveBase, state.look.glovesAccent);
+        gloveTex.repeat.set(2, 1);
+        this.gloveSolidMat.map = gloveTex;
+        this.gloveSolidMat.color.set("#ffffff");
+      } else {
+        this.gloveSolidMat.map = null;
+        this.gloveSolidMat.color.set(gloveBase);
+      }
+      this.gloveSolidMat.needsUpdate = true;
       this.gloveAccentMat.color.set(state.look.glovesAccent);
-      this.gloveSolidMat.color.set(state.look.gloves === "transparent" ? "#f8fafc" : state.look.gloves);
       this.gloveShadeMat.color.set(state.look.gloves === "transparent" ? "#cbd5e1" : state.look.gloves)
         .multiplyScalar(0.68);
       this.gloveAccentMat.needsUpdate = true;
     }
 
+    // Landing ring pulse at the touchdown spot.
+    if (this.landingRing) {
+      const spot = state.landingSpot;
+      this.landingRing.visible = !!spot;
+      if (spot) {
+        const p = vis(spot.x, spot.y, spot.z);
+        this.landingRing.position.set(p.x, Math.max(0.06, p.y + 0.05), p.z);
+        const pulse = 1 + Math.sin(state.time * 7) * 0.18;
+        const r = clamp(0.9 + Math.hypot(spot.x, spot.z) * 0.012, 0.9, 2.4);
+        this.landingRing.scale.set(r * pulse, r * pulse, 1);
+        (this.landingRing.material as THREE.MeshBasicMaterial).opacity = 0.85;
+      }
+    }
     // Crowd density by mode: Training is a sparse practice park,
     // Classic moderate, Arcade/Duel a full house. Instances were
     // scattered randomly, so showing a prefix thins evenly.
@@ -3660,15 +4025,18 @@ export class Renderer {
         // preset) levels the camera at head height instead of
         // staring down at the crown.
         const zoomK = clamp((zoom - 1) / 1.6, 0, 1);
-        const lookY = (portrait ? -0.3 : 0.42) + zoomK * 1.3 + panY;
-        const camY = 1.45 + zoomK * 0.35 + panY + Math.sin(polar) * dist * 0.72;
+        const lookY = (portrait ? -0.42 : 0.5) + zoomK * 1.85 + panY;
+        const camY = 1.45 + zoomK * 0.55 + panY + Math.sin(polar) * dist * 0.72;
         const horiz = Math.cos(polar);
+        // Landscape: controls own the right half, so frame the
+        // slugger in the left half by looking right of him.
+        const frameShift = portrait ? 0 : 0.85 / zoom;
         targetPos = V(
-          cx + (ox * Math.cos(ang) + oz * Math.sin(ang)) * horiz + panX,
+          cx + frameShift + (ox * Math.cos(ang) + oz * Math.sin(ang)) * horiz + panX,
           camY,
           (-ox * Math.sin(ang) + oz * Math.cos(ang)) * horiz,
         );
-        targetLook = V(cx + panX, lookY, 0);
+        targetLook = V(cx + frameShift + panX, lookY, 0);
         cut = modeChanged;
         break;
       }
@@ -3816,6 +4184,26 @@ export class Renderer {
           (portrait ? 4.5 : 4.35) - push,
         );
         targetLook = V(bs * (portrait ? 0.2 : 0.3) + state.aimX * 0.2, portrait ? 0.72 : 0.6, -15);
+        if (state.followBall && state.flightBall) {
+          // Ordinary hit: the batting camera turns with the ball
+          // and settles on the landing spot, so the result is seen
+          // without a replay. Pan amount follows ball travel; the
+          // look leads the ball slightly and drops to the turf /
+          // seats as it comes down. Smoothing below does the ease.
+          const b = state.flightBall;
+          const ballV = vis(b.x, Math.max(0.7, b.y), b.z);
+          const k = smoothstep(2, 46, Math.hypot(b.x, b.z));
+          const landV = state.landingSpot
+            ? vis(state.landingSpot.x, Math.max(0.7, state.landingSpot.y), state.landingSpot.z)
+            : ballV;
+          targetPos = V(
+            clamp(ballV.x * 0.2, -8, 8) * k - bs * 0.45 * (1 - k),
+            1.5 + k * (2.6 + clamp(b.y, 0, 30) * 0.1),
+            4.5 + k * 3.2,
+          );
+          targetLook = targetLook.lerp(
+            landV.clone().add(V(0, -0.8 * k, 0)), Math.max(k, state.landingSpot ? 0.92 : 0));
+        }
         cut = modeChanged && this.lastCamera !== "flight" && this.lastCamera !== "replay";
       }
     }

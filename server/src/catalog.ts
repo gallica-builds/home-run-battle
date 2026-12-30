@@ -584,10 +584,11 @@ export function batShapeFor(itemId: string | undefined): string {
   const it = itemId ? findItem(itemId) : undefined;
   if (it?.shape) return it.shape;
   switch (itemId) {
-    case "bat-carbon": case "bat-neon": return "skinny";
-    case "bat-gold": case "bat-leopard": return "bottle";
-    case "bat-flame": case "bat-lightning": return "torpedo";
-    case "bat-maple": case "bat-flag": return "axe";
+    case "bat-carbon": case "bat-neon": case "bat-galaxy": case "bat-circuit": return "skinny";
+    case "bat-gold": case "bat-leopard": case "bat-camo": case "bat-stars": return "bottle";
+    case "bat-flame": case "bat-lightning": case "bat-red": case "bat-gradient": return "torpedo";
+    case "bat-maple": case "bat-flag": case "bat-black": return "axe";
+    case "bat-zebra": return "fungo";
     default: return "standard";
   }
 }

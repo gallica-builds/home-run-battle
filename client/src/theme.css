@@ -556,3 +556,55 @@
   -webkit-background-clip: text;
   background-clip: text;
 }
+
+/* ------------------------------------------------------------------ */
+/* Screen effects, redesigned: starburst rays + expanding ring +     */
+/* soft wash from the contact point. The old inset box-shadow edge   */
+/* glows read as a weird coloured frame; these celebrate and clear.  */
+/* ------------------------------------------------------------------ */
+.fx-burst { --fx: #ffc61a; --fx2: #fff3c4; }
+.fx-burst > span { position: absolute; inset: 0; display: block; }
+.fx-rays {
+  background: repeating-conic-gradient(from 0deg at 50% 44%,
+    var(--fx) 0deg 3deg, transparent 3deg 14deg);
+  -webkit-mask-image: radial-gradient(circle at 50% 44%, transparent 16%, black 46%, transparent 78%);
+  mask-image: radial-gradient(circle at 50% 44%, transparent 16%, black 46%, transparent 78%);
+  opacity: 0;
+  animation: fx-rays 0.72s ease-out both;
+}
+.fx-burst-big .fx-rays { animation-duration: 0.95s; }
+@keyframes fx-rays {
+  0% { opacity: 0; transform: scale(0.55) rotate(-4deg); }
+  22% { opacity: 0.5; }
+  100% { opacity: 0; transform: scale(1.25) rotate(5deg); }
+}
+.fx-ring {
+  inset: auto;
+  left: 50%; top: 44%;
+  width: 120px; height: 120px;
+  margin: -60px 0 0 -60px;
+  border-radius: 999px;
+  border: 5px solid var(--fx);
+  box-shadow: 0 0 34px var(--fx), inset 0 0 22px var(--fx2);
+  opacity: 0;
+  animation: fx-ring 0.66s cubic-bezier(0.16, 0.84, 0.3, 1) both;
+}
+.fx-burst-big .fx-ring { border-width: 7px; animation-duration: 0.88s; }
+@keyframes fx-ring {
+  0% { opacity: 0.95; transform: scale(0.35); }
+  100% { opacity: 0; transform: scale(4.6); }
+}
+.fx-wash {
+  background:
+    radial-gradient(ellipse 90% 70% at 50% 44%, var(--fx2) 0%, transparent 55%),
+    radial-gradient(ellipse 130% 100% at 50% 50%, transparent 58%, var(--fx) 135%);
+  opacity: 0;
+  animation: fx-wash 0.8s ease-out both;
+}
+@keyframes fx-wash {
+  0% { opacity: 0.34; }
+  100% { opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .fx-rays, .fx-ring, .fx-wash { animation: none; opacity: 0; }
+}

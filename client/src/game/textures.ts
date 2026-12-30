@@ -593,6 +593,18 @@ export function patternTexture(pattern: string, base: string, accent: string): T
         }
         c.restore(); c.globalAlpha = 1;
         break;
+      case "trim":
+        // Two-tone kit trim: accent bands + pinlines, so a "solid"
+        // item is still a designed garment, not a colour swap.
+        c.fillRect(0, 0, 512, 54);
+        c.fillRect(0, 512 - 54, 512, 54);
+        c.globalAlpha = 0.75;
+        c.fillRect(0, 68, 512, 10);
+        c.fillRect(0, 512 - 78, 512, 10);
+        c.globalAlpha = 0.16;
+        for (let x = 0; x < 512; x += 32) c.fillRect(x, 90, 3, 332);
+        c.globalAlpha = 1;
+        break;
       default:
         break;
     }

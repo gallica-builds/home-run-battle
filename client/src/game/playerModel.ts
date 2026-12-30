@@ -3,16 +3,24 @@
 // Batter and pitcher are the same authored skinned model
 // (assets/player.glb — "Baseball Player" by player.dev, CC BY 4.0,
 // bat split out and glove modelled in the Blender pipeline,
-// art/blender/build_models.py in the repo). No character geometry is
-// built in code: this module only loads the model file, recolours
-// its kit materials from the equipped Look, and drives its skeleton
-// from the game's JointPose targets with two-bone IK, so hands stay
-// stacked on the bat handle and feet stay planted in every pose.
+// art/blender/build_models.py in the repo). The body, kit and face
+// are the model file; this module drives its skeleton from the
+// game's JointPose targets with two-bone IK (hands stacked on the
+// bat handle, elbows travelling through the swing, feet planted),
+// applies the equipped Look as kit pattern textures, and attaches
+// the shape customization the GLB does not carry (hats, hair,
+// glasses, facial hair, expressions, wristbands, sponsor patch,
+// back number) from accessories.ts. The GLB's own cap (brim
+// modelled at eye level) and hair shell are hidden so the
+// accessory versions sit joined and above the brow.
 
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { clone as cloneSkinned } from "three/addons/utils/SkeletonUtils.js";
 import { wristOffsetDir, type JointPose, type Look } from "./character";
+import { buildAccessories, type AccessoryRig } from "./accessories";
+import { patternTexture } from "./textures";
+import { brandById, drawBrandMark } from "./brands";
 import playerGlbUrl from "../assets/player.glb";
 import crowdFanGlbUrl from "../assets/crowd-fan.glb";
 
@@ -107,6 +115,14 @@ export class PlayerModel {
   private restDir = new Map<string, THREE.Vector3>();
   private materials = new Map<string, THREE.MeshStandardMaterial>();
   private glove: THREE.Mesh | null = null;
+  private accessories: AccessoryRig;
+  private wristbands: THREE.Mesh[] = [];
+  private wristbandMat = new THREE.MeshStandardMaterial({ roughness: 0.75 });
+  private patchMat = new THREE.MeshStandardMaterial({ roughness: 0.55, transparent: true });
+  private backMat = new THREE.MeshStandardMaterial({ roughness: 0.8, transparent: true });
+  private patch: THREE.Mesh;
+  private backPrint: THREE.Mesh;
+  private lookKey = "";
   readonly isPitcher: boolean;
 
   constructor(template: PlayerTemplate, isPitcher: boolean) {
@@ -139,23 +155,149 @@ export class PlayerModel {
       this.glove.frustumCulled = false;
       this.group.add(this.glove);
     }
+    // The GLB cap brim sits at eye level detached from its dome and
+    // the hair shell fights every hat: hide both, accessories.ts
+    // supplies joined, correctly seated replacements.
+    for (const name of ["Cap_Navy", "Hair_Brown"]) {
+      const m = this.materials.get(name);
+      if (m) m.visible = false;
+    }
+    this.accessories = buildAccessories();
+    this.bone("Head").add(this.accessories.root);
+    // Sponsor chest patch + name/number back print ride the chest.
+    this.patch = new THREE.Mesh(new THREE.PlaneGeometry(0.115, 0.08), this.patchMat);
+    this.patch.position.set(0.088, 0.055, 0.15);
+    this.patch.rotation.x = -0.1;
+    this.patch.frustumCulled = false;
+    this.backPrint = new THREE.Mesh(new THREE.PlaneGeometry(0.27, 0.23), this.backMat);
+    this.backPrint.position.set(0, 0.045, -0.152);
+    this.backPrint.rotation.y = Math.PI;
+    this.backPrint.rotation.x = 0.06;
+    this.backPrint.frustumCulled = false;
+    this.bone("Chest").add(this.patch, this.backPrint);
+    // Wristbands are posed onto the forearms each frame.
+    for (let i = 0; i < 2; i++) {
+      const band = new THREE.Mesh(
+        new THREE.TorusGeometry(0.045, 0.017, 10, 22), this.wristbandMat);
+      band.castShadow = true;
+      band.frustumCulled = false;
+      band.visible = false;
+      this.wristbands.push(band);
+      this.group.add(band);
+    }
   }
 
-  /** Recolour the model's kit materials from the equipped look. */
+  /** Apply the equipped look: kit pattern textures, accessory
+   *  geometry, sponsor patch, back print, wristbands. */
   setLook(look: Look) {
+    const key = JSON.stringify(look);
+    if (key === this.lookKey) return;
+    this.lookKey = key;
     const set = (name: string, color: string) => {
       const m = this.materials.get(name);
       if (m && color && color !== "transparent") m.color.set(color);
     };
+    // Design, not just colour: the item pattern becomes the fabric.
+    const fabric = (
+      name: string, pattern: string, base: string, accent: string,
+      rx: number, ry: number,
+    ) => {
+      const m = this.materials.get(name);
+      if (!m || base === "transparent") return;
+      m.map?.dispose();
+      if (pattern) {
+        const tex = patternTexture(
+          pattern === "solid" ? "trim" : pattern, base, accent);
+        tex.repeat.set(rx, ry);
+        m.map = tex;
+        m.color.set("#ffffff");
+      } else {
+        m.map = null;
+        m.color.set(base);
+      }
+      m.needsUpdate = true;
+    };
     set("Skin_1", look.skin);
-    set("Hair_Brown", look.hairColor);
-    set("Kit_White", look.jersey);
-    set("Kit_Navy", look.jerseyAccent);
-    set("Kit_Grey", look.pants);
-    set("Sock_Navy", look.sleevesAccent);
-    set("Cleat_Black", look.cleats);
+    // Painted face tinted toward the chosen skin tone.
+    const face = this.materials.get("Face_H");
+    if (face) {
+      face.color.set("#ffffff").lerp(new THREE.Color(look.skin), 0.45);
+    }
+    fabric("Kit_White", look.jerseyPattern, look.jersey, look.jerseyAccent, 3, 2);
+    fabric("Kit_Navy", look.sleevesPattern, look.sleeves, look.sleevesAccent, 2, 1);
+    fabric("Kit_Grey", look.pantsPattern, look.pants, look.pantsAccent, 2, 2);
+    fabric("Cleat_Black", look.cleatsPattern, look.cleats, look.cleatsAccent, 1, 1);
+    set("Sock_Navy", look.jerseyAccent);
     set("Sole_White", look.cleatsAccent);
-    set("Cap_Navy", look.helmet);
+    this.accessories.apply(look, this.isPitcher);
+    // Wristbands.
+    const bandsOn = !this.isPitcher && look.wristbands !== "transparent";
+    for (const band of this.wristbands) band.visible = bandsOn;
+    if (bandsOn) {
+      this.wristbandMat.map?.dispose();
+      if (look.wristbandsPattern) {
+        const tex = patternTexture(
+          look.wristbandsPattern === "solid" ? "trim" : look.wristbandsPattern,
+          look.wristbands, look.wristbandsAccent);
+        tex.repeat.set(3, 1);
+        this.wristbandMat.map = tex;
+        this.wristbandMat.color.set("#ffffff");
+      } else {
+        this.wristbandMat.map = null;
+        this.wristbandMat.color.set(look.wristbands);
+      }
+      this.wristbandMat.needsUpdate = true;
+    }
+    // Sponsor chest patch.
+    const brand = this.isPitcher ? undefined : brandById(look.sponsor);
+    this.patch.visible = !!brand;
+    if (brand) {
+      const canvas = document.createElement("canvas");
+      canvas.width = 256; canvas.height = 176;
+      const c = canvas.getContext("2d");
+      if (c) {
+        c.fillStyle = brand.bg;
+        c.beginPath(); c.roundRect(6, 6, 244, 164, 26); c.fill();
+        c.strokeStyle = brand.accent; c.lineWidth = 8;
+        c.beginPath(); c.roundRect(14, 14, 228, 148, 20); c.stroke();
+        drawBrandMark(c, brand, 128, 66, 52);
+        c.fillStyle = brand.fg;
+        c.font = "900 34px system-ui, sans-serif";
+        c.textAlign = "center";
+        c.fillText(brand.name.toUpperCase(), 128, 148);
+        this.patchMat.map?.dispose();
+        this.patchMat.map = new THREE.CanvasTexture(canvas);
+        this.patchMat.needsUpdate = true;
+      }
+    }
+    // Name + number on the back.
+    {
+      const canvas = document.createElement("canvas");
+      canvas.width = 384; canvas.height = 328;
+      const c = canvas.getContext("2d");
+      if (c) {
+        c.clearRect(0, 0, 384, 328);
+        c.textAlign = "center";
+        c.lineJoin = "round";
+        if (look.nameplate) {
+          c.font = "900 44px system-ui, sans-serif";
+          c.strokeStyle = "#ffffff"; c.lineWidth = 10;
+          c.strokeText(look.nameplate.toUpperCase(), 192, 58);
+          c.fillStyle = look.jerseyAccent;
+          c.fillText(look.nameplate.toUpperCase(), 192, 58);
+        }
+        c.font = "900 210px system-ui, sans-serif";
+        c.strokeStyle = "#ffffff"; c.lineWidth = 22;
+        c.strokeText(look.jerseyNumber, 192, 292);
+        c.fillStyle = look.jerseyAccent;
+        c.fillText(look.jerseyNumber, 192, 292);
+        this.backMat.map?.dispose();
+        const tex = new THREE.CanvasTexture(canvas);
+        tex.anisotropy = 4;
+        this.backMat.map = tex;
+        this.backMat.needsUpdate = true;
+      }
+    }
   }
 
   private bone(name: string): THREE.Bone {
@@ -287,13 +429,36 @@ export class PlayerModel {
       handL = (p.lead === "L" ? palmLead : palmRear).add(wristBack);
       handR = (p.lead === "L" ? palmRear : palmLead).add(wristBack);
     }
-    const leadPole = new THREE.Vector3(0, -1, 0)
-      .addScaledVector(side, 0.38).addScaledVector(facingVec, 0.12);
-    const rearPole = new THREE.Vector3(0, -1, 0)
-      .addScaledVector(side, -0.48).addScaledVector(facingVec, -0.3);
-    let poleL = p.lead === "L" ? leadPole : rearPole;
-    let poleR = p.lead === "L" ? rearPole : leadPole;
-    if (!p.grip) {
+    // Elbow poles travel with the swing. A fixed pole froze the
+    // elbow angle read (rigid arms, elbows buried in the ribs):
+    // stance tucks both elbows down, the slot drops the rear elbow
+    // to the hip, contact drives it forward as the lead arm extends
+    // out front, and the wrap lifts the rear elbow up and around.
+    // Progress is read off where the grip sits across the body.
+    const leadSide = side.clone().multiplyScalar(p.lead === "L" ? 1 : -1);
+    let poleL: THREE.Vector3;
+    let poleR: THREE.Vector3;
+    if (p.grip) {
+      const gripRel = p.grip.clone().sub(p.chest);
+      const across = gripRel.dot(leadSide); // - rear side, + lead side
+      const prog = clamp((across + 0.28) / 0.62, 0, 1);
+      const seg = (a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3) =>
+        prog < 0.55
+          ? a.clone().lerp(b, prog / 0.55)
+          : b.clone().lerp(c, (prog - 0.55) / 0.45);
+      const leadPole = seg(
+        new THREE.Vector3(0, -1, 0).addScaledVector(leadSide, 0.34).addScaledVector(facingVec, 0.02),
+        new THREE.Vector3(0, -0.5, 0).addScaledVector(leadSide, 0.3).addScaledVector(facingVec, 0.8),
+        new THREE.Vector3(0, -0.75, 0).addScaledVector(leadSide, 0.18).addScaledVector(facingVec, -0.35),
+      );
+      const rearPole = seg(
+        new THREE.Vector3(0, -1, 0).addScaledVector(leadSide, -0.42).addScaledVector(facingVec, -0.38),
+        new THREE.Vector3(0, -0.9, 0).addScaledVector(leadSide, -0.12).addScaledVector(facingVec, 0.55),
+        new THREE.Vector3(0, 0.4, 0).addScaledVector(leadSide, 0.6).addScaledVector(facingVec, -0.25),
+      );
+      poleL = p.lead === "L" ? leadPole : rearPole;
+      poleR = p.lead === "L" ? rearPole : leadPole;
+    } else {
       const glovePole = new THREE.Vector3(0, -1, 0).addScaledVector(facingVec, 0.5);
       const throwPole = new THREE.Vector3(0, 0.55, 0)
         .addScaledVector(facingVec, -0.75)
@@ -301,28 +466,88 @@ export class PlayerModel {
       poleL = p.lead === "L" ? glovePole : throwPole;
       poleR = p.lead === "L" ? throwPole : glovePole;
     }
+    // Torso clearance: elbows and forearm midpoints stay outside a
+    // cylinder around the spine, so arms never clip through the
+    // body at any swing phase. The elbow is pushed radially out
+    // and re-normalised to upper-arm length, twice.
+    const spineA = p.pelvis.clone().add(new THREE.Vector3(0, -0.04, 0));
+    const spineB = p.chest.clone().add(new THREE.Vector3(0, 0.22, 0));
+    const clearOfTorso = (pt: THREE.Vector3, radius: number): THREE.Vector3 => {
+      const ab = spineB.clone().sub(spineA);
+      const t = clamp(pt.clone().sub(spineA).dot(ab) / ab.lengthSq(), 0, 1);
+      const axisPt = spineA.clone().addScaledVector(ab, t);
+      const radial = pt.clone().sub(axisPt);
+      radial.y = 0;
+      const d = radial.length();
+      if (d >= radius || pt.y < spineA.y - 0.06 || pt.y > spineB.y + 0.1) return pt;
+      if (d < 1e-4) radial.copy(leadSide);
+      return pt.clone().addScaledVector(radial.normalize(), radius - d);
+    };
     const arm = (s: "L" | "R", target: THREE.Vector3, pole: THREE.Vector3) => {
       const shoulder = this.localPos(this.bone(`UpperArm_${s}`));
-      const { mid: elbow, end: wrist } =
+      let { mid: elbow, end: wrist } =
         solveTwoBone(shoulder, target, ARM_UPPER, ARM_FORE, pole);
+      for (let i = 0; i < 2; i++) {
+        elbow = clearOfTorso(elbow, 0.215);
+        const midFore = elbow.clone().add(wrist).multiplyScalar(0.5);
+        const cleared = clearOfTorso(midFore, 0.2);
+        elbow.add(cleared.sub(midFore).multiplyScalar(1.6));
+        // Keep the elbow exactly one upper-arm from the shoulder.
+        elbow = shoulder.clone().add(
+          elbow.sub(shoulder).normalize().multiplyScalar(ARM_UPPER));
+      }
       this.aim(`UpperArm_${s}`, elbow);
       this.aim(`LowerArm_${s}`, wrist);
-      return wrist;
+      return { wrist, elbow };
     };
-    const wristL = arm("L", handL, poleL);
-    const wristR = arm("R", handR, poleR);
+    const armL = arm("L", handL, poleL);
+    const armR = arm("R", handR, poleR);
+    const wristL = armL.wrist;
+    const wristR = armR.wrist;
 
-    // Hands: batter's palms wrap the handle (fingers along the bat,
-    // covered by the batting gloves on the bat); pitcher's hands
-    // continue the forearm line.
+    // Hands. The GLB hand geometry extends along the forearm line
+    // continued: in bone-local space the finger direction is the
+    // diagonal (±0.643, -0.767, 0), NOT +Y. Aiming +Y along the
+    // bat left the skin hand poking out beside the batting glove
+    // (the floating-hand screenshots). Map the real finger axis
+    // onto the bat for the batter, onto the forearm for the
+    // pitcher, palm normal rolled toward the body / the target.
+    const orientHand = (
+      s: "L" | "R", fingerDir: THREE.Vector3, palmToward: THREE.Vector3,
+    ) => {
+      const rest = new THREE.Vector3(s === "L" ? 0.643 : -0.643, -0.767, 0).normalize();
+      const dir = fingerDir.clone().normalize();
+      const q = new THREE.Quaternion().setFromUnitVectors(rest, dir);
+      const normal = new THREE.Vector3(0, 0, 1).applyQuaternion(q);
+      const want = palmToward.clone()
+        .addScaledVector(dir, -palmToward.dot(dir));
+      if (want.lengthSq() > 1e-6 && normal.lengthSq() > 1e-6) {
+        want.normalize();
+        const angle = Math.atan2(
+          new THREE.Vector3().crossVectors(normal, want).dot(dir),
+          normal.dot(want));
+        q.premultiply(new THREE.Quaternion().setFromAxisAngle(dir, angle));
+      }
+      this.setLocalQuat(this.bone(`Hand_${s}`), q);
+    };
     if (p.grip && p.batDir) {
       const dir = p.batDir.clone().normalize();
-      const x = new THREE.Vector3().crossVectors(UP, dir);
-      if (x.lengthSq() < 1e-4) x.set(1, 0, 0);
-      x.normalize();
-      const z = new THREE.Vector3().crossVectors(x, dir).normalize();
-      this.setBasis("Hand_L", x, dir, z);
-      this.setBasis("Hand_R", x, dir, z);
+      const palm = chestBasis.z.clone().negate();
+      orientHand("L", dir, palm);
+      orientHand("R", dir, palm);
+    } else {
+      orientHand("L", wristL.clone().sub(armL.elbow), facingVec);
+      orientHand("R", wristR.clone().sub(armR.elbow), facingVec);
+    }
+    // Wristbands sit on the forearms, axis along the forearm.
+    const bands = [armL, armR];
+    for (let i = 0; i < 2; i++) {
+      const band = this.wristbands[i];
+      const a = bands[i];
+      if (!band || !a || !band.visible) continue;
+      const foreDir = a.wrist.clone().sub(a.elbow).normalize();
+      band.position.copy(a.wrist).addScaledVector(foreDir, -0.05);
+      band.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), foreDir);
     }
     if (this.glove) {
       const gloveWrist = p.lead === "L" ? wristL : wristR;

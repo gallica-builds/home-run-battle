@@ -88,7 +88,10 @@ function lookFromSlugger(slugger: Record<string, string>): Look {
     cleatsAccent: get("cleats")?.accent ?? "#f8fafc",
     cleatsPattern: pattern("cleats"),
     glasses: slugger.glasses ?? DEFAULT_SLUGGER.glasses,
+    glassesColor: color("glasses", "#111827"),
     eyePatch: slugger.eyePatch ?? DEFAULT_SLUGGER.eyePatch,
+    eyePatchColor: color("eyePatch", "#111827"),
+    eyePatchAccent: get("eyePatch")?.accent ?? "#f8fafc",
     helmet: color("helmet", "#1d4ed8"),
     helmetAccent: get("helmet")?.accent ?? "#f8fafc",
     helmetPattern: pattern("helmet"),
@@ -125,6 +128,8 @@ const BODY_SCALE: Record<string, [number, number]> = {
   "body-tall": [0.96, 1.13],
   "body-compact": [0.94, 0.9],
   "body-heavy": [1.32, 1.03],
+  "body-lanky": [0.82, 1.08],
+  "body-round": [1.26, 0.94],
 };
 
 /** Uniform look for whoever is on the mound (bullpen identity). */
@@ -139,7 +144,8 @@ function pitcherLookFrom(pitcher: Pitcher): Look {
     jersey: pitcher.jersey, jerseyAccent: pitcher.accent, jerseyPattern: "pinstripe",
     pants: "#e8ecf2", pantsAccent: pitcher.jersey, pantsPattern: "pinstripe",
     cleats: "#1c1c22", cleatsAccent: pitcher.accent, cleatsPattern: "stripe",
-    glasses: "glasses-none", eyePatch: "patch-none",
+    glasses: "glasses-none", glassesColor: "#111827",
+    eyePatch: "patch-none", eyePatchColor: "#111827", eyePatchAccent: "#f8fafc",
     helmet: pitcher.jersey, helmetAccent: pitcher.accent, helmetPattern: "stripe",
     bat: "#c98a4b", batAccent: "#8a5a2b", batPattern: "woodgrain",
     gloves: pitcher.jersey, glovesAccent: pitcher.accent, glovesPattern: "stripe",
@@ -158,6 +164,14 @@ const ELEMENT_BURST: Record<string, string[]> = {
   ice: ["#a5f3fc", "#e0f2fe", "#7dd3fc", "#ffffff"],
   gold: ["#ffd23e", "#f5c542", "#fff3c4", "#ffffff"],
   none: ["#f8fafc", "#ffc61a", "#ffe9a8"],
+};
+
+/** Shop swatch glyphs for shape categories (the design is the
+ *  geometry, so the swatch shows what kind of piece it is). */
+const GEOMETRY_ICON: Partial<Record<Category, string>> = {
+  helmet: "🧢", hairStyle: "💇", glasses: "🕶️", eyePatch: "🏴‍☠️",
+  face: "😀", facialHair: "🧔", body: "🧍", handedness: "↔️",
+  skin: "🎨", hairColor: "🎨",
 };
 
 /** CSS swatch that previews an item's design pattern in the shop. */
@@ -315,6 +329,9 @@ export function App() {
     floodlightFlash: 0,
     floodlightFlashIndex: -1,
     trackBall: false,
+    followBall: false,
+    landingSpot: null as { x: number; y: number; z: number } | null,
+    touchdownAt: -1,
     betweenDur: 0.34,
     missT: 0,
     /** Missed/taken pitch continuing past the plate (metres):
@@ -479,6 +496,9 @@ export function App() {
     e.trail = [];
     e.critical = null;
     e.trackBall = false;
+    e.followBall = false;
+    e.landingSpot = null;
+    e.touchdownAt = -1;
     e.boardFlashIndex = -1;
     e.floodlightFlashIndex = -1;
     if (e.mode === "training") {
@@ -574,6 +594,9 @@ export function App() {
         e.mode === "training") return false;
     e.ballcamDone = true;
     e.trackBall = true;
+    e.followBall = false;
+    e.landingSpot = null;
+    e.touchdownAt = -1;
     e.flight = launchFlight(e.lastResult);
     e.trail = [];
     e.standsCheered = false;
@@ -615,9 +638,13 @@ export function App() {
       e.critical = critical;
       // Fast-paced flow: a critical homer goes straight into the
       // director replay at contact (below), then the ballcam
-      // segment. Every other ball stays on the batting camera,
-      // resolves quickly, next pitch fast. Tap skips each segment.
+      // segment. Every other ball pans the batting camera toward
+      // the landing spot and holds ~0.5 s there, so the result is
+      // seen without a replay. Tap skips each segment.
       e.trackBall = false;
+      e.followBall = !critical.critical;
+      e.landingSpot = null;
+      e.touchdownAt = -1;
       e.ballcamDone = false;
       e.pendingBonuses = critical.critical
         ? [{ label: "⚡ CRITICAL!", detail: critical.reasons[0] ?? "", points: 0 }, ...e.state.lastBonuses]
@@ -752,6 +779,8 @@ export function App() {
       e.replayDone = true;
       e.ballcamDone = true;
       e.trackBall = false;
+      e.followBall = false;
+      e.landingSpot = null;
       setBanner(null);
       showHitCard();
       afterPlay(1.1);
@@ -998,7 +1027,7 @@ export function App() {
               // behind-the-board finale. Tap skips at any point.
               // Tracked balls play at natural speed; ordinary hits
               // resolve ~50% faster so the next pitch comes quickly.
-              let stepScale: number = e.trackBall ? FEEL.flightTimeScale : 1.95;
+              let stepScale: number = e.trackBall ? FEEL.flightTimeScale : 1.45;
               if (e.phase === "replay") {
                 const pkg = e.replayPackage;
                 e.replayT += rawDt;
@@ -1108,17 +1137,36 @@ export function App() {
                   }
                 }
               }
+              // Touchdown: first surface the ball meets (seats,
+              // wall, board, turf). The landing ring marks it and
+              // the clock for the ~0.5 s hold starts here.
+              if (e.phase === "flight" && e.flight && e.touchdownAt < 0) {
+                const f = e.flight;
+                const ev2 = f.event;
+                if (f.landed || f.bounces > 0 ||
+                    ev2 === "stands" || ev2 === "wall" || ev2 === "board" ||
+                    ev2 === "pole" || ev2 === "floodlight" ||
+                    (f.vy < 0 && f.y < 0.55 && e.phaseT > 0.35)) {
+                  e.touchdownAt = e.phaseT;
+                  e.landingSpot = { x: f.x, y: Math.max(0, f.y - 0.2), z: f.z };
+                  const homer2 = e.lastResult !== null && isHomer(e.lastResult.kind);
+                  burst(f.x, Math.max(0.6, f.y), f.z,
+                    homer2
+                      ? ["#ffc61a", "#e63946", "#38b6ff", "#5ee06e", "#ff7ad9"]
+                      : ["#f8fafc", "#d9c9a8", "#a7f3d0"],
+                    homer2 ? 30 : 12, homer2 ? 7 : 4, homer2 ? 2.2 : 5);
+                  if (homer2) sfx.fireworksPop();
+                }
+              }
               if (e.phase === "flight") {
                 const r0 = e.lastResult;
-                // Ordinary balls are done once clearly out of play;
-                // tracked balls play out to landing.
-                const done = !e.flight || e.flight.landed ||
-                  e.phaseT > (e.trackBall ? 7.2 : 4.2) ||
-                  (!e.trackBall && r0 !== null && (
-                    (isHomer(r0.kind) && e.flight.z > 96) ||
-                    (r0.kind === "foul" && e.phaseT > 1.05) ||
-                    e.phaseT > 2.1
-                  ));
+                // Every ball is followed to touchdown, held ~0.5 s
+                // on the landing spot, then the next pitch. Caps
+                // only guard a ball that never settles.
+                const held = e.touchdownAt >= 0 &&
+                  e.phaseT - e.touchdownAt >= (e.trackBall ? 0.9 : 0.5);
+                const done = !e.flight || held ||
+                  e.phaseT > (e.trackBall ? 7.2 : r0?.kind === "foul" ? 3.4 : 5.4);
                 if (done) {
                   const r = e.lastResult;
                   const wantsReplay = r !== null && !e.replayDone &&
@@ -1157,7 +1205,7 @@ export function App() {
                     // Ball has landed / left play: feedback card now.
                     setBanner(null);
                     showHitCard();
-                    afterPlay(e.mode === "training" ? 1.9 : e.trackBall ? 1.35 : 1.1);
+                    afterPlay(e.mode === "training" ? 1.2 : e.trackBall ? 1.0 : 0.45);
                   }
                 }
               } else {
@@ -1268,6 +1316,8 @@ export function App() {
           floodlightFlash: e.floodlightFlash,
           floodlightFlashIndex: e.floodlightFlashIndex,
           trackBall: e.trackBall,
+          followBall: e.phase === "flight" && e.followBall,
+          landingSpot: e.phase === "flight" ? e.landingSpot : null,
           poleFlash: e.poleFlash,
           contactFlash: e.contactFlash,
           particles: e.particles,
@@ -1443,6 +1493,8 @@ export function App() {
       },
       hint: () => specialHintRef.current,
       perf: () => rendererRef.current?.perf() ?? null,
+      quality: (crowd = 1, pixel = 1) =>
+        rendererRef.current?.captureQuality(crowd, pixel),
       state: () => ({
         screen: screenRef.current,
         phase: engine.current.phase,
@@ -1715,27 +1767,54 @@ export function App() {
           </div>
         )}
 
-        {/* Screenspace juice: impact flash / perfect chromatic edge /
-            HR vignette + speed lines. Never blocks the ball. */}
+        {/* Screenspace juice: starburst rays + expanding ring +
+            soft colour wash from the contact point. Celebratory,
+            brief, and never a coloured box around the screen. */}
         {fx && screen === "game" && (
           <div
             key={fx.id}
             aria-hidden
-            className={`pointer-events-none absolute inset-0 z-20 ${
-              fx.kind.startsWith("ball-") ? `fx-${fx.kind}`
-              : fx.kind === "perfect" ? "fx-perfect"
-              : fx.kind === "hr" ? "fx-hr"
-              : fx.kind === "critical" ? "fx-critical"
-              : fx.kind === "fire" ? "fx-fire"
-              : fx.kind === "ice" ? "fx-ice"
-              : fx.kind === "electric" ? "fx-electric"
-              : "fx-flash bg-white"
+            className={`fx-burst pointer-events-none absolute inset-0 z-20 ${
+              fx.kind === "hr" || fx.kind === "critical" ? "fx-burst-big" : ""
             }`}
+            style={{
+              ["--fx" as string]:
+                fx.kind.startsWith("ball-")
+                  ? SPECIAL_HINTS[fx.kind.slice(5) as PitchType]?.color ?? "#ffc61a"
+                  : fx.kind === "fire" ? "#ff6a1a"
+                  : fx.kind === "ice" ? "#7dd3fc"
+                  : fx.kind === "electric" ? "#38bdf8"
+                  : fx.kind === "perfect" ? "#22d3ee"
+                  : fx.kind === "critical" ? "#ffd23e"
+                  : fx.kind === "hr" ? "#ffc61a"
+                  : "#ffffff",
+              ["--fx2" as string]:
+                fx.kind === "critical" ? "#e63946"
+                : fx.kind === "perfect" ? "#f43f4e"
+                : fx.kind === "fire" ? "#e63946"
+                : fx.kind === "electric" ? "#fde047"
+                : "#fff3c4",
+            } as React.CSSProperties}
             onAnimationEnd={() => setFx(null)}
-          />
+          >
+            <span className="fx-rays" />
+            <span className="fx-ring" />
+            <span className="fx-wash" />
+          </div>
         )}
-        {(fx?.kind === "hr" || fx?.kind === "critical") && screen === "game" && (
-          <div key={`sl-${fx.id}`} aria-hidden className="speed-lines pointer-events-none absolute inset-0 z-20" />
+        {/* Confetti rain on a homer card. */}
+        {hitCard && hitCard.tone === "gold" && screen === "game" && !replaying && (
+          <div key={`confetti-${hitCard.title}-${hitCard.distanceFt}`} aria-hidden
+            className="pointer-events-none absolute inset-0 z-20 overflow-hidden">
+            {Array.from({ length: 26 }, (_, i) => (
+              <span key={i} className="confetti-piece" style={{
+                left: `${(i * 37.7) % 100}%`,
+                background: ["#ffc61a", "#e63946", "#38b6ff", "#5ee06e", "#ff7ad9"][i % 5],
+                animationDelay: `${(i % 9) * 0.09}s`,
+                animationDuration: `${1.7 + (i % 5) * 0.22}s`,
+              }} />
+            ))}
+          </div>
         )}
 
         {/* Hit feedback card: small visual (icon, distance, arc,
@@ -2262,6 +2341,9 @@ export function App() {
             const previewStats = preview && profile
               ? sluggerStats({ ...profile.slugger, [preview.category]: preview.id })
               : null;
+            const sets = profile
+              ? activeSets(preview ? { ...profile.slugger, [preview.category]: preview.id } : profile.slugger)
+              : [];
             const designLabel = selected
               ? selected.brand
                 ? `${brandById(selected.brand)?.name ?? "Sponsor"} patch + barrel branding`
@@ -2269,107 +2351,82 @@ export function App() {
                   ? `${selected.shape} silhouette${selected.pattern ? ` · ${selected.pattern} design` : ""}`
                   : selected.pattern && selected.pattern !== "solid"
                     ? `${selected.pattern} design`
-                    : selected.category === "hairStyle" || selected.category === "glasses" || selected.category === "eyePatch" || selected.category === "helmet"
+                    : ["hairStyle", "glasses", "eyePatch", "helmet", "facialHair", "face"].includes(selected.category)
                       ? "distinct shape"
                       : "classic finish"
               : "";
+            const close = () => {
+              setPreview(null); setGripUi(false);
+              engine.current.gripCam = false;
+              sfx.setCrowdDensity(0.35); setScreen("menu");
+            };
+            const camBtn = "candy-btn candy-white min-h-9 min-w-9 shrink-0 whitespace-nowrap !rounded-full px-2.5 text-[12px] font-black leading-tight";
             return (
-            <section aria-label="Customize your slugger" className="px-3 pb-safe landscape:flex landscape:justify-end landscape:px-4">
-              <div className="candy-panel candy-cream mx-auto flex max-h-[56dvh] w-full max-w-xl flex-col overflow-hidden p-2.5 pb-2 landscape:mx-0 landscape:max-h-[92dvh] landscape:w-[min(560px,47vw)] landscape:max-w-none">
-                <div className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1.5">
-                  <h2 className="candy-ribbon text-[13px] font-black leading-tight text-white">
+            <section aria-label="Customize your slugger" className="px-2.5 pb-safe landscape:flex landscape:justify-end landscape:px-4">
+              {/* Bottom sheet in portrait (slugger owns the top half),
+                  right rail in landscape (slugger owns the left).
+                  One job per row: header, categories, designs, action. */}
+              <div className="candy-panel candy-cream mx-auto flex max-h-[54dvh] w-full max-w-xl flex-col overflow-hidden p-2.5 landscape:mx-0 landscape:max-h-[94dvh] landscape:w-[min(540px,46vw)] landscape:max-w-none">
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <h2 className="candy-ribbon shrink-0 text-[13px] font-black leading-tight text-white">
                     ✨ CUSTOMIZE
-                    <span className="ml-2 align-middle text-[10px] font-bold text-white/75">
-                      {CATEGORIES.length} categories · {CATALOG.length - STADIUMS.length} designs
-                    </span>
                   </h2>
-                  <span className="candy-chip candy-chip-gold shrink-0 whitespace-nowrap px-2.5 py-1 text-[13px] font-black">
-                    ● {profile?.goldBalls.toLocaleString() ?? "…"}
-                  </span>
-                  <button
-                    type="button"
-                    aria-label="Close slugger editor and back to main menu"
-                    onClick={() => { setPreview(null); setGripUi(false); engine.current.gripCam = false; sfx.setCrowdDensity(0.35); setScreen("menu"); }}
-                    className="candy-btn candy-red ml-auto min-h-9 shrink-0 whitespace-nowrap !rounded-full px-3 text-[12px] font-black"
-                  >
-                    ✕ Close
+                  {profile && (
+                    <span className="candy-chip min-w-0 truncate px-2 py-1 text-[11px] font-black" aria-label={`Power ${previewStats?.power ?? profile.power}, contact ${previewStats?.contact ?? profile.contact}`}>
+                      PWR {previewStats?.power ?? profile.power}
+                      {previewStats && previewStats.power !== profile.power && (
+                        <span className={previewStats.power > profile.power ? "text-[#7dff8a]" : "text-[#ff9a9a]"}>
+                          {" "}{previewStats.power > profile.power ? "+" : ""}{previewStats.power - profile.power}
+                        </span>
+                      )}
+                      {" · "}CON {previewStats?.contact ?? profile.contact}
+                      {previewStats && previewStats.contact !== profile.contact && (
+                        <span className={previewStats.contact > profile.contact ? "text-[#7dff8a]" : "text-[#ff9a9a]"}>
+                          {" "}{previewStats.contact > profile.contact ? "+" : ""}{previewStats.contact - profile.contact}
+                        </span>
+                      )}
+                    </span>
+                  )}
+                  <button type="button" aria-label="Done customizing, back to main menu"
+                    onClick={close}
+                    className="candy-btn candy-yellow ml-auto min-h-9 shrink-0 whitespace-nowrap !rounded-full px-3.5 text-[13px] font-black">
+                    ✓ Done
                   </button>
                 </div>
-                  <div className="mt-1.5 grid shrink-0 grid-cols-5 gap-1 pb-0.5 sm:grid-cols-9" role="group" aria-label="Camera controls: rotate, zoom, pan, presets">
-                    <button type="button" aria-label="Rotate slugger left"
-                      onClick={() => { engine.current.customizeOrbit = wrapOrbit(engine.current.customizeOrbit - 0.45); }}
-                      className="candy-btn candy-white min-h-9 !rounded-full px-1 text-[12px] font-black leading-tight">⟲</button>
-                    <button type="button" aria-label="Rotate slugger right"
-                      onClick={() => { engine.current.customizeOrbit = wrapOrbit(engine.current.customizeOrbit + 0.45); }}
-                      className="candy-btn candy-white min-h-9 !rounded-full px-1 text-[12px] font-black leading-tight">⟳</button>
-                    <button type="button" aria-label="Zoom out"
-                      onClick={() => { engine.current.customizeZoom = clamp(engine.current.customizeZoom * 0.8, 0.5, 3); }}
-                      className="candy-btn candy-white min-h-9 !rounded-full px-1 text-[12px] font-black leading-tight">−</button>
-                    <button type="button" aria-label="Zoom in"
-                      onClick={() => { engine.current.customizeZoom = clamp(engine.current.customizeZoom * 1.25, 0.5, 3); }}
-                      className="candy-btn candy-white min-h-9 !rounded-full px-1 text-[12px] font-black leading-tight">＋</button>
-                    <button type="button" aria-label="Pan view up"
-                      onClick={() => { engine.current.customizePanY = clamp(engine.current.customizePanY + 0.18, -1.1, 1.1); }}
-                      className="candy-btn candy-white min-h-9 !rounded-full px-1 text-[12px] font-black leading-tight">↑</button>
-                    <button type="button" aria-label="Pan view down"
-                      onClick={() => { engine.current.customizePanY = clamp(engine.current.customizePanY - 0.18, -1.1, 1.1); }}
-                      className="candy-btn candy-white min-h-9 !rounded-full px-1 text-[12px] font-black leading-tight">↓</button>
-                    <button type="button" aria-label="Full body view, head to feet"
-                      onClick={() => { setGripUi(false); engine.current.gripCam = false; engine.current.customizeOrbit = 0; engine.current.customizePolar = 0; engine.current.customizeZoom = 1; engine.current.customizePanX = 0; engine.current.customizePanY = 0; }}
-                      className="candy-btn candy-white min-h-9 !rounded-full px-1 text-[11px] font-black leading-tight">Full</button>
-                    <button type="button" aria-label="Face and hat close-up view"
-                      onClick={() => { setGripUi(false); engine.current.gripCam = false; engine.current.customizeOrbit = 0; engine.current.customizePolar = 0; engine.current.customizeZoom = 2.6; engine.current.customizePanX = 0; engine.current.customizePanY = 0; }}
-                      className="candy-btn candy-white min-h-9 !rounded-full px-1 text-[11px] font-black leading-tight">Face</button>
-                    <button type="button"
-                      aria-label={gripUi ? "Hide grip close-up" : "Show grip close-up of hands on the bat"}
-                      aria-pressed={gripUi}
-                      onClick={() => { const on = !gripUi; setGripUi(on); engine.current.gripCam = on; }}
-                      className={`candy-btn col-span-2 min-h-9 !rounded-full px-1 text-[11px] font-black leading-tight sm:col-span-1 ${gripUi ? "candy-yellow" : "candy-white"}`}>🧤 Grip</button>
-                  </div>
-                <div className="min-h-0 flex-1 overflow-y-auto pr-0.5">
-                {profile && (
-                  <div className="mt-1.5 flex items-center gap-3 text-[11px] font-black">
-                    <span className="flex flex-1 items-center gap-1.5">
-                      PWR {previewStats ? previewStats.power : profile.power}
-                      {previewStats && previewStats.power !== profile.power && (
-                        <span className={previewStats.power > profile.power ? "text-[#7dff8a]" : "text-[#ff6b6b]"}>
-                          ({previewStats.power > profile.power ? "+" : ""}{previewStats.power - profile.power})
-                        </span>
-                      )}
-                      <span className="h-2 flex-1 rounded bg-white/15">
-                        <span className="block h-2 rounded bg-gradient-to-r from-[#ff8a5c] to-[#e81f36]" style={{ width: `${clamp((previewStats?.power ?? profile.power) * 3.4, 0, 100)}%` }} />
-                      </span>
-                    </span>
-                    <span className="flex flex-1 items-center gap-1.5">
-                      CON {previewStats ? previewStats.contact : profile.contact}
-                      {previewStats && previewStats.contact !== profile.contact && (
-                        <span className={previewStats.contact > profile.contact ? "text-[#7dff8a]" : "text-[#ff6b6b]"}>
-                          ({previewStats.contact > profile.contact ? "+" : ""}{previewStats.contact - profile.contact})
-                        </span>
-                      )}
-                      <span className="h-2 flex-1 rounded bg-white/15">
-                        <span className="block h-2 rounded bg-gradient-to-r from-[#5ee06e] to-[#149a3e]" style={{ width: `${clamp((previewStats?.contact ?? profile.contact) * 3.4, 0, 100)}%` }} />
-                      </span>
-                    </span>
-                  </div>
-                )}
-                {profile && activeSets(preview ? { ...profile.slugger, [preview.category]: preview.id } : profile.slugger).length > 0 && (
-                  <div className="mt-1.5 flex flex-wrap gap-1.5 pb-0.5" aria-label="Gear set progress">
-                    {activeSets(preview ? { ...profile.slugger, [preview.category]: preview.id } : profile.slugger).map(({ set, pieces, active, full }) => (
-                      <div
-                        key={set.id}
-                        className={`candy-card max-w-full px-2.5 py-1.5 text-[10px] font-black leading-tight ${
-                          active ? "candy-yellow" : "bg-white text-[#123a7d]"
-                        }`}
-                      >
-                        {set.icon} {set.name} {pieces}/{set.items.length}
-                        {full ? " FULL" : active ? " ACTIVE" : ` · ${set.need - pieces} to go`}
-                        <span className="font-bold opacity-80"> · {set.effect}</span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-                <div className="mt-1.5 grid grid-cols-3 gap-1.5 pb-1 sm:grid-cols-4 landscape:grid-cols-5" role="tablist" aria-label="Customization categories">
+
+                {/* Camera: one compact row, not a nine-button grid. */}
+                <div className="mt-2 flex shrink-0 items-center gap-1.5" role="group" aria-label="Camera: rotate, zoom and view presets. You can also drag to orbit and pinch to zoom.">
+                  <button type="button" aria-label="Rotate slugger left"
+                    onClick={() => { engine.current.customizeOrbit = wrapOrbit(engine.current.customizeOrbit - 0.45); }}
+                    className={camBtn}>⟲</button>
+                  <button type="button" aria-label="Rotate slugger right"
+                    onClick={() => { engine.current.customizeOrbit = wrapOrbit(engine.current.customizeOrbit + 0.45); }}
+                    className={camBtn}>⟳</button>
+                  <button type="button" aria-label="Zoom out"
+                    onClick={() => { engine.current.customizeZoom = clamp(engine.current.customizeZoom * 0.8, 0.5, 3); }}
+                    className={camBtn}>−</button>
+                  <button type="button" aria-label="Zoom in"
+                    onClick={() => { engine.current.customizeZoom = clamp(engine.current.customizeZoom * 1.25, 0.5, 3); }}
+                    className={camBtn}>＋</button>
+                  <span className="flex-1" />
+                  <button type="button" aria-label="Full body view, head to feet"
+                    onClick={() => { setGripUi(false); engine.current.gripCam = false; engine.current.customizeOrbit = 0; engine.current.customizePolar = 0; engine.current.customizeZoom = 1; engine.current.customizePanX = 0; engine.current.customizePanY = 0; }}
+                    className={camBtn}>Full</button>
+                  <button type="button" aria-label="Face and hat close-up view"
+                    onClick={() => { setGripUi(false); engine.current.gripCam = false; engine.current.customizeOrbit = 0.42; engine.current.customizePolar = 0; engine.current.customizeZoom = 2.6; engine.current.customizePanX = 0; engine.current.customizePanY = 0; }}
+                    className={camBtn}>Face</button>
+                  <button type="button"
+                    aria-label={gripUi ? "Hide grip close-up" : "Show grip close-up of hands on the bat"}
+                    aria-pressed={gripUi}
+                    onClick={() => { const on = !gripUi; setGripUi(on); engine.current.gripCam = on; }}
+                    className={`candy-btn min-h-9 shrink-0 whitespace-nowrap !rounded-full px-2.5 text-[12px] font-black leading-tight ${gripUi ? "candy-yellow" : "candy-white"}`}>🧤</button>
+                  <button type="button" aria-label="Test swing with previewed gear"
+                    onClick={() => { sfx.ensureAudio(); sfx.swingWhoosh(); engine.current.customizeSwingT = 0; }}
+                    className="candy-btn candy-pink min-h-9 shrink-0 whitespace-nowrap !rounded-full px-2.5 text-[12px] font-black leading-tight">⚾</button>
+                </div>
+
+                {/* Category rail: one scrolling row of chips. */}
+                <div className="carousel-row -mx-0.5 mt-2 flex shrink-0 gap-1.5 px-0.5 pb-1" role="tablist" aria-label="Customization categories">
                   {CATEGORIES.map((c) => {
                     const count = CATALOG.filter((i) => i.category === c.id).length;
                     return (
@@ -2380,7 +2437,7 @@ export function App() {
                         aria-selected={category === c.id}
                         aria-label={`Show ${c.label} options, ${count} designs`}
                         onClick={() => { setCategory(c.id); setPreview(null); }}
-                        className={`candy-btn min-h-10 !rounded-2xl px-1.5 py-1 text-[12px] font-black leading-tight ${
+                        className={`candy-btn min-h-10 shrink-0 whitespace-nowrap !rounded-full px-3 text-[12.5px] font-black leading-tight ${
                           category === c.id ? "candy-blue" : "candy-white"
                         }`}
                       >
@@ -2389,7 +2446,16 @@ export function App() {
                     );
                   })}
                 </div>
-                <div className="mt-1 grid grid-cols-3 gap-1.5 pb-1 sm:grid-cols-4 landscape:grid-cols-5" aria-label={`${category} designs, tap to preview`}>
+
+                {sets.length > 0 && (
+                  <p className="mt-1 shrink-0 truncate text-[11px] font-black text-[#123a7d]/80" aria-label="Gear set progress">
+                    {sets.map(({ set, pieces, active, full }) =>
+                      `${set.icon} ${set.name} ${pieces}/${set.items.length}${full ? " FULL" : active ? " ACTIVE" : ""}`).join("  ·  ")}
+                  </p>
+                )}
+
+                {/* Designs: the only scrolling area. */}
+                <div className="mt-1.5 grid min-h-0 flex-1 auto-rows-max grid-cols-3 content-start gap-1.5 overflow-y-auto pb-1 pr-0.5 sm:grid-cols-4 landscape:grid-cols-4" aria-label={`${category} designs, tap to preview`}>
                   {categoryItems.map((item) => {
                     const owned = item.price === 0 || (profile?.unlocks.includes(item.id) ?? false);
                     const equipped = profile?.slugger[item.category] === item.id;
@@ -2409,19 +2475,23 @@ export function App() {
                               : "bg-white"
                         }`}
                       >
-                        <span aria-hidden className="relative block h-7 overflow-hidden rounded-lg border border-black/30" style={swatchStyle(item)}>
-                          {item.text && (
-                            <span className="absolute inset-0 flex items-center justify-center text-[11px] font-black text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]">
+                        <span aria-hidden className="relative block h-9 overflow-hidden rounded-lg border border-black/30" style={swatchStyle(item)}>
+                          {item.text ? (
+                            <span className="absolute inset-0 flex items-center justify-center text-[12px] font-black text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]">
                               {item.text}
                             </span>
-                          )}
+                          ) : GEOMETRY_ICON[item.category] ? (
+                            <span className="absolute inset-0 flex items-center justify-center text-[19px] drop-shadow-[0_1px_2px_rgba(0,0,0,0.55)]">
+                              {GEOMETRY_ICON[item.category]}
+                            </span>
+                          ) : null}
                           {item.shape && (
                             <span className="absolute bottom-0 right-0 rounded-tl bg-black/65 px-1 text-[8px] font-black uppercase text-[#7dd3fc]">
                               {item.shape}
                             </span>
                           )}
                         </span>
-                        <span className="mt-1 block min-h-[26px] text-[11px] font-black leading-tight">{item.name}</span>
+                        <span className="mt-1 block min-h-[26px] text-[11.5px] font-black leading-tight">{item.name}</span>
                         <span className="block text-[10px] font-bold leading-tight text-[#123a7d]/70">
                           {equipped ? "Equipped ✓" : owned ? "Owned" : `● ${item.price.toLocaleString()}`}
                           {(item.power !== 0 || item.contact !== 0) &&
@@ -2432,34 +2502,26 @@ export function App() {
                     );
                   })}
                 </div>
-                </div>
-                {/* Sticky action bar: always pinned to the panel
-                    bottom — Done can never scroll or slide off. */}
-                <div className="sticky bottom-0 shrink-0 border-t-2 border-dashed border-[#123a7d]/15 pt-1.5">
-                {/* Sticky buy bar: previewing any item shows an
-                    obvious Buy/Equip button that can never scroll
-                    off — this was below the fold before. */}
+
+                {/* Action bar: selected design + buy/equip, always visible. */}
                 {selected && (
-                  <div className="candy-panel candy-cream mb-1.5 flex flex-wrap items-center gap-2 !rounded-3xl px-3 py-2" aria-live="polite">
-                    <div className="min-w-[140px] flex-1">
-                      <p className="text-[13px] font-black leading-tight">
-                        {preview && !selEquipped ? "👀 Previewing: " : ""}{selected.name}
+                  <div className="mt-2 flex shrink-0 items-center gap-2 border-t-2 border-dashed border-[#123a7d]/15 pt-2" aria-live="polite">
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-[13.5px] font-black leading-tight">
+                        {preview && !selEquipped ? "👀 " : ""}{selected.name}
                       </p>
-                      <p className="text-[11px] font-bold leading-snug text-[#123a7d]/70">
+                      <p className="truncate text-[11px] font-bold leading-snug text-[#123a7d]/70">
                         {designLabel}
                         {(dPower !== 0 || dContact !== 0) && !selEquipped &&
-                          ` · ${dPower > 0 ? "+" : ""}${dPower} PWR ${dContact > 0 ? "+" : ""}${dContact} CON vs equipped`}
+                          ` · ${dPower > 0 ? "+" : ""}${dPower} PWR ${dContact > 0 ? "+" : ""}${dContact} CON`}
                         {preview && ["hairStyle", "hairColor", "face", "facialHair", "glasses", "eyePatch"].includes(selected.category) &&
                           " · hat hidden for preview"}
                       </p>
                     </div>
                     {preview && !selEquipped && (
-                      <button
-                        type="button"
-                        aria-label="Clear preview"
+                      <button type="button" aria-label="Clear preview"
                         onClick={() => setPreview(null)}
-                        className="candy-btn candy-red min-h-10 shrink-0 whitespace-nowrap !rounded-full px-3 text-[12px] font-black"
-                      >
+                        className="candy-btn candy-red min-h-10 shrink-0 whitespace-nowrap !rounded-full px-3 text-[12px] font-black">
                         ✕
                       </button>
                     )}
@@ -2496,18 +2558,6 @@ export function App() {
                     </button>
                   </div>
                 )}
-                  <div className="mt-1.5 flex items-center gap-1.5">
-                    <button type="button" aria-label="Test swing with previewed gear"
-                      onClick={() => { sfx.ensureAudio(); sfx.swingWhoosh(); engine.current.customizeSwingT = 0; }}
-                      className="candy-btn candy-pink min-h-11 min-w-0 flex-1 px-2 text-[12px] font-black leading-tight">⚾ Test swing</button>
-                    <button type="button" aria-label="Done, back to main menu"
-                      onClick={() => { setPreview(null); setGripUi(false); engine.current.gripCam = false; sfx.setCrowdDensity(0.35); setScreen("menu"); }}
-                      className="candy-btn candy-yellow min-h-11 min-w-0 flex-1 px-2 text-[12px] font-black leading-tight">✓ Done</button>
-                  </div>
-                  <p className="mt-1 text-center text-[10px] font-bold leading-snug text-[#123a7d]/60">
-                    Tap to preview · drag to orbit 360° · pinch zoom · 2-finger pan
-                  </p>
-                </div>
               </div>
             </section>
             );

@@ -13,7 +13,8 @@ export interface Look {
   jersey: string; jerseyAccent: string; jerseyPattern: string;
   pants: string; pantsAccent: string; pantsPattern: string;
   cleats: string; cleatsAccent: string; cleatsPattern: string;
-  glasses: string; eyePatch: string;
+  glasses: string; glassesColor: string;
+  eyePatch: string; eyePatchColor: string; eyePatchAccent: string;
   helmet: string; helmetAccent: string; helmetPattern: string;
   bat: string; batAccent: string; batPattern: string;
   gloves: string; glovesAccent: string; glovesPattern: string;

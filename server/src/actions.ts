@@ -160,45 +160,33 @@ export const Actions = {
     }),
     async handler(ctx, args) {
       const profile = await loadProfile(ctx);
-      // Gold Balls come only from playing. Training pays a token amount so
-      // it can't be farmed; Duel wins pay the classic prize.
+      // Gold Balls come only from playing. Score now means the
+      // same unified points in every mode, so rewards derive from
+      // that one economy; mode objectives only add win/difficulty
+      // modifiers. Training stays token-capped against farming.
       let gold = 0;
       let rank = 0;
       if (args.mode === "training") {
         gold = Math.min(30, args.homeRuns * 5);
-      } else if (args.mode === "classic") {
-        gold = args.score * 25 + args.homeRuns * 10;
-        rank = args.score * 6;
-      } else if (args.mode === "arcade") {
-        gold = Math.round(args.score / 12) + args.homeRuns * 8;
-        rank = Math.round(args.score / 60);
-      } else if (args.mode === "timeattack") {
-        gold = Math.round(args.score / 14) + args.homeRuns * 6;
-        rank = Math.round(args.score / 70);
-      } else if (args.mode === "longball") {
-        gold = Math.round(args.score / 18) + args.homeRuns * 8;
-        rank = Math.round(args.score / 90);
       } else if (args.mode === "career") {
-        // Ladder prize from the opponent table; first-clear pays
-        // half again. Stages beyond the unlocked one pay as a
-        // plain exhibition and never advance the ladder.
         const stage = args.careerStage ?? -1;
         const opp = CAREER_OPPONENTS[stage];
         const unlocked = stage >= 0 && stage <= profile.stats.careerBeaten;
         if (args.won && opp && unlocked) {
           const firstClear = stage === profile.stats.careerBeaten;
-          gold = Math.round((opp.reward + args.score / 30) * (firstClear ? 1.5 : 1));
-          rank = 40 + stage * 18;
+          gold = Math.round((opp.reward + args.score / 8) * (firstClear ? 1.5 : 1));
+          rank = 40 + stage * 18 + Math.round(args.score / 60);
         } else {
-          gold = 50 + Math.round(args.score / 50);
-          rank = 10;
+          gold = 50 + Math.round(args.score / 12);
+          rank = 10 + Math.round(args.score / 100);
         }
-      } else {
-        // Duel: difficulty scales the prize — Legend pays triple
-        // Rookie for the same scoreline.
+      } else if (args.mode === "duel") {
         const mult = duelDifficultyById(args.difficulty).rewardMult;
-        gold = Math.round((args.won ? 220 + args.score / 25 : 40 + args.score / 40) * mult);
-        rank = Math.round((args.won ? 60 : 12) * mult);
+        gold = Math.round(((args.won ? 180 : 35) + args.score / 7) * mult);
+        rank = Math.round(((args.won ? 55 : 10) + args.score / 45) * mult);
+      } else {
+        gold = Math.round(args.score / 6) + args.homeRuns * 8;
+        rank = Math.round(args.score / 35);
       }
       // Sponsor deal pays a per-game appearance bonus in Gold Balls.
       const sponsor = findItem(profile.slugger.sponsor ?? "");

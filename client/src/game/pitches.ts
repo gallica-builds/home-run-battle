@@ -3,7 +3,7 @@
 // The arm on the mound (pitchers.ts) shapes everything: repertoire,
 // velocity, break direction (lefties flip it), release point, edges.
 
-import { isItemBall, type ModeId, type PitchType } from "./tuning";
+import { PITCH_BOX, isItemBall, type ModeId, type PitchType } from "./tuning";
 import { PITCHERS, repertoirePick, type Pitcher } from "./pitchers";
 
 export interface Pitch {
@@ -104,9 +104,12 @@ export function nextPitch(
 
   const gentle = mode === "training";
   const special = isItemBall(type);
-  const spread = gentle ? 0.42 : pitcher.spread;
+  const spread = gentle ? 0.42 : Math.min(pitcher.spread, PITCH_BOX.halfWidth - 0.03);
   let targetX = rand(-spread, spread);
-  let targetY = rand(gentle ? 0.32 : 0.12, gentle ? 0.68 : 0.88);
+  let targetY = rand(
+    gentle ? 0.32 : PITCH_BOX.bottom + 0.03,
+    gentle ? 0.68 : PITCH_BOX.top - 0.03,
+  );
   // Item balls fly true and a touch central so they can be hunted —
   // except the twister, which is supposed to be a fight.
   if (special && type !== "twisterball") {
@@ -169,7 +172,7 @@ export function nextPitch(
       breakY = 0.14; // floats up, hangs
       break;
     case "magnetball":
-      breakX = -targetX * 0.35; // curves back toward centre / the oval
+      breakX = -targetX * 0.35; // curves back toward centre / the reticle
       break;
     default:
       break;

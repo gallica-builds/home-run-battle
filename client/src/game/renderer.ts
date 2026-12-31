@@ -12,11 +12,11 @@
 // and direction. Hands are placed ON the bat handle by construction and
 // elbows/knees are solved with two-bone IK, so the batter is visibly
 // gripping the bat in stance, load, contact and follow-through, and the
-// barrel sweeps through the aim oval at contact.
+// barrel sweeps through the tapered reticle at contact.
 
 import * as THREE from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
-import { FIELD } from "./tuning";
+import { FIELD, PITCH_BOX, RETICLE } from "./tuning";
 import { zoneToMetres } from "./physics";
 import {
   DEFAULT_STADIUM, FOUL_POLE_HEIGHT_M, GRANDSTAND, MARKER_ANGLES, ROOF_Y_M,
@@ -77,7 +77,7 @@ export interface SceneState {
   pitchType: string | null;
   /** 0..1 progress of the pitch toward the plate (camera anticipation). */
   pitchT: number;
-  /** Where the pitch will cross the plate, zone units (oval lock colour). */
+  /** Where the pitch will cross the plate, zone units (reticle lock colour). */
   targetX: number; targetY: number;
   flightBall: { x: number; y: number; z: number } | null;
   trail: { x: number; y: number; z: number }[];
@@ -144,6 +144,8 @@ export interface SceneState {
   replayT: number;
   /** Seconds since the current replay shot cut in. */
   replayShotT: number;
+  /** Duration of the current replay shot (finale shots run longer). */
+  replayShotDur: number;
   /** Customize preview orbit (radians) + zoom multiplier + pan (m). */
   customizeOrbit: number;
   /** Customize camera polar tilt (radians, clamped in the camera). */
@@ -444,12 +446,12 @@ const B_SLOT = pose({
   headLook: V(0, -0.05, -1),
 });
 
-/** Contact pose derived from the aim oval: the barrel's sweet spot
- *  (72 cm up the bat) lands EXACTLY on the oval centre in the plate
- *  plane — the same point the ball crosses when the oval is on it —
+/** Contact pose derived from the aim reticle: the barrel's sweet spot
+ *  (72 cm up the bat) lands EXACTLY on the reticle centre in the plate
+ *  plane — the same point the ball crosses when the reticle is on it —
  *  so bat visibly meets ball with no clipping through it and no
  *  whiffing through empty air beside it. Aim off the ball and the
- *  barrel passes through the oval instead, missing where you aimed. */
+ *  barrel passes through the reticle instead, missing where you aimed. */
 // Wrap: hands sweep across the chest toward the rear shoulder,
 // barrel rolling over behind the back — the key that stops the
 // spline overshooting the follow-through out in front of the body
@@ -480,7 +482,7 @@ function contactPose(aimX: number, aimY: number): JointPose {
   // the ball instead of the axis spearing through it.
   const sweet = V(aimX * 0.74, 0.55 + aimY * 0.8, -0.5);
   // Choose the authored grip so the barrel sweet spot (0.72 up the
-  // bat, bat group length scale 1.07) lands exactly on the oval
+  // bat, bat group length scale 1.07) lands exactly on the reticle
   // centre in world space — bat visibly meets ball. Pose space is
   // the GLB model's own space; group scale is BATTER_SCALE.
   const gripWorld = sweet.clone().addScaledVector(batDir, -0.72 * 1.07);
@@ -494,10 +496,11 @@ function contactPose(aimX: number, aimY: number): JointPose {
     // both wrists stay inside arm reach at contact — with the old
     // closed chest the rear wrist was 7 cm past full extension and
     // the rear hand visibly detached from the handle.
-    pelvis: V(-0.9 + aimX * 0.07, 0.88, -0.08),
+    pelvis: V(-0.9 + aimX * 0.07, 0.88 + (aimY - 0.5) * 0.035, -0.08),
     chest: V(-0.68 + aimX * 0.16, 1.27 + (aimY - 0.5) * 0.08, -0.16),
     facing: -1.24, torsoTwist: -0.08,
-    footL: V(-1.0, 0, -0.52), footR: V(-0.90, 0.09, 0.32),
+    footL: V(-1.0 + aimX * 0.028, 0, -0.52),
+    footR: V(-0.90 + aimX * 0.022, 0.09, 0.32),
     footYawL: 1.7, footYawR: 2.2,
     grip,
     batDir,
@@ -545,11 +548,11 @@ function swingPose(s: number, aimX: number, aimY: number, state: SceneState): Jo
     [0.17, B_EXTEND],
     [0.23, B_WRAP],
     [0.3, B_FOLLOW],
-    [0.46, B_FOLLOW],
+    [0.52, B_FOLLOW],
   ];
-  if (s >= 0.88) return stance;
+  if (s >= 1.18) return stance;
   // Return to stance IN REVERSE: after the follow-through hold
-  // (0.46), the clock runs backward through the same spline, so the
+  // (0.52), the clock runs backward through the same spline, so the
   // batter unwinds back through wrap, extension, contact, slot and
   // stride exactly the way he came. The old straight interpolation
   // from follow-through to stance took the barrel the SHORT way
@@ -562,17 +565,20 @@ function swingPose(s: number, aimX: number, aimY: number, state: SceneState): Jo
   // into the relaxed stance so he settles instead of snapping.
   let eff = s;
   let blendToStance = 0;
-  if (s > 0.46) {
-    const u = (s - 0.46) / 0.42;
+  if (s > 0.52) {
+    const u = clamp((s - 0.52) / 0.66, 0, 1);
     // Reverse from 0.36, not the 0.3 follow key: the spline's grip
     // only fully arrives at the follow-through position ~0.32-0.36
     // (slow Hermite approach into the key), so reversing from 0.3
     // snapped the hands 11 cm at the start of the return.
-    eff = 0.36 * (1 - easeInOutCubic(u));
-    blendToStance = easeInOutCubic(clamp((u - 0.82) / 0.18, 0, 1));
+    // Longer, smootherstep return: no zoop back to stance. The
+    // live idle stance is blended in over the last 38% so arrival
+    // has no velocity step.
+    eff = 0.36 * (1 - smootherstep(u));
+    blendToStance = smootherstep(clamp((u - 0.62) / 0.38, 0, 1));
   }
   const sample = (time: number): JointPose => {
-    const tt = clamp(time, 0, 0.46);
+    const tt = clamp(time, 0, 0.52);
     let seg = 0;
     while (seg < keys.length - 2 && tt >= (keys[seg + 1]?.[0] ?? 0)) seg++;
     const [t0, a] = keys[seg] as [number, JointPose];
@@ -670,7 +676,7 @@ function swingPose(s: number, aimX: number, aimY: number, state: SceneState): Jo
   }
   // Balanced hold: tiny settle breathing on top of the spline,
   // only while actually holding the follow-through.
-  if (s >= 0.3 && s <= 0.46) {
+  if (s >= 0.3 && s <= 0.52) {
     const settle = Math.exp(-(s - 0.3) * 6) * Math.sin((s - 0.3) * 18);
     body.pelvis.y += Math.sin(s * 5) * 0.005;
     body.chest.y += Math.sin(s * 5) * 0.007;
@@ -698,7 +704,7 @@ export function sampleSwing(aimX = 0, aimY = 0.5): {
   } as unknown as SceneState;
   const out = [];
   for (let i = 0; i <= 22; i++) {
-    const t = (i / 22) * 0.88;
+    const t = (i / 22) * 1.18;
     const p = sanitizePose(swingPose(t, aimX, aimY, state));
     const dir = (p.batDir ?? V(0, 1, 0)).clone().normalize();
     const grip = p.grip ?? V(0, 1, 0);
@@ -763,8 +769,8 @@ function batterPoseRaw(state: SceneState): JointPose {
       const t = state.swingT;
       const present = mixPose(B_PRESENT, B_PRESENT, 0);
       if (t < 0.24) return mixPose(present, stanceWithAim(state, 1), easeInOutCubic(t / 0.24));
-      if (t < 1.12) return swingPose(((t - 0.24) / 0.88) * 0.88, 0, 0.55, state);
-      return mixPose(stanceWithAim(state, 0), present, easeInOutCubic(clamp((t - 1.12) / 0.28, 0, 1)));
+      if (t < 1.42) return swingPose(t - 0.24, 0, 0.55, state);
+      return mixPose(stanceWithAim(state, 0), present, easeInOutCubic(clamp((t - 1.42) / 0.28, 0, 1)));
     }
     const p = mixPose(B_PRESENT, B_PRESENT, 0);
     const breathe = Math.sin(t * 1.9);
@@ -797,7 +803,7 @@ function batterPoseRaw(state: SceneState): JointPose {
     return p;
   }
   // Coil builds through the windup and as the pitch arrives; the bat
-  // visibly tracks the aim oval (the original's read).
+  // visibly tracks the aim reticle (the original's read).
   let coil = 0;
   if (state.pitcherT >= 0 && state.pitcherT < 0.62) coil = easeInOut(state.pitcherT / 0.62) * 0.55;
   if (state.pitchT > 0) coil = 0.55 + clamp((state.pitchT - 0.2) / 0.8, 0, 1) * 0.45;
@@ -846,24 +852,47 @@ function stanceWithAim(state: SceneState, coil: number): JointPose {
   const t = state.time;
   const p = mixPose(B_STANCE, B_LOAD, coil);
   const calm = 1 - coil;
-  // Breathing + weight shift + circular bat waggle, all fading as the
-  // coil locks in. Front foot taps while waiting.
+  // Ready idle: breathing, weight shift, bat waggle and a subtle
+  // athletic knee bend. Pelvis drops/rises over planted feet, so
+  // the IK knees visibly flex; it calms as the coil locks but
+  // never freezes outright.
   const breathe = Math.sin(t * 2.7);
-  p.pelvis.y += breathe * 0.009 * calm + Math.sin(t * 1.35) * 0.006;
-  p.pelvis.z += Math.sin(t * 1.35) * 0.018 * calm;
-  p.chest.y += breathe * 0.012 * calm + (state.aimY - 0.5) * 0.05;
-  p.facing += Math.sin(t * 1.35) * 0.03 * calm;
-  const tap = Math.max(0, Math.sin(t * 3.1)) ** 3;
+  const ready = Math.sin(t * 3.15) * 0.5 + Math.sin(t * 1.7 + 0.8) * 0.5;
+  const kneeBend = (-0.02 + ready * 0.013) * (0.45 + calm * 0.55);
+  // Aim moves the whole batter, not just the bat: inside aim
+  // (toward the body, negative x for a right-hander) leans/steps
+  // back; outside aim leans/steps toward the plate. Feet move
+  // least, chest most, so it reads as weight shift plus a small
+  // step rather than sliding. Low aim sinks the hips/knees, high
+  // aim rises. MirrorPose flips all of this for left-handers.
+  const aimX = clamp(state.aimX, -1.05, 1.05);
+  const aimY = clamp(state.aimY, 0, 1);
+  const step = aimX * 0.03;
+  const lean = aimX * 0.062;
+  const sink = (0.5 - aimY) * 0.045;
   p.footL = p.footL.clone();
-  p.footL.y += tap * 0.02 * calm;
+  p.footR = p.footR.clone();
+  p.footL.x += step;
+  p.footR.x += step * 0.82;
+  p.pelvis.x += lean * 0.78;
+  p.pelvis.y += breathe * 0.008 * calm + kneeBend - sink;
+  p.pelvis.z += Math.sin(t * 1.35) * 0.016 * calm - aimX * 0.012;
+  p.chest.x += lean;
+  p.chest.y += breathe * 0.011 * calm + kneeBend * 0.72 +
+    (aimY - 0.5) * 0.055;
+  p.chest.z += -aimX * 0.018;
+  p.facing += Math.sin(t * 1.35) * 0.028 * calm + aimX * 0.045;
+  p.torsoTwist += aimX * 0.035;
+  const tap = Math.max(0, Math.sin(t * 3.1)) ** 3;
+  p.footL.y += tap * 0.018 * calm;
   if (p.grip && p.batDir) {
     p.grip = p.grip.clone();
     p.batDir = p.batDir.clone();
     const wag = t * 3.4;
-    p.grip.x += state.aimX * 0.04 + Math.sin(wag) * 0.008 * calm;
-    p.grip.y += (state.aimY - 0.5) * 0.08 + Math.cos(wag * 0.9) * 0.009 * calm;
-    p.batDir.x += state.aimX * 0.1 + Math.sin(wag) * 0.03 * calm;
-    p.batDir.y += (state.aimY - 0.5) * 0.12 + Math.cos(wag) * 0.022 * calm;
+    p.grip.x += aimX * 0.055 + Math.sin(wag) * 0.008 * calm;
+    p.grip.y += (aimY - 0.5) * 0.085 + Math.cos(wag * 0.9) * 0.009 * calm + kneeBend * 0.5;
+    p.batDir.x += aimX * 0.11 + Math.sin(wag) * 0.03 * calm;
+    p.batDir.y += (aimY - 0.5) * 0.12 + Math.cos(wag) * 0.022 * calm;
     p.batDir.z += Math.cos(wag * 0.9) * 0.025 * calm;
     p.batDir.normalize();
   }
@@ -1168,10 +1197,10 @@ function cpuPose(state: SceneState): JointPose {
     const coil = clamp(state.cpuPip.coil, 0, 1);
     p = stanceWithAim(fake, 0.3 + coil * 0.7
       + Math.sin(state.time * 1.6) * 0.15 * (1 - coil));
-  } else if (t < 0.88) {
+  } else if (t < 1.18) {
     p = swingPose(t, 0, 0.55, fake);
   } else {
-    p = mixPose(swingPose(0.88, 0, 0.55, fake), stanceWithAim(fake, 0), easeInOutCubic(clamp((t - 0.88) / 0.3, 0, 1)));
+    p = stanceWithAim(fake, 0);
   }
   return sanitizePose(state.cpuPip.hand === "L" ? mirrorPose(p) : p);
 }
@@ -1807,6 +1836,30 @@ function buildStadium(cfg: StadiumConfig): Stadium {
     (deg) => arcPt(deg, wallRadiusAt(deg, cfg) + 0.6, 0),
     (deg) => arcPt(deg, wallRadiusAt(deg, cfg) + 0.6, wallH + 0.05),
     wallBackMat));
+  // Solid apron/foundation filling the hollow trench between the
+  // wall back and the grandstand front in every park. The sloped
+  // top runs from the wall cap to the fascia base; the vertical
+  // foundation closes the front, so the stands sit on structure
+  // instead of floating over a gap. Physics supportsAt mirrors
+  // this exact slope.
+  const apronMat = new THREE.MeshStandardMaterial({
+    color: pal.standsAlt, roughness: 0.96, side: THREE.DoubleSide,
+  });
+  const apronTrimMat = new THREE.MeshStandardMaterial({
+    color: pal.wallTrim, roughness: 0.65, side: THREE.DoubleSide,
+  });
+  group.add(curvedBand(-58, 58,
+    (deg) => arcPt(deg, wallRadiusAt(deg, cfg) + 0.55, wallH + 0.02),
+    (deg) => arcPt(deg, grandstandFrontR(deg, cfg) - 0.18, 4.18),
+    apronMat));
+  group.add(curvedBand(-58, 58,
+    (deg) => arcPt(deg, grandstandFrontR(deg, cfg) - 0.18, 0),
+    (deg) => arcPt(deg, grandstandFrontR(deg, cfg) - 0.18, 4.18),
+    apronMat));
+  group.add(curvedBand(-58, 58,
+    (deg) => arcPt(deg, grandstandFrontR(deg, cfg) - 0.24, 4.12),
+    (deg) => arcPt(deg, grandstandFrontR(deg, cfg) - 0.1, 4.24),
+    apronTrimMat));
   // Distance markers flush on the curve, labelled with the park's real
   // distances at those angles.
   // Markers at the foul poles (±45°), the alleys (±22.5°) and centre,
@@ -1922,7 +1975,7 @@ function buildStadium(cfg: StadiumConfig): Stadium {
   const buntColors = ["#e63946", "#f8fafc", "#1d4ed8"];
   for (let deg = -54; deg < 54; deg += 3) {
     const rad = (deg * Math.PI) / 180;
-    const br = grandstandFrontR(deg, cfg) - 0.7;
+    const br = grandstandFrontR(deg, cfg) - 0.42;
     const pos = vis(Math.sin(rad) * br, 0, Math.cos(rad) * br);
     const tri = new THREE.Mesh(
       new THREE.ConeGeometry(0.48, 0.95, 3),
@@ -1930,7 +1983,7 @@ function buildStadium(cfg: StadiumConfig): Stadium {
         color: buntColors[Math.abs(Math.round(deg / 3)) % 3], roughness: 0.85, side: THREE.DoubleSide,
       }),
     );
-    tri.position.set(pos.x, 3.7, pos.z);
+    tri.position.set(pos.x, 5.02, pos.z);
     tri.rotation.set(Math.PI, -rad, 0);
     tri.scale.z = 0.18;
     group.add(tri);
@@ -2791,7 +2844,8 @@ export class Renderer {
   private flightBallMesh: THREE.Mesh;
   private flightGlow: THREE.Sprite;
   private reticle: THREE.Group;
-  private reticleMats: THREE.MeshBasicMaterial[] = [];
+  private pitchBox: THREE.Group;
+  private reticleMats: { color: THREE.Color }[] = [];
   private calledMarker: THREE.Group;
   private batGroup = new THREE.Group();
   private batFlames: THREE.Sprite[] = [];
@@ -3161,33 +3215,97 @@ export class Renderer {
     this.targetRing.visible = false;
     this.scene.add(this.targetRing);
 
-    // The glowing aim oval — big illuminated ellipse, no square frame.
+    // Tapered bat reticle: short inner edge, taller outer barrel
+    // edge, very mild corner rounding. Dimensions come from the
+    // same RETICLE constants physics resolves contact against.
     this.reticle = new THREE.Group();
-    const ringMat = new THREE.MeshBasicMaterial({ color: "#fff6d8", transparent: true, opacity: 0.92 });
-    const innerMat = new THREE.MeshBasicMaterial({ color: "#ffffff", transparent: true, opacity: 0.55 });
+    const ringMat = new THREE.MeshBasicMaterial({ color: "#fff6d8", transparent: true, opacity: 0.96 });
+    const innerMat = new THREE.MeshBasicMaterial({ color: "#ffffff", transparent: true, opacity: 0.72 });
     const fillMat = new THREE.MeshBasicMaterial({
-      color: "#ffeeb8", transparent: true, opacity: 0.17, depthWrite: false, side: THREE.DoubleSide,
+      color: "#ffc61a", transparent: true, opacity: 0.28, depthWrite: false, side: THREE.DoubleSide,
     });
     this.reticleMats = [ringMat, innerMat, fillMat];
-    const outer = new THREE.Mesh(new THREE.TorusGeometry(0.235, 0.013, 10, 56), ringMat);
-    outer.scale.set(1.32, 0.78, 1);
-    const inner = new THREE.Mesh(new THREE.TorusGeometry(0.13, 0.008, 8, 48), innerMat);
-    inner.scale.set(1.32, 0.78, 1);
-    const discFill = new THREE.Mesh(new THREE.CircleGeometry(0.235, 40), fillMat);
-    discFill.scale.set(1.32, 0.78, 1);
-    discFill.position.z = -0.02;
-    const dot = new THREE.Mesh(new THREE.SphereGeometry(0.026, 12, 8), ringMat);
-    const halo = new THREE.Sprite(new THREE.SpriteMaterial({
-      map: glowTexture(), color: "#ffd23e", transparent: true, opacity: 0.32, depthWrite: false,
-    }));
-    halo.scale.set(1.15, 0.78, 1);
-    const zoneFrame = new THREE.LineSegments(
-      new THREE.EdgesGeometry(new THREE.PlaneGeometry(0.92, 0.8)),
-      new THREE.LineBasicMaterial({ color: "#ffffff", transparent: true, opacity: 0.22 }),
+    const rw = RETICLE.width * 0.46; // zone x -> metres
+    const rInner = RETICLE.innerHeight * 0.8; // zone y -> metres
+    const rOuter = RETICLE.outerHeight * 0.8;
+    const corner = 0.018;
+    const shape = new THREE.Shape();
+    shape.moveTo(-rw / 2 + corner, -rInner / 2);
+    shape.lineTo(rw / 2 - corner, -rOuter / 2);
+    shape.quadraticCurveTo(rw / 2, -rOuter / 2, rw / 2, -rOuter / 2 + corner);
+    shape.lineTo(rw / 2, rOuter / 2 - corner);
+    shape.quadraticCurveTo(rw / 2, rOuter / 2, rw / 2 - corner, rOuter / 2);
+    shape.lineTo(-rw / 2 + corner, rInner / 2);
+    shape.quadraticCurveTo(-rw / 2, rInner / 2, -rw / 2, rInner / 2 - corner);
+    shape.lineTo(-rw / 2, -rInner / 2 + corner);
+    shape.quadraticCurveTo(-rw / 2, -rInner / 2, -rw / 2 + corner, -rInner / 2);
+    const reticleFill = new THREE.Mesh(new THREE.ShapeGeometry(shape), fillMat);
+    reticleFill.position.z = -0.012;
+    const outlinePts = shape.getPoints(36).map((pt) => new THREE.Vector3(pt.x, pt.y, 0));
+    const outline = new THREE.LineLoop(
+      new THREE.BufferGeometry().setFromPoints(outlinePts),
+      new THREE.LineBasicMaterial({ color: "#fff6d8", transparent: true, opacity: 0.98 }),
     );
-    zoneFrame.position.z = -0.06;
-    this.reticle.add(zoneFrame, outer, inner, discFill, dot, halo);
+    this.reticleMats.push(outline.material as THREE.LineBasicMaterial);
+    // Centre sweet band + edge ticks: early right, late left,
+    // apt timing through the middle.
+    const sweetW = RETICLE.sweetHalfWidth * 2 * 0.46;
+    const sweetH = (rInner + rOuter) / 2;
+    const sweet = new THREE.Mesh(
+      new THREE.PlaneGeometry(sweetW, sweetH),
+      new THREE.MeshBasicMaterial({
+        color: "#ffffff", transparent: true, opacity: 0.16,
+        depthWrite: false, side: THREE.DoubleSide,
+      }),
+    );
+    sweet.position.z = -0.006;
+    const tickGeo = new THREE.BoxGeometry(0.008, sweetH * 0.72, 0.004);
+    const tickL = new THREE.Mesh(tickGeo, innerMat);
+    tickL.position.x = -sweetW / 2;
+    const tickR = new THREE.Mesh(tickGeo, innerMat);
+    tickR.position.x = sweetW / 2;
+    const dot = new THREE.Mesh(new THREE.SphereGeometry(0.014, 12, 8), ringMat);
+    const halo = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: glowTexture(), color: "#ffd23e", transparent: true, opacity: 0.18, depthWrite: false,
+    }));
+    halo.scale.set(0.52, 0.34, 1);
+    halo.position.z = -0.03;
+    this.reticle.add(reticleFill, sweet, outline, tickL, tickR, dot, halo);
     this.scene.add(this.reticle);
+
+    // Fixed pitch box: thin, subtle, design-matched outline showing
+    // exactly where pitches can cross. It never moves with aim.
+    this.pitchBox = new THREE.Group();
+    const boxW = PITCH_BOX.halfWidth * 2 * 0.46;
+    const boxH = (PITCH_BOX.top - PITCH_BOX.bottom) * 0.8;
+    const boxMat = new THREE.LineBasicMaterial({
+      color: "#ffe9a8", transparent: true, opacity: 0.42, depthWrite: false,
+    });
+    const boxOutline = new THREE.LineLoop(
+      new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(-boxW / 2, -boxH / 2, 0),
+        new THREE.Vector3(boxW / 2, -boxH / 2, 0),
+        new THREE.Vector3(boxW / 2, boxH / 2, 0),
+        new THREE.Vector3(-boxW / 2, boxH / 2, 0),
+      ]),
+      boxMat,
+    );
+    this.pitchBox.add(boxOutline);
+    const cornerMat = new THREE.MeshBasicMaterial({
+      color: "#ffc61a", transparent: true, opacity: 0.72, depthWrite: false,
+    });
+    for (const sx of [-1, 1]) {
+      for (const sy of [-1, 1]) {
+        const h = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.008, 0.004), cornerMat);
+        h.position.set(sx * (boxW / 2 - 0.037), sy * boxH / 2, 0.002);
+        const v = new THREE.Mesh(new THREE.BoxGeometry(0.008, 0.075, 0.004), cornerMat);
+        v.position.set(sx * boxW / 2, sy * (boxH / 2 - 0.037), 0.002);
+        this.pitchBox.add(h, v);
+      }
+    }
+    const boxCentreY = 0.55 + ((PITCH_BOX.bottom + PITCH_BOX.top) / 2) * 0.8;
+    this.pitchBox.position.copy(vis(0, boxCentreY, 0.68));
+    this.scene.add(this.pitchBox);
 
     // The bat is the authored GLB prop split from the player model
     // (added to batGroup when the model loads), anchored to the pose
@@ -3920,9 +4038,10 @@ export class Renderer {
       this.prevBatterPose = bTarget;
     } else {
       const rate = state.swingT >= 0 && state.swingT < 0.3 ? 90
-        : state.swingT >= 0.3 ? 34
+        : state.swingT >= 0.52 ? 13
+        : state.swingT >= 0.3 ? 30
         : state.camera === "menu" || state.camera === "customize" ? 18
-        : 24;
+        : 20;
       const k = 1 - Math.exp(-Math.min(dt, 0.05) * rate);
       this.prevBatterPose = sanitizePose(mixPose(this.prevBatterPose, bTarget, k));
     }
@@ -4113,7 +4232,7 @@ export class Renderer {
     // grows as it approaches so it reads like the original's.
     // Special balls each read at a glance: colour + glow + scale +
     // behaviour (ghost vanishes midway, multi splits in three,
-    // magnet bends toward the oval, target wears its ring).
+    // magnet bends toward the reticle, target wears its ring).
     const itemStyle: Record<string, [string, string]> = {
       goldball: ["#b8860b", "#fde68a"],
       doubleball: ["#7c3aed", "#ddd6fe"],
@@ -4133,7 +4252,7 @@ export class Renderer {
       targetball: ["#b91c1c", "#ffffff"],
     };
     if (state.pitchBall) {
-      // Magnet ball visibly bends toward the aim oval late.
+      // Magnet ball visibly bends toward the reticle late.
       let bx = state.pitchBall.x;
       let by = state.pitchBall.y;
       if (state.pitchType === "magnetball") {
@@ -4399,21 +4518,25 @@ export class Renderer {
       this.trailRibbon.visible = false;
     }
 
-    // Aim oval: gold, green when it covers where the pitch will cross.
+    // Tapered reticle: gold, green when centred on the pitch.
+    // The fixed pitch box shares its visibility.
     this.reticle.visible = state.showReticle;
+    this.pitchBox.visible = state.showReticle;
     if (state.showReticle) {
       const m = zoneToMetres(state.aimX, state.aimY);
-      this.reticle.position.copy(vis(m.x, m.y, 0.55)); // floats in the strike-zone plane, in the air
-      const pulse = 0.94 + Math.sin(state.time * 6) * 0.045;
-      this.reticle.scale.set(pulse, pulse, 1);
+      this.reticle.position.copy(vis(m.x, m.y, 0.55));
+      const pulse = 0.985 + Math.sin(state.time * 6) * 0.015;
+      // Mirror taper for a left-handed batter: inner edge stays
+      // toward the player, outer barrel edge away.
+      this.reticle.scale.set((state.batterHand === "L" ? -1 : 1) * pulse, pulse, 1);
       const dist = Math.hypot(state.aimX - state.targetX, state.aimY - state.targetY);
-      const locked = state.pitchT > 0.4 && dist < 0.3;
-      const close = state.pitchT > 0.4 && dist < 0.55;
-      const col = locked ? "#7dff8a" : close ? "#e8ff9a" : "#fff6d8";
+      const locked = state.pitchT > 0.4 && dist < 0.16;
+      const close = state.pitchT > 0.4 && dist < 0.32;
+      const col = locked ? "#7dff8a" : close ? "#ffe45c" : "#ffc61a";
       this.reticleMats[0]?.color.set(col);
       this.reticleMats[2]?.color.set(col);
+      this.reticleMats[3]?.color.set(col);
     }
-
     // Called-shot marker over the called third of the park
     if (state.calledShot !== null && (state.camera === "batting" || state.camera === "flight")) {
       const deg = state.calledShot * 27;
@@ -4828,13 +4951,19 @@ export class Renderer {
         const ballV = b ? vis(b.x, Math.max(0.9, b.y), b.z) : null;
         const side = b && b.x > 2 ? 1 : -1;
         cut = modeChanged || state.replayShot !== this.lastReplayShot;
-        const board = bonusBoards(state.stadium)[0] as { x: number; y: number; z: number };
+        const boards = bonusBoards(state.stadium);
+        const board = (boards[state.boardFlashIndex >= 0 ? state.boardFlashIndex : 0] ??
+          boards[0]) as { x: number; y: number; z: number };
         const boardV = vis(board.x, board.y, board.z);
         switch (state.replayCam) {
           case "whipSide":
             // Elevated behind-plate pan travelling with the ball —
             // wall and crowd always behind it, never sky void.
-            targetPos = V(side * 7, 9.5, 8.2);
+            targetPos = V(
+              side * 7 + (ballV ? ballV.x * 0.22 : 0),
+              9.5 + (ballV ? Math.min(4, ballV.y * 0.12) : 0),
+              8.2 + (ballV ? ballV.z * 0.16 : 0),
+            );
             targetLook = ballV
               ? ballV.clone().add(V(0, -1.4, 0))
               : V(0, 6, -40);
@@ -4843,9 +4972,9 @@ export class Renderer {
             // Ground-level hero, tight: camera at the dirt beside
             // the box rising past the batter through contact, bat
             // and ball huge against the grandstand.
-            const rise = clamp(state.replayShotT / 1.05, 0, 1);
+            const rise = clamp(state.replayShotT / Math.max(0.01, state.replayShotDur), 0, 1);
             targetPos = V(bs * (3.6 - rise * 1.1), 0.42 + rise * 1.15, -3.1 + rise * 1.3);
-            targetLook = ballV && state.replayShotT > 0.72
+            targetLook = ballV && state.replayShotT > state.replayShotDur * 0.68
               ? ballV.clone()
               : V(bs * 0.5, 1.05, -0.15);
             break;
@@ -4853,7 +4982,7 @@ export class Renderer {
           case "jib": {
             // Jib arm: starts low behind the catcher, rises and
             // swings around the batter's front through the freeze.
-            const sweep = clamp(state.replayShotT / 1.05, 0, 1);
+            const sweep = clamp(state.replayShotT / Math.max(0.01, state.replayShotDur), 0, 1);
             const ang = (0.55 - sweep * 1.5) * -bs;
             const radius = 3.1 - sweep * 0.7;
             targetPos = V(
@@ -4861,7 +4990,7 @@ export class Renderer {
               0.65 + sweep * 1.9,
               Math.cos(ang) * radius,
             );
-            targetLook = ballV && state.replayShotT > 0.72
+            targetLook = ballV && state.replayShotT > state.replayShotDur * 0.68
               ? ballV.clone()
               : V(bs * 0.55, 1.0, -0.1);
             break;
@@ -4871,7 +5000,7 @@ export class Renderer {
             const drift = Math.sin(state.replayT * 0.9) * 3;
             // Field side of the board, offset wide: the old spot sat
             // BEHIND the board, so the frame itself blocked the ball.
-            targetPos = V(boardV.x + side * 20 + drift, Math.max(12, boardV.y + 3), boardV.z + 22);
+            targetPos = V(boardV.x + side * 17 + drift, Math.max(12, boardV.y + 3), boardV.z + 20);
             targetLook = ballV ?? boardV.clone();
             break;
           }
@@ -4880,7 +5009,13 @@ export class Renderer {
             // foreground, ball arriving over their heads.
             const spraySide = b && b.x !== 0 ? Math.sign(b.x) : side;
             const drift = Math.sin(state.replayT * 0.7) * 2;
-            targetPos = V(spraySide * 30 + drift, 12.5, boardV.z + 10);
+            // Field side of the stands: the old spot sat inside the
+            // grandstand volume, so tiers/roof filled the frame.
+            targetPos = V(
+              spraySide * 34 + drift + (ballV ? ballV.x * 0.12 : 0),
+              13.5,
+              -58 + (ballV ? ballV.z * 0.12 : 0),
+            );
             targetLook = ballV ?? V(0, 8, -60);
             break;
           }
@@ -4888,9 +5023,9 @@ export class Renderer {
             // Dugout rail, close: batter in tight profile at
             // contact, slow push along the line, then the look
             // chases the ball out.
-            const push = clamp(state.replayShotT / 1.05, 0, 1);
+            const push = clamp(state.replayShotT / Math.max(0.01, state.replayShotDur), 0, 1);
             targetPos = V(-bs * (5.6 - push * 1.2), 1.65, -2.4 + push * 0.8);
-            targetLook = ballV && state.replayShotT > 0.72
+            targetLook = ballV && state.replayShotT > state.replayShotDur * 0.68
               ? ballV.clone()
               : V(bs * 0.6, 0.98, -0.3);
             break;
@@ -4899,9 +5034,9 @@ export class Renderer {
             // Reverse angle from just in front of the mound, tight
             // on the batter: swing coming at camera, ball launched
             // back overhead. Slow push-in through the freeze.
-            const push = clamp(state.replayShotT / 1.05, 0, 1);
+            const push = clamp(state.replayShotT / Math.max(0.01, state.replayShotDur), 0, 1);
             targetPos = V(2.7 - push * 0.7, 2.75 - push * 0.45, -13.6 + push * 2.4);
-            targetLook = ballV && state.replayShotT > 0.78
+            targetLook = ballV && state.replayShotT > state.replayShotDur * 0.72
               ? ballV.clone()
               : V(bs * 0.55, 0.98, 0);
             break;
@@ -4909,7 +5044,7 @@ export class Renderer {
           case "crane": {
             // High crane swoop: starts above the plate looking down
             // the arc, descending as the ball carries.
-            const sweep = clamp(state.replayT / 2.6, 0, 1);
+            const sweep = clamp(state.replayShotT / Math.max(0.01, state.replayShotDur), 0, 1);
             targetPos = V(
               side * (8 + sweep * 16),
               17 - sweep * 7,
@@ -4922,9 +5057,9 @@ export class Renderer {
             // Tight over-the-shoulder from behind the plate — the
             // player's own view, punched right in on hands, bat
             // and ball, then the ball tears away.
-            const push = clamp(state.replayShotT / 1.05, 0, 1);
+            const push = clamp(state.replayShotT / Math.max(0.01, state.replayShotDur), 0, 1);
             targetPos = V(bs * (0.95 - push * 0.2), 1.92 - push * 0.18, 2.35 - push * 0.45);
-            targetLook = ballV && state.replayShotT > 0.6
+            targetLook = ballV && state.replayShotT > state.replayShotDur * 0.55
               ? ballV.clone()
               : V(bs * 0.25, 1.02, -1.6);
             break;
@@ -4932,9 +5067,10 @@ export class Renderer {
           case "poleCam": {
             // Parked by the foul pole on the spray side, looking
             // back along the wall as the ball passes.
-            const pole = foulPolePos(state.stadium, side as -1 | 1);
+            const poleSide = (b && b.x < 0 ? -1 : 1) as -1 | 1;
+            const pole = foulPolePos(state.stadium, poleSide);
             const poleV = vis(pole.x, 7, pole.z);
-            targetPos = V(poleV.x - side * 6, 6.5, poleV.z + 9);
+            targetPos = V(poleV.x - poleSide * 6, 6.5, poleV.z + 9);
             targetLook = ballV ?? V(0, 9, -55);
             break;
           }
@@ -4943,7 +5079,7 @@ export class Renderer {
             // through the slow-mo swing, pushing in tight as the
             // barrel arrives; after the freeze the look follows
             // the ball away.
-            const sweep = clamp(state.replayShotT / 1.05, 0, 1);
+            const sweep = clamp(state.replayShotT / Math.max(0.01, state.replayShotDur), 0, 1);
             const ang = (0.8 - sweep * 1.35) * -bs;
             const radius = 2.7 - sweep * 0.85;
             targetPos = V(
@@ -4951,7 +5087,7 @@ export class Renderer {
               1.18 + sweep * 0.42,
               Math.cos(ang) * radius,
             );
-            targetLook = ballV && state.replayShotT > 0.72
+            targetLook = ballV && state.replayShotT > state.replayShotDur * 0.68
               ? ballV.clone()
               : V(bs * 0.55, 0.95, -0.1);
             break;
@@ -4960,12 +5096,12 @@ export class Renderer {
         break;
       }
       default: {
-        // Batting: hero batter left foreground, pitcher + oval readable,
+        // Batting: hero batter left foreground, pitcher + reticle readable,
         // subtle push-in as the pitch arrives, aim parallax.
         const push = state.pitchT > 0 ? state.pitchT * 0.3 : 0;
         // Over-the-shoulder hero framing (render): camera close
         // behind-right of the batter so he looms left-foreground,
-        // plate bottom-centre, pitcher + oval centre-frame, sky
+        // plate bottom-centre, pitcher + reticle centre-frame, sky
         // and grandstand filling the top.
         targetPos = V(
           -bs * (portrait ? 0.45 : 0.6) + state.aimX * 0.1,

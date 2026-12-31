@@ -1,23 +1,23 @@
 // Batting + ball-flight physics — pure logic, no renderer imports.
 //
 // The model, like the original:
-//  * The glowing oval is where the bat barrel passes. Its overlap with the
-//    ball at the plate sets contact quality; the vertical offset sets
-//    launch angle (under the ball = lift, on top = chopper).
+//  * The tapered reticle is the barrel band. Where the ball meets it
+//    sets contact quality; vertical edge contact sets launch angle
+//    (under the ball = lift, on top = grounder).
 //  * Swing timing sets spray direction, exactly as the player reads it
 //    from behind the plate: EARLY swing = ball driven to the RIGHT of
 //    the park, perfect timing = straight down centre, LATE = LEFT.
-//    All inside the sweet zone; outside the hit zone (oval nowhere near
-//    the ball) it is a miss, and fringe contact fouls out of bounds.
-//  * Power stat = bat speed, Contact stat = size of the contact window.
-//    Together with pitch speed they set exit velocity.
+//    Early contact is on the right of the band, late on the left,
+//    centred timing straight. Outside the band is a miss; fringe
+//    contact fouls. Power is bat speed/distance. Control does not
+//    widen contact here: it reduces aim wobble in the shell.
 //  * The outcome is not table-looked-up: the batted ball is simulated
 //    (gravity, quadratic drag, backspin lift) and home run / off-the-wall /
 //    Jumbotron board hit / foul-pole hit all fall out of where that
 //    trajectory actually goes. The animated flight replays the same
 //    integration with stadium collisions, so what you see is what scored.
 
-import { SCORING, SWING, ZONE, type PitchType } from "./tuning";
+import { RETICLE, SCORING, SWING, ZONE, type PitchType } from "./tuning";
 import {
   DEFAULT_STADIUM, FOUL_POLE_HEIGHT_M, GRANDSTAND, ROOF_Y_M, bonusBoards,
   deckHeightAt, floodlights, foulPolePos, grandstandFrontR, grandstandTopR,
@@ -37,6 +37,12 @@ export interface SwingResult {
   quality: number;
   /** Simulated carry in feet (projected carry for board/wall hits). */
   distanceFt: number;
+  /** Wall distance in feet at the spray angle, for unified points. */
+  wallFt: number;
+  /** Feet carried beyond that wall (0 inside the park). */
+  beyondWallFt: number;
+  /** Contact patch across the reticle: -1 left, 0 centre, +1 right. */
+  contactPatch: number;
   /** Launch direction: degrees from centre field, negative = left field. */
   sprayDeg: number;
   /** Launch angle degrees. */
@@ -93,9 +99,9 @@ const FT_PER_M = 3.281;
 export function timingLabelFor(timingSec: number): string {
   const ms = timingSec * 1000;
   if (Math.abs(ms) <= 25) return "Perfect timing";
-  if (ms < -110) return "Very early — driven toward the right-field line";
+  if (ms < -85) return "Very early — driven toward the right-field line";
   if (ms < -25) return "Early — driven to right field";
-  if (ms > 110) return "Very late — pushed toward the left-field line";
+  if (ms > 85) return "Very late — pushed toward the left-field line";
   return "Late — pushed to left field";
 }
 
@@ -406,58 +412,54 @@ function poleHit(f: FlightState, stadium: StadiumConfig): boolean {
 }
 
 export function resolveSwing(input: SwingInput): SwingResult {
-  const { aimX, aimY, timingSec, power, contact, pitch } = input;
+  const { aimX, aimY, timingSec, power, pitch } = input;
+  // Control is intentionally not read here. It steadies the aim
+  // reticle (less wobble in App.tsx); it does not enlarge the bat,
+  // widen the timing window, or add distance. Power does distance.
   const stadium = input.stadium ?? DEFAULT_STADIUM;
-  const rawDx = aimX - pitch.targetX; // oval vs ball, horizontal
-  const rawDy = aimY - pitch.targetY; // oval vs ball, vertical
-  // Magnet ball bends to the bat: aim error is forgiven by nearly half.
+  const rawDx = aimX - pitch.targetX; // reticle centre vs ball, horizontal
+  const rawDy = aimY - pitch.targetY; // reticle centre vs ball, vertical
   const pull = pitch.type === "magnetball" ? 0.55 : 1;
   const dx = rawDx * pull;
   const dy = rawDy * pull;
-  const aimError = Math.hypot(dx, dy * 0.92);
   const bullseye = pitch.type === "targetball" &&
-    Math.hypot(rawDx, rawDy * 0.92) <= 0.2;
+    Math.abs(rawDx) <= 0.09 && Math.abs(rawDy) <= 0.07;
 
-  // Contact stat widens both windows; special balls bend the window:
-  // assists (giant/moon/gold) are easy to square up, risk balls
-  // (tiny/rocket/heavy/ghost) shrink it.
-  const itemWindow =
-    pitch.type === "giantball" ? 0.34
-    : pitch.type === "goldball" ? 0.26
-    : pitch.type === "moonball" ? 0.22
-    : pitch.type === "freezeball" ? 0.18
+  // Special balls bend the effective barrel a little; ordinary gear
+  // does not. Assists are easier to square, risk balls tighter.
+  const itemScale =
+    pitch.type === "giantball" ? 1.45
+    : pitch.type === "goldball" ? 1.28
+    : pitch.type === "moonball" ? 1.22
+    : pitch.type === "freezeball" ? 1.16
     : pitch.type === "doubleball" || pitch.type === "lifeball" ||
-      pitch.type === "fireball" || pitch.type === "bombball" ? 0.13
-    : pitch.type === "multiball" ? 0.09
-    : pitch.type === "magnetball" ? 0.07
-    : pitch.type === "targetball" ? 0.05
-    : pitch.type === "ghostball" ? -0.05
-    : pitch.type === "heavyball" ? -0.07
-    : pitch.type === "twisterball" ? -0.11
-    : pitch.type === "rocketball" ? -0.15
-    : pitch.type === "tinyball" ? -0.26
-    : 0;
-  // Edge-of-the-square pitches get a little extra leeway: a ball on
-  // the black is harder to reach with the oval, so the contact
-  // window widens slightly there instead of demanding pixel-perfect
-  // aim at the rim. Small on purpose — parking the oval in the
-  // middle and swinging at a corner pitch must miss.
-  const edgeAssist =
-    (Math.abs(pitch.targetX) > 0.55 ? 0.05 : 0) +
-    (pitch.targetY < 0.2 || pitch.targetY > 0.8 ? 0.03 : 0);
-  // Contact upgrades are the leeway: each point widens the contact
-  // area ~4% and stretches the timing window ~2.5%, so a geared-up
-  // slugger genuinely reaches balls a rookie whiffs on. Capped so
-  // max gear is generous, never automatic.
-  const windowScale = clamp(1 + (contact - 10) * 0.04 + itemWindow + edgeAssist, 0.55, 1.85);
-  const timingScale = clamp(1 + (contact - 10) * 0.025 + itemWindow * 0.7, 0.6, 1.6);
-  const contactRadius = SWING.contactRadius * windowScale;
-  const timingWindow = SWING.timingWindowSec * timingScale;
+      pitch.type === "fireball" || pitch.type === "bombball" ? 1.1
+    : pitch.type === "multiball" || pitch.type === "magnetball" ? 1.06
+    : pitch.type === "targetball" ? 1.03
+    : pitch.type === "ghostball" ? 0.94
+    : pitch.type === "heavyball" ? 0.92
+    : pitch.type === "twisterball" ? 0.88
+    : pitch.type === "rocketball" ? 0.84
+    : pitch.type === "tinyball" ? 0.68
+    : 1;
+  const timingWindow = SWING.timingWindowSec * clamp(itemScale, 0.78, 1.3);
   const timingMs = Math.round(timingSec * 1000);
   const timingLabel = timingLabelFor(timingSec);
+  // Where timing puts contact across the band: early = right (+1),
+  // apt = centre (0), late = left (-1).
+  const timingPatch = clamp(-timingSec / timingWindow, -1, 1);
+  // Alignment shifts the patch the other way: reticle right of the
+  // ball means the ball meets the left/inner part of the band.
+  const contactPatch = clamp(timingPatch - dx / (RETICLE.width / 2) * 0.45, -1, 1);
 
+  const empty = {
+    wallFt: Math.round(wallRadiusAt(0, stadium) * FT_PER_M),
+    beyondWallFt: 0,
+    contactPatch,
+  };
   const whiff = (label: string): SwingResult => ({
-    kind: "whiff", quality: 0, distanceFt: 0, sprayDeg: 0, launchDeg: 0,
+    kind: "whiff", quality: 0, distanceFt: 0, ...empty,
+    sprayDeg: 0, launchDeg: 0,
     exitMph: 0, hitsJumbotron: false, boardIndex: -1,
     hitsFloodlight: false, floodlightIndex: -1, apexFt: 0,
     hitsFoulPole: false, hitsWall: false,
@@ -468,92 +470,76 @@ export function resolveSwing(input: SwingInput): SwingResult {
   if (Math.abs(timingSec) > timingWindow) {
     return whiff(timingSec < 0 ? "Way early!" : "Way late!");
   }
-  if (aimError > contactRadius * 1.35) {
-    // Oval nowhere near the ball: clean miss.
-    return whiff("Swing and a miss!");
-  }
-  if (aimError > contactRadius) {
-    // Fringe of the hit zone: the bat just clips it and the ball
-    // squirts out of bounds — a foul, sprayed to the side the timing
-    // was heading (early = right, late = left).
-    const side = timingSec <= 0 ? 1 : -1;
+
+  // Tapered rectangle contact. Height grows from the inner edge to
+  // the outer edge; dx is reticle-minus-ball, so the ball's position
+  // across the reticle is -dx.
+  const halfW = (RETICLE.width / 2) * itemScale;
+  const across = clamp((-dx / halfW + 1) / 2, 0, 1); // 0 inner, 1 outer
+  const heightHere = (RETICLE.innerHeight +
+    (RETICLE.outerHeight - RETICLE.innerHeight) * across) * itemScale;
+  const halfH = heightHere / 2;
+  const normX = Math.abs(dx) / halfW;
+  const normY = Math.abs(dy) / halfH;
+  const inBand = normX <= 1 && normY <= 1;
+  const fringe = normX <= 1.28 && normY <= 1.45;
+  if (!fringe) return whiff("Swing and a miss!");
+  if (!inBand) {
+    const side = contactPatch >= 0 ? 1 : -1;
     return {
-      kind: "foul", quality: 0.08, distanceFt: 95,
+      kind: "foul", quality: 0.08, distanceFt: 95, ...empty,
       sprayDeg: side * (52 + Math.random() * 10), launchDeg: 18,
       exitMph: 58, hitsJumbotron: false, boardIndex: -1,
-      hitsFloodlight: false, floodlightIndex: -1, apexFt: 42, hitsFoulPole: false,
-      hitsWall: false, timingMs, timingLabel, pitchType: pitch.type,
+      hitsFloodlight: false, floodlightIndex: -1, apexFt: 42,
+      hitsFoulPole: false, hitsWall: false,
+      timingMs, timingLabel, pitchType: pitch.type,
       multiCount: 1, bullseye: false, fineMargin: null,
-      label: "Foul — clipped it out of bounds",
+      label: "Foul — clipped it off the edge",
     };
   }
 
-  // Contact quality: oval overlap dominates, timing sharpens it.
-  // The oval has to be ON the ball: dead centre + on-time is a
-  // homer even with rookie gear, a quarter-zone off dies on the
-  // track, and half a zone off is a weak foul or a whiff — swinging
-  // anywhere no longer connects. Contact gear widens contactRadius,
-  // which flattens this curve: the same aim error scores higher.
-  // Vertical placement is a CHOICE, not just error: where the oval
-  // sits on the ball sets the launch angle (below), so it is
-  // weighted far less in contact quality than horizontal centring.
-  const qualityError = Math.hypot(dx, dy * 0.5);
-  const aimScore = clamp(1 - 0.8 * Math.pow(qualityError / contactRadius, 1.5), 0, 1);
-  // Timing is a real skill lever: squaring it up inside ±25 ms is
-  // worth a visible chunk of carry, while 90 ms+ off bleeds
-  // distance fast and the edge of the window barely connects.
-  const timingScore = clamp(1 - 0.75 * Math.pow(Math.abs(timingSec) / timingWindow, 1.2), 0, 1);
-  const quality = clamp(aimScore * 0.6 + timingScore * 0.4, 0, 1);
+  // Timing is the main quality lever, then centred alignment, then
+  // vertical edge. A centred reticle swung at the edge of the timing
+  // window is only a weak edge contact; apt timing in the sweet band
+  // is what makes the magical carry.
+  const timingScore = clamp(1 - 0.8 * Math.pow(Math.abs(timingSec) / timingWindow, 1.28), 0, 1);
+  const alignScore = clamp(1 - 0.62 * Math.pow(normX, 1.6), 0, 1);
+  const verticalScore = clamp(1 - 0.38 * Math.pow(normY, 1.7), 0, 1);
+  const sweetBonus = Math.abs(dx) <= RETICLE.sweetHalfWidth && normY <= 0.55
+    ? 0.06 : 0;
+  const quality = clamp(
+    timingScore * 0.55 + alignScore * 0.3 + verticalScore * 0.15 + sweetBonus,
+    0, 1,
+  );
 
-  // Spray: timing is the steering wheel, from the batter's/camera's
-  // point of view — EARLY drives it RIGHT (+spray), perfect timing is
-  // straight down centre, LATE pushes it LEFT. ~255°/s of timing
-  // error, so 100 ms early sends it ~26° toward right field and
-  // 175 ms early threatens the right-field pole; the oval's
-  // horizontal offset and pitch location nudge it further.
-  // Contact patch model: WHERE on the ball the barrel meets it is
-  // set by swing timing + oval position together. Early = top-edge
-  // contact, driven high and to the right; dead-on = centre patch,
-  // straight; late = bottom-edge contact, pushed left and ragged
-  // (variance grows with lateness — genuinely unpredictable).
-  const lateFactor = clamp((timingSec - 0.04) / 0.16, 0, 1);
-  const centred = Math.abs(timingSec) <= 0.025 && Math.hypot(dx, dy) < 0.25;
+  // Spray follows the contact patch: early/right, centred/straight,
+  // late/left. Alignment nudges the same patch, so the read is one
+  // coherent band rather than two competing systems.
+  const lateFactor = clamp((timingSec - 0.035) / 0.09, 0, 1);
+  const centred = Math.abs(timingSec) <= 0.025 && normX < 0.45 && normY < 0.6;
   const sprayDeg = clamp(
-    -timingSec * 255 + dx * 12 - pitch.targetX * 6
-      + (Math.random() - 0.5) * (centred ? 0.6 : 2.5)
-      + (Math.random() - 0.5) * 24 * lateFactor,
+    contactPatch * 34 - pitch.targetX * 3
+      + (Math.random() - 0.5) * (centred ? 0.7 : 2.4)
+      + (Math.random() - 0.5) * 13 * lateFactor,
     -68, 68,
   );
-  // Launch angle comes straight from vertical contact on the oval:
-  // under the ball (dy < 0) = high fly, dead centre = line-drive
-  // carry, on top (dy > 0) = grounder. ~54° per zone unit, no low
-  // ceiling: a deliberate undercut really launches it (apex 150 ft+),
-  // which is also how you reach the roof-edge boards/floodlights.
-  // Vertical patch decides height: oval on top of the ball
-  // (dy > 0) chops it flat into a grounder, under it (dy < 0)
-  // launches. Timing shifts the patch too: early top-edge contact
-  // lifts it high, late bottom-edge contact drops and scatters it.
+  // Vertical edge decides height: reticle under the ball (dy < 0)
+  // lifts it; reticle over the ball (dy > 0) chops a grounder.
+  // Early contact also lifts, late contact drops and scatters.
   const launchDeg = clamp(
-    25 - dy * 62 - timingSec * 85 + (quality - 0.6) * 4
-      + (Math.random() - 0.5) * 2
-      + (Math.random() - 0.5) * 18 * lateFactor,
-    -8, 58,
+    24 - dy * 92 - timingSec * 62 + (quality - 0.62) * 5
+      + (Math.random() - 0.5) * 1.6
+      + (Math.random() - 0.5) * 11 * lateFactor,
+    -7, 57,
   );
 
-  // Exit velocity: bat speed from Power, pitch speed adds a little,
-  // quality is the multiplier that matters. Gold ball = livelier.
   const pitchMph = pitchSpeedMph(pitch);
-  // Power upgrades genuinely reach further: each Power point is a
-  // full mph of bat speed (~1.25 mph exit, ~12 ft of carry on a
-  // barrelled ball), so gear is what takes you from the warning
-  // track to the boards on the grandstand roof edge. Rookie power
-  // homers only when it's squared up; geared power homers on
-  // contact a rookie would watch die at the wall.
-  const batSpeedMph = 68.6 + (power - 10) * 1.0;
+  // Power purely buys bat speed, and therefore distance, but only
+  // through timing/quality: a badly timed swing still dies, while
+  // extra Power can carry a slightly imperfect one.
+  const batSpeedMph = 70.1 + (power - 10) * 0.95;
   const itemExit =
     pitch.type === "heavyball"
-      // Iron: only near-perfect contact carries it — then it flies
-      // forever. Anything less and it dies off the bat.
       ? (quality >= 0.8 ? 13 : quality >= 0.62 ? 2 : -11)
     : pitch.type === "tinyball" ? (quality >= 0.75 ? 10 : 2)
     : pitch.type === "rocketball" ? (quality >= 0.7 ? 9 : 3)
@@ -567,32 +553,31 @@ export function resolveSwing(input: SwingInput): SwingResult {
       pitch.type === "freezeball" || pitch.type === "multiball" ||
       pitch.type === "giantball" ? 3
     : pitch.type === "magnetball" ? 2
-    : pitch.type === "moonball" ? -2 // floaty, but you had all day
+    : pitch.type === "moonball" ? -2
     : 0;
-  // Multi ball: barrel quality decides how many of the three you crush.
   const multiCount = pitch.type === "multiball"
     ? (quality >= 0.88 ? 3 : quality >= 0.68 ? 2 : 1)
     : 1;
   const maxExit = batSpeedMph * 1.24 + pitchMph * 0.13 + itemExit;
-  // Perfect-timing bonus exit velocity, scaled by how well the oval
-  // was centred — timing AND aim together reach the deep seats;
-  // either one alone gets you to the wall, not over the boards.
   const timingBoost =
-    (Math.abs(timingSec) <= 0.025 ? 3.4
-      : Math.abs(timingSec) <= 0.05 ? 2.4
-      : Math.abs(timingSec) <= 0.09 ? 0.8
-      : Math.abs(timingSec) >= 0.14 ? -2.0 : 0) * aimScore;
-  // Driving it into an alley on purpose (early/late timing, oval
-  // centred) keeps its carry — the side boards are a timing skill,
-  // not a consolation prize for mishits.
+    (Math.abs(timingSec) <= 0.025 ? 3.2
+      : Math.abs(timingSec) <= 0.05 ? 2.1
+      : Math.abs(timingSec) <= 0.085 ? 0.6
+      : Math.abs(timingSec) >= 0.115 ? -2.4 : 0) * alignScore;
+  // Intentional alley timing keeps some carry if the reticle was
+  // centred; it no longer rescues a merely early/late swing.
   const alleyBoost =
-    Math.abs(timingSec) >= 0.06 && Math.abs(timingSec) <= 0.15 && aimScore > 0.8 ? 6 : 0;
-  // Off-centre contact bleeds exit velocity superlinearly: quality
-  // 0.85 keeps ~80% of the gap to max, quality 0.6 keeps half.
-  const exitMph = clamp(42 + Math.pow(quality, 1.35) * (maxExit - 42) + timingBoost + alleyBoost, 30, 130);
+    Math.abs(timingSec) >= 0.055 && Math.abs(timingSec) <= 0.11 && alignScore > 0.86
+      ? 3.5 : 0;
+  const exitMph = clamp(
+    40 + Math.pow(quality, 1.45) * (maxExit - 40) + timingBoost + alleyBoost,
+    30, 130,
+  );
 
   const sim = simulate(exitMph, launchDeg, sprayDeg, stadium);
   const distanceFt = Math.round(clamp(sim.carryM * FT_PER_M, 8, 640));
+  const wallFt = Math.round(wallRadiusAt(sprayDeg, stadium) * FT_PER_M);
+  const beyondWallFt = Math.max(0, distanceFt - wallFt);
   const fair = Math.abs(sprayDeg) <= 45 || sim.hitsFoulPole;
 
   let kind: ContactKind;
@@ -639,7 +624,8 @@ export function resolveSwing(input: SwingInput): SwingResult {
   }
 
   return {
-    kind, quality, distanceFt, sprayDeg, launchDeg,
+    kind, quality, distanceFt, wallFt, beyondWallFt, contactPatch,
+    sprayDeg, launchDeg,
     // Exact (unrounded) so the animated flight retraces the scored
     // simulation precisely — board/pole edges are centimetre-sensitive.
     exitMph,
@@ -833,6 +819,26 @@ function supportsAt(x: number, z: number, stadium: StadiumConfig): Support[] {
       out.push({
         y: stadium.wallHeightM + 0.05, surface: SURFACES.wall,
         event: "wall", slope: 0, kind: "cap",
+      });
+    }
+  }
+  // Solid apron between wall back and grandstand front (renderer
+  // buildStadium draws the same slope): balls bounce on it instead
+  // of falling into the old hollow trench.
+  if (absSpray <= 58) {
+    const wallR = wallRadiusAt(spray, stadium);
+    const frontR = grandstandFrontR(spray, stadium) - 0.18;
+    const apronR0 = wallR + 0.55;
+    if (radial >= apronR0 && radial <= frontR) {
+      const frac = (radial - apronR0) / Math.max(0.01, frontR - apronR0);
+      const y0 = stadium.wallHeightM + 0.02;
+      const y1 = 4.18;
+      out.push({
+        y: y0 + (y1 - y0) * frac,
+        surface: SURFACES.deck,
+        event: "stands",
+        slope: (y1 - y0) / Math.max(0.01, frontR - apronR0),
+        kind: "deck",
       });
     }
   }

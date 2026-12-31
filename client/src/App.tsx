@@ -13,13 +13,14 @@ import {
   sluggerStats, type CareerOpponent, type Category, type DuelDifficultyId, type Item,
 } from "../../server/src/catalog";
 import {
-  FIELD, FEEL, ITEM_BALL_HELP, PITCH_LABEL, SCORING, SPECIAL_HINTS, SWING, isItemBall,
+  AIM_LIMITS, FIELD, FEEL, ITEM_BALL_HELP, PITCH_LABEL, SCORING, SPECIAL_HINTS, SWING, isItemBall,
   type ModeId, type PitchType, type SpecialHint,
 } from "./game/tuning";
 import { PITCHERS, nextPitcher, pitcherById, type Pitcher } from "./game/pitchers";
 import {
-  CRITICAL_RULES, evaluateCritical, pickReplayPackage,
-  type CriticalVerdict, type ReplayPackage,
+  CRITICAL_RULES, REPLAY_CAMERAS, evaluateCritical, isFinaleCam,
+  pickReplayPackage, replayPackageForCamera, replayShotDuration,
+  type CriticalVerdict, type ReplayCam, type ReplayPackage,
 } from "./game/critical";
 import { nextPitch, pitchPosition, type Pitch, type TrainingOptions } from "./game/pitches";
 import {
@@ -338,6 +339,18 @@ export function App() {
   // not a text stack over the flight.
   const showPopups = useCallback((_bonuses: Bonus[]) => { void _bonuses; }, []);
 
+  // Notices are toasts, not permanent banners. Tilt reset vanishes
+  // almost immediately after recentring; confirmations linger a
+  // little longer and errors longest.
+  useEffect(() => {
+    if (!notice) return;
+    const ms = notice.startsWith("⟲") ? 1500
+      : notice.startsWith("✓") ? 2600
+      : 4200;
+    const id = window.setTimeout(() => setNotice(""), ms);
+    return () => window.clearTimeout(id);
+  }, [notice]);
+
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const pipCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const rendererRef = useRef<Renderer | null>(null);
@@ -362,6 +375,10 @@ export function App() {
      *  reticle or the swing judgement). */
     aimTX: 0,
     aimTY: 0.5,
+    /** Damped input position before Control wobble is applied. */
+    aimBaseX: 0,
+    aimBaseY: 0.5,
+    lastSwingPointerAt: -10000,
     swingT: -1,
     windupT: -1,
     flight: null as FlightState | null,
@@ -823,7 +840,7 @@ export function App() {
         // the swing slow-mo, then launches the ball through its
         // camera package. Tap skips it.
         e.replayDone = true;
-        const pkg = pickReplayPackage(e.lastReplayPackageId);
+        const pkg = pickReplayPackage(e.lastReplayPackageId, result);
         e.replayPackage = pkg;
         e.lastReplayPackageId = pkg.id;
         setReplayInfo({
@@ -900,6 +917,9 @@ export function App() {
     sfx.ensureAudio();
     if (screenRef.current !== "game") return;
     if (e.phase === "replay") {
+      // The tap that produced the critical hit must never skip its
+      // own replay on release/click. After a short grace, tap skips.
+      if (e.replayT < 0.75) return;
       // Tap skips the replay, straight to the feedback card.
       e.replayShot = -1;
       e.swingT = -1;
@@ -1092,8 +1112,25 @@ export function App() {
         // follow: pointer/tilt jitter never reaches the reticle,
         // camera parallax or swing judgement, with no laggy feel.
         const aimK = 1 - Math.exp(-rawDt * 18);
-        e.aimX += (e.aimTX - e.aimX) * aimK;
-        e.aimY += (e.aimTY - e.aimY) * aimK;
+        e.aimBaseX += (clamp(e.aimTX, -AIM_LIMITS.x, AIM_LIMITS.x) - e.aimBaseX) * aimK;
+        e.aimBaseY += (clamp(e.aimTY, AIM_LIMITS.yMin, AIM_LIMITS.yMax) - e.aimBaseY) * aimK;
+        // Control is aim steadiness. Base Control has a smooth,
+        // readable wobble on both tilt and swipe; upgrades shrink
+        // it toward a locked reticle. It never widens the bat or
+        // timing window. Swing judgement uses this displayed aim.
+        const control = profileRef.current?.contact ?? 10;
+        const wobbleAmp = clamp(0.052 * Math.exp(-(control - 10) * 0.075), 0.008, 0.068);
+        const wobbling = screenRef.current === "game" &&
+          (e.phase === "between" || e.phase === "windup" || e.phase === "pitch");
+        const wt = e.time;
+        const wobX = wobbling
+          ? (Math.sin(wt * 5.1) * 0.62 + Math.sin(wt * 8.3 + 1.7) * 0.38) * wobbleAmp
+          : 0;
+        const wobY = wobbling
+          ? (Math.cos(wt * 4.3 + 0.6) * 0.65 + Math.sin(wt * 7.1) * 0.35) * wobbleAmp * 0.72
+          : 0;
+        e.aimX = clamp(e.aimBaseX + wobX, -AIM_LIMITS.x, AIM_LIMITS.x);
+        e.aimY = clamp(e.aimBaseY + wobY, AIM_LIMITS.yMin, AIM_LIMITS.yMax);
 
         // particles always integrate in real time
         for (const p of e.particles) {
@@ -1113,7 +1150,7 @@ export function App() {
         // frozen contact moment (post-hit jank).
         if (e.swingT >= 0 && e.phase !== "replay") {
           e.swingT += dt;
-          if (e.swingT > 0.95) e.swingT = -1;
+          if (e.swingT > 1.25) e.swingT = -1;
         }
         if (e.pitcherT >= 0) {
           // Pose timeline is tempo-normalised: Heat's high kick takes
@@ -1123,7 +1160,7 @@ export function App() {
         }
         if (e.customizeSwingT >= 0) {
           e.customizeSwingT += rawDt;
-          if (e.customizeSwingT > 1.42) e.customizeSwingT = -1;
+          if (e.customizeSwingT > 1.72) e.customizeSwingT = -1;
         }
         if (e.keeperTossT >= 0) {
           e.keeperTossT += dt / 0.85;
@@ -1392,21 +1429,33 @@ export function App() {
                 // contact effect firing at the hit point as each
                 // freeze begins. The final angle lets the ball
                 // tear away with its trail, then play resumes.
-                const SHOT = 1.05;
-                const shot = Math.min(2, Math.floor(e.replayT / SHOT));
-                const shotT = e.replayT - shot * SHOT;
+                const cams = pkg?.cams ?? ["orbit", "lowHero", "crane"] as ReplayCam[];
+                const durations = cams.map(replayShotDuration);
+                let shot = 0;
+                let shotStart = 0;
+                while (shot < 2 && e.replayT >= shotStart + (durations[shot] ?? 1.15)) {
+                  shotStart += durations[shot] ?? 1.15;
+                  shot += 1;
+                }
+                const shotT = e.replayT - shotStart;
+                const cam = cams[shot] ?? "orbit";
+                const finale = isFinaleCam(cam);
                 if (shot !== e.replayShot) {
                   e.replayShot = shot;
-                  e.replayShotAt = e.replayT;
+                  e.replayShotAt = shotStart;
                   e.replayLaunched = false;
                   e.flight = null;
                   e.trail = [];
                   sfx.swingWhoosh();
                 }
-                const CONTACT_AT = 0.45;
-                const FREEZE_END = 0.78;
+                // Contact angles re-run the swing into a freeze.
+                // Finale angles cut in at contact, hold briefly,
+                // then release near full speed so board/crowd/
+                // crane/pole cameras see the ball arrive.
+                const CONTACT_AT = finale ? 0.18 : 0.45;
+                const FREEZE_END = finale ? 0.34 : 0.8;
                 e.swingT = shotT < CONTACT_AT
-                  ? (shotT / CONTACT_AT) * 0.11
+                  ? 0.11 - (1 - shotT / CONTACT_AT) * 0.08
                   : shotT < FREEZE_END
                     ? 0.11
                     : 0.11 + 0.5 * (1 - Math.exp(-(shotT - FREEZE_END) * 2.2));
@@ -1421,15 +1470,14 @@ export function App() {
                   const at = rendererRef.current?.contactScreen() ?? { x: 42, y: 56 };
                   setContactFx({ id: Date.now() + shot, x: at.x, y: at.y });
                 }
-                // Ball hangs at the hit point through each freeze;
-                // on the last angle it releases and flies slow-mo
-                // out of the close-up, trail and all.
-                stepScale = shotT < FREEZE_END ? 0.015 : shot === 2 ? 0.42 : 0.1;
+                stepScale = shotT < FREEZE_END ? 0.015
+                  : finale ? 0.92
+                  : shot === 2 ? 0.42 : 0.1;
                 if (e.flight) {
                   const d = Math.round(Math.hypot(e.flight.x, e.flight.z) * 3.281);
                   setReplayDist((prev) => (Math.abs(prev - d) >= 2 ? d : prev));
                 }
-                if (e.replayT >= (pkg?.contactHold ?? 3.15) && e.lastResult) {
+                if (e.replayT >= (pkg?.contactHold ?? 3.85) && e.lastResult) {
                   // Hand back to play: normal behind-batter camera
                   // twists toward the ball's travel at full speed,
                   // trail drawing behind it.
@@ -1578,7 +1626,7 @@ export function App() {
                     (e.critical?.critical ?? false);
                   if (wantsReplay && r) {
                     e.replayDone = true;
-                    const pkg = pickReplayPackage(e.lastReplayPackageId);
+                    const pkg = pickReplayPackage(e.lastReplayPackageId, r);
                     e.replayPackage = pkg;
                     e.lastReplayPackageId = pkg.id;
                     setReplayInfo({
@@ -1736,6 +1784,8 @@ export function App() {
           replayCam: e.replayPackage?.cams[Math.max(0, Math.min(2, e.replayShot))] ?? "orbit",
           replayT: e.replayT,
           replayShotT: e.phase === "replay" ? Math.max(0, e.replayT - e.replayShotAt) : 0,
+          replayShotDur: replayShotDuration(
+            e.replayPackage?.cams[Math.max(0, Math.min(2, e.replayShot))] ?? "orbit"),
           pitcherLook: pitcherLookFrom(e.pitcher),
           pitcherHand: e.pitcher.hand,
           pitcherDelivery: e.pitcher.delivery,
@@ -1825,8 +1875,8 @@ export function App() {
     const rect = canvas.getBoundingClientRect();
     const nx = (clientX - rect.left) / rect.width;
     const ny = (clientY - rect.top) / rect.height;
-    engine.current.aimTX = clamp((nx - 0.56) * 2.4, -1.32, 1.32);
-    engine.current.aimTY = clamp((0.6 - ny) / 0.29, -0.22, 1.24);
+    engine.current.aimTX = clamp((nx - 0.56) * 2.4, -AIM_LIMITS.x, AIM_LIMITS.x);
+    engine.current.aimTY = clamp((0.6 - ny) / 0.29, AIM_LIMITS.yMin, AIM_LIMITS.yMax);
   }, []);
 
   useEffect(() => {
@@ -1836,10 +1886,10 @@ export function App() {
         swing();
       }
       const step = 0.09;
-      if (ev.code === "ArrowLeft") engine.current.aimTX = clamp(engine.current.aimTX - step, -1.2, 1.2);
-      if (ev.code === "ArrowRight") engine.current.aimTX = clamp(engine.current.aimTX + step, -1.2, 1.2);
-      if (ev.code === "ArrowUp") engine.current.aimTY = clamp(engine.current.aimTY + step, -0.22, 1.24);
-      if (ev.code === "ArrowDown") engine.current.aimTY = clamp(engine.current.aimTY - step, -0.22, 1.24);
+      if (ev.code === "ArrowLeft") engine.current.aimTX = clamp(engine.current.aimTX - step, -AIM_LIMITS.x, AIM_LIMITS.x);
+      if (ev.code === "ArrowRight") engine.current.aimTX = clamp(engine.current.aimTX + step, -AIM_LIMITS.x, AIM_LIMITS.x);
+      if (ev.code === "ArrowUp") engine.current.aimTY = clamp(engine.current.aimTY + step, AIM_LIMITS.yMin, AIM_LIMITS.yMax);
+      if (ev.code === "ArrowDown") engine.current.aimTY = clamp(engine.current.aimTY - step, AIM_LIMITS.yMin, AIM_LIMITS.yMax);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -1852,9 +1902,9 @@ export function App() {
       const e = engine.current;
       if (!e.tiltBase) e.tiltBase = { gamma: ev.gamma, beta: ev.beta };
       // Set the aim target; the frame loop's damped follow makes
-      // the oval glide instead of jittering with sensor noise.
-      e.aimTX = clamp((ev.gamma - e.tiltBase.gamma) / 24, -1.2, 1.2);
-      e.aimTY = clamp(0.5 + (e.tiltBase.beta - ev.beta) / 34, -0.22, 1.24);
+      // the reticle glide instead of jittering with sensor noise.
+      e.aimTX = clamp((ev.gamma - e.tiltBase.gamma) / 24, -AIM_LIMITS.x, AIM_LIMITS.x);
+      e.aimTY = clamp(0.5 + (e.tiltBase.beta - ev.beta) / 34, AIM_LIMITS.yMin, AIM_LIMITS.yMax);
     };
     window.addEventListener("deviceorientation", onTilt);
     return () => window.removeEventListener("deviceorientation", onTilt);
@@ -1877,15 +1927,17 @@ export function App() {
   }, []);
 
   /** Recalibrate tilt aim from how the phone is held right now and
-   *  recentre the oval — drift correction without toggling tilt off. */
+   *  recentre the reticle — drift correction without toggling tilt off. */
   const resetTilt = useCallback(() => {
     engine.current.tiltBase = null; // next orientation event re-bases
     engine.current.aimX = 0;
     engine.current.aimY = 0.5;
+    engine.current.aimBaseX = 0;
+    engine.current.aimBaseY = 0.5;
     engine.current.aimTX = 0;
     engine.current.aimTY = 0.5;
     sfx.uiBlip();
-    setNotice("⟲ Tilt reset — hold steady, oval recentred");
+    setNotice("⟲ Tilt reset — reticle recentred");
   }, []);
 
   const toggleMute = useCallback(() => {
@@ -1905,6 +1957,7 @@ export function App() {
         const e = engine.current;
         if (e.pitch) {
           e.aimX = e.pitch.targetX; e.aimY = e.pitch.targetY + dy;
+          e.aimBaseX = e.aimX; e.aimBaseY = e.aimY;
           e.aimTX = e.aimX; e.aimTY = e.aimY;
         }
       },
@@ -1919,10 +1972,32 @@ export function App() {
         if (!e.pitch) return;
         e.aimX = e.pitch.targetX;
         e.aimY = e.pitch.targetY + dy;
+        e.aimBaseX = e.aimX; e.aimBaseY = e.aimY;
         e.aimTX = e.aimX; e.aimTY = e.aimY;
         swing(e.pitchStartAt + (e.pitch.flightTime - 0.07 + ms / 1000) * 1000);
       },
       swingSamples: (aimX = 0, aimY = 0.5) => sampleSwing(aimX, aimY),
+      replayCameras: () => REPLAY_CAMERAS,
+      replayTest: (cam: ReplayCam) => {
+        const e = engine.current;
+        if (!e.lastResult) return false;
+        const pkg = replayPackageForCamera(cam);
+        e.replayPackage = pkg;
+        e.lastReplayPackageId = pkg.id;
+        e.replayDone = true;
+        e.flight = null;
+        e.trail = [];
+        e.replayT = 0;
+        e.replayShot = 0;
+        e.replayShotAt = 0;
+        e.replayLaunched = false;
+        e.swingT = 0;
+        e.phase = "replay";
+        e.phaseT = 0;
+        setReplayInfo({ name: pkg.name, reasons: [`Camera test: ${cam}`], tier: 1, exitMph: Math.round(e.lastResult.exitMph) });
+        setReplaying(true);
+        return true;
+      },
       previewItem: (id: string) => { const it = findItem(id); if (it) { setCategory(it.category); setPreview(it); setScreen("customize"); } },
       customize: () => setScreen("customize"),
       result: () => {
@@ -1973,6 +2048,13 @@ export function App() {
         replayShot: engine.current.replayShot,
         replayT: engine.current.replayT,
         replayPackage: engine.current.replayPackage?.id ?? null,
+        replayCams: engine.current.replayPackage?.cams ?? [],
+        aim: {
+          x: engine.current.aimX, y: engine.current.aimY,
+          baseX: engine.current.aimBaseX, baseY: engine.current.aimBaseY,
+          targetX: engine.current.aimTX, targetY: engine.current.aimTY,
+          limits: AIM_LIMITS,
+        },
         critical: engine.current.critical,
         pitcher: engine.current.pitcher.id,
         cpu: {
@@ -1993,7 +2075,7 @@ export function App() {
       <div className="relative flex h-full flex-col">
         <canvas
           ref={canvasRef}
-          aria-label="Slugfest Stars stadium. Drag or move to aim the oval, tap or press Space to swing."
+          aria-label="Slugfest Stars stadium. Drag or move to aim the tapered reticle, tap or press Space to swing."
           className="absolute inset-0 h-full w-full touch-none"
           onPointerMove={(ev) => {
             if (screen === "customize") {
@@ -2058,7 +2140,7 @@ export function App() {
               if (touchPts.current.size >= 2) pinch.current = null;
             }
             if (screen === "game" && pointer.current && ev.pointerType !== "mouse") {
-              swing(); // second finger taps while the first drags the oval
+              swing(); // second finger taps while the first drags the reticle
               return;
             }
             pointer.current = { downAt: performance.now(), x: ev.clientX, y: ev.clientY, sx: ev.clientX, sy: ev.clientY, moved: false, customize: screen === "customize" };
@@ -2139,8 +2221,7 @@ export function App() {
               <span className="text-lg font-black tabular-nums leading-none"><span aria-hidden className="mr-0.5 text-[#ffd23e]">★</span>
                 {hud.mode === "duel" || hud.mode === "career"
                   ? `${hud.score}–${hud.cpuScore}`
-                  : hud.mode === "longball" ? `${hud.score.toLocaleString()} ft`
-                  : hud.score}
+                  : hud.score.toLocaleString()}
               </span>
               <span className="text-[10px] font-black tracking-wide text-white/75">
                 HR <span className="text-sm text-white">{hud.homeRuns}</span>
@@ -2156,7 +2237,7 @@ export function App() {
                 </span>
               ) : hud.mode === "longball" ? (
                 <span className="text-[10px] font-black tracking-wide text-white/75">
-                  {hud.swingsLeft} SWINGS LEFT
+                  {hud.swingsLeft} LEFT · {hud.totalFeet.toLocaleString()} FT
                 </span>
               ) : hud.mode === "training" ? (
                 <span className="text-[10px] font-black tracking-wide text-white/75">NO OUTS</span>
@@ -2391,7 +2472,7 @@ export function App() {
               />
             </h1>
             <p className="candy-chip mx-auto mt-2.5 w-fit max-w-full px-3.5 py-1 text-center text-[11px] font-black leading-snug landscape:hidden">
-              🎯 Drag the oval onto the ball — tap as it crosses!
+              🎯 Centre the tapered reticle — timing is everything!
             </p>
             {!modelsReady && (
               <p role="status" className="candy-chip candy-chip-gold mx-auto mt-2.5 w-fit max-w-full px-3.5 py-1 text-center text-[11px] font-black leading-snug landscape:mx-0">
@@ -2426,9 +2507,9 @@ export function App() {
                     nothing that can go stale like a screenshot. */}
                 <div className="mt-3 grid grid-cols-3 gap-1.5 text-center">
                   {([
-                    ["🎯", "Oval on ball", "drag · tilt · move"],
+                    ["🎯", "Reticle on ball", "drag · tilt · move"],
                     ["👆", "Tap at plate", "SWING · Space"],
-                    ["💥", "Sweet spot", "longer carry"],
+                    ["💥", "Sweet band", "centre = carry"],
                   ] as [string, string, string][]).map(([icon, title, sub]) => (
                     <div key={title} className="candy-card bg-white px-1.5 py-2.5">
                       <span className="block text-2xl leading-none" aria-hidden>{icon}</span>
@@ -2447,7 +2528,24 @@ export function App() {
                   {CRITICAL_RULES.map((rule) => (
                     <span key={rule} className="rounded-full bg-[#123a7d] px-2.5 py-1 text-[10px] font-black leading-tight text-white">{rule}</span>
                   ))}
-                  <span className="candy-chip candy-chip-gold px-2.5 py-1 text-[10px] font-black">🎬 6 directors rotate · tap skips</span>
+                  <span className="candy-chip candy-chip-gold px-2.5 py-1 text-[10px] font-black">🎬 11 replay cameras · tap skips after the opening beat</span>
+                </div>
+                <h3 className="candy-ribbon mt-4 text-[13px] font-black text-white">⭐ SAME POINTS EVERY MODE</h3>
+                <div className="mt-1 flex flex-wrap gap-1.5 text-[11px] font-black">
+                  <span className="rounded-full bg-[#123a7d] px-2.5 py-1 text-white">Fair hit: up to 100 by carry to the wall</span>
+                  <span className="candy-chip candy-chip-gold px-2.5 py-1">Homer: 200 + 1 per ft beyond the wall</span>
+                  <span className="rounded-full bg-[#123a7d] px-2.5 py-1 text-white">Combo multiplies the homer</span>
+                  <span className="rounded-full bg-[#123a7d] px-2.5 py-1 text-white">Called shot +{SCORING.calledShotBonus} · Cycle +{SCORING.cycleBonus}</span>
+                  <span className="rounded-full bg-[#123a7d] px-2.5 py-1 text-white">Thin box = pitch area · reticle can go 90% outside</span>
+                  <span className="rounded-full bg-[#123a7d] px-2.5 py-1 text-white">💪 Power = distance · 🎯 Control = less aim wobble</span>
+                </div>
+                <h3 className="candy-ribbon mt-4 text-[13px] font-black text-white">🎬 REPLAY CAMERAS ×11</h3>
+                <div className="mt-1 flex flex-wrap gap-1.5">
+                  {REPLAY_CAMERAS.map((cam) => (
+                    <span key={cam.id} className="rounded-full bg-[#123a7d] px-2.5 py-1 text-[10px] font-black leading-tight text-white">
+                      {cam.name}
+                    </span>
+                  ))}
                 </div>
                 <p className="mt-2 text-[10px] font-bold text-[#123a7d]/60">
                   Player model: “Baseball Player” by player.dev (CC BY 4.0) · crowd, glove &amp; bat from our Blender pipeline · tap skips replay · slow-mo only on fine-margin wall/board/pole calls
@@ -2478,19 +2576,19 @@ export function App() {
                   <span className="candy-chip candy-chip-gold px-2.5 py-1">💡 Floodlight +{SCORING.floodlightBonus}</span>
                   <span className="rounded-full bg-[#123a7d] px-2.5 py-1 text-white">🚩 Pole +{SCORING.foulPoleBonus}</span>
                   <span className="rounded-full bg-[#123a7d] px-2.5 py-1 text-white">🏟 Boards sit behind the top row — carry it deep</span>
-                  <span className="rounded-full bg-[#123a7d] px-2.5 py-1 text-white">⬇ Oval under ball = high fly · centre = line drive · over = grounder</span>
-                  <span className="rounded-full bg-[#123a7d] px-2.5 py-1 text-white">💪 Power gear = further (each point ≈ +8 ft)</span>
+                  <span className="rounded-full bg-[#123a7d] px-2.5 py-1 text-white">⬇ Reticle under ball = high fly · centre = line drive · over = grounder</span>
+                  <span className="rounded-full bg-[#123a7d] px-2.5 py-1 text-white">💪 Power = further · 🎯 Control = steadier aim, less wobble</span>
                 </div>
                 <h3 className="candy-ribbon mt-4 text-[13px] font-black text-white">🏆 MODES</h3>
                 <div className="mt-1 grid grid-cols-2 gap-1.5 landscape:grid-cols-4">
                   {([
                     ["🎓 Training", "no outs · pick pitches"],
-                    ["🏟 Classic", "homers only · 10 outs"],
+                    ["🏟 Classic", "same points · non-homer is an out"],
                     ["🕹 Arcade", "every hit scores"],
                     ["⚔️ Duel", "4 difficulties · rewards scale"],
                     ["🪜 Career", "8 CPU sluggers in order"],
                     ["⏱ Time Attack", `${SCORING.timeAttackSec}s · clock is the opponent`],
-                    ["🚀 Long Ball", `${SCORING.longBallSwings} swings · total feet`],
+                    ["🚀 Long Ball", `${SCORING.longBallSwings} swings · points + feet`],
                     ["📺 CPU PiP", "watch his at-bat live"],
                     ["👉 Call shot", `+${SCORING.calledShotBonus}`],
                     ["🔄 Cycle", `+${SCORING.cycleBonus}`],
@@ -2767,7 +2865,7 @@ export function App() {
                 {tiltOn && (
                   <button
                     type="button"
-                    aria-label="Reset tilt aiming calibration and recentre the oval"
+                    aria-label="Reset tilt aiming calibration and recentre the reticle"
                     onClick={resetTilt}
                     className="candy-btn candy-yellow mt-2 min-h-11 w-full px-3 text-[13px] font-black leading-tight"
                   >
@@ -2850,14 +2948,14 @@ export function App() {
                   {tiltOn && !replaying && (
                     <button
                       type="button"
-                      aria-label="Reset tilt aiming calibration and recentre the oval"
+                      aria-label="Reset tilt aiming calibration and recentre the reticle"
                       onClick={resetTilt}
                       className="candy-btn candy-yellow mt-2 min-h-10 px-3 text-[12px] font-black leading-tight"
                     >
                       ⟲ Reset tilt aim
                     </button>
                   )}
-                  {hud?.mode !== "classic" && (
+                  {hud && (
                   <div className="mt-2 flex flex-wrap items-center gap-1" role="group" aria-label="Called shot">
                     <span className="mr-0.5 text-[11px] font-black tracking-wider text-[#ffc61a] drop-shadow">CALL</span>
                     {([[-1, "◀ Left"], [0, "Centre"], [1, "Right ▶"]] as const).map(([dir, label]) => (
@@ -2876,7 +2974,7 @@ export function App() {
                     ))}
                   </div>
                   )}
-                  {hud && (hud.mode === "arcade" || hud.mode === "duel" || hud.mode === "career" || hud.mode === "timeattack") && (
+                  {hud && (
                     <p className="mt-1 text-[11px] font-black text-white/85 drop-shadow">
                       Cycle +{SCORING.cycleBonus}: {hud.cycleMask & 1 ? "◀✓ " : "◀· "}{hud.cycleMask & 2 ? "●✓ " : "●· "}{hud.cycleMask & 4 ? "▶✓" : "▶·"}
                       {hud.streak >= 2 ? ` · COMBO ×${hud.streak}` : ""}
@@ -2884,15 +2982,26 @@ export function App() {
                   )}
                   {hud?.mode === "classic" && (
                     <p className="mt-1 text-[11px] font-black text-white/85 drop-shadow">
-                      Classic: only homers count — anything else is an out.
+                      Classic: same points everywhere. Anything except a homer costs an out.
                     </p>
                   )}
                 </div>
                 <button
                   type="button"
                   aria-label="Swing the bat"
-                  onPointerDown={(ev) => { ev.preventDefault(); swing(ev.timeStamp); }}
-                  onClick={(ev) => swing(ev.timeStamp)}
+                  onPointerDown={(ev) => {
+                    ev.preventDefault();
+                    engine.current.lastSwingPointerAt = ev.timeStamp;
+                    swing(ev.timeStamp);
+                  }}
+                  onClick={(ev) => {
+                    // Pointer-down already swung. The click on
+                    // release must not swing again or skip a replay
+                    // that started from this same tap. Keyboard and
+                    // assistive clicks still work.
+                    if (ev.timeStamp - engine.current.lastSwingPointerAt < 700) return;
+                    swing(ev.timeStamp);
+                  }}
                   className="candy-swing relative min-h-[108px] min-w-[108px] shrink-0 whitespace-nowrap !rounded-full px-3 text-[23px] landscape:min-h-[84px] landscape:min-w-[230px] landscape:px-10 landscape:text-[30px] font-black tracking-wide before:absolute before:-inset-3 before:content-['']"
                 >
                   SWING
@@ -2947,19 +3056,23 @@ export function App() {
                     ✨ CUSTOMIZE
                   </h2>
                   {profile && (
-                    <span className="candy-chip min-w-0 truncate px-2 py-1 text-[11px] font-black" aria-label={`Power ${previewStats?.power ?? profile.power}, contact ${previewStats?.contact ?? profile.contact}`}>
-                      PWR {previewStats?.power ?? profile.power}
-                      {previewStats && previewStats.power !== profile.power && (
-                        <span className={previewStats.power > profile.power ? "text-[#7dff8a]" : "text-[#ff9a9a]"}>
-                          {" "}{previewStats.power > profile.power ? "+" : ""}{previewStats.power - profile.power}
-                        </span>
-                      )}
-                      {" · "}CON {previewStats?.contact ?? profile.contact}
-                      {previewStats && previewStats.contact !== profile.contact && (
-                        <span className={previewStats.contact > profile.contact ? "text-[#7dff8a]" : "text-[#ff9a9a]"}>
-                          {" "}{previewStats.contact > profile.contact ? "+" : ""}{previewStats.contact - profile.contact}
-                        </span>
-                      )}
+                    <span className="flex shrink-0 flex-wrap items-center gap-1" aria-label={`Power ${previewStats?.power ?? profile.power}, control ${previewStats?.contact ?? profile.contact}`}>
+                      <span className="candy-chip shrink-0 whitespace-nowrap px-2 py-1 text-[11px] font-black">
+                        PWR {previewStats?.power ?? profile.power}
+                        {previewStats && previewStats.power !== profile.power && (
+                          <span className={previewStats.power > profile.power ? "text-[#7dff8a]" : "text-[#ff9a9a]"}>
+                            {" "}{previewStats.power > profile.power ? "+" : ""}{previewStats.power - profile.power}
+                          </span>
+                        )}
+                      </span>
+                      <span className="candy-chip shrink-0 whitespace-nowrap px-2 py-1 text-[11px] font-black">
+                        CON {previewStats?.contact ?? profile.contact}
+                        {previewStats && previewStats.contact !== profile.contact && (
+                          <span className={previewStats.contact > profile.contact ? "text-[#7dff8a]" : "text-[#ff9a9a]"}>
+                            {" "}{previewStats.contact > profile.contact ? "+" : ""}{previewStats.contact - profile.contact}
+                          </span>
+                        )}
+                      </span>
                     </span>
                   )}
                   <button type="button" aria-label="Done customizing, back to main menu"
@@ -3085,12 +3198,25 @@ export function App() {
                       <p className="truncate text-[13.5px] font-black leading-tight">
                         {preview && !selEquipped ? "👀 " : ""}{selected.name}
                       </p>
-                      <p className="truncate text-[11px] font-bold leading-snug text-[#123a7d]/70">
-                        {designLabel}
-                        {(dPower !== 0 || dContact !== 0) && !selEquipped &&
-                          ` · ${dPower > 0 ? "+" : ""}${dPower} PWR ${dContact > 0 ? "+" : ""}${dContact} CON`}
-                        {preview && ["hairStyle", "hairColor", "face", "facialHair", "glasses", "eyePatch"].includes(selected.category) &&
-                          " · hat hidden for preview"}
+                      <p className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] font-bold leading-snug text-[#123a7d]/70">
+                        <span>{designLabel}</span>
+                        {(dPower !== 0 || dContact !== 0) && !selEquipped && (
+                          <span className="inline-flex shrink-0 flex-wrap gap-1 whitespace-nowrap font-black">
+                            {dPower !== 0 && (
+                              <span className={dPower > 0 ? "text-[#15803d]" : "text-[#dc2626]"}>
+                                {dPower > 0 ? "+" : ""}{dPower} PWR
+                              </span>
+                            )}
+                            {dContact !== 0 && (
+                              <span className={dContact > 0 ? "text-[#15803d]" : "text-[#dc2626]"}>
+                                {dContact > 0 ? "+" : ""}{dContact} CON
+                              </span>
+                            )}
+                          </span>
+                        )}
+                        {preview && ["hairStyle", "hairColor", "face", "facialHair", "glasses", "eyePatch"].includes(selected.category) && (
+                          <span>· hat hidden for preview</span>
+                        )}
                       </p>
                     </div>
                     {preview && !selEquipped && (
@@ -3162,7 +3288,7 @@ export function App() {
                         ["Best Arcade", stats.bestArcade],
                         ["Best Classic", stats.bestClassic],
                         ["Best Time Attack", stats.bestTimeAttack],
-                        ["Best Long Ball", stats.bestLongBall ? `${stats.bestLongBall.toLocaleString()} ft` : "—"],
+                        ["Best Long Ball", stats.bestLongBall ? `${stats.bestLongBall.toLocaleString()} pts` : "—"],
                         ["Career ladder", `${stats.careerBeaten}/${CAREER_OPPONENTS.length}`],
                         ["Duel W–L", `${stats.duelWins}–${stats.duelLosses}`],
                         ["Swings", stats.swings],
@@ -3183,13 +3309,13 @@ export function App() {
                         ["50 homers", stats.homeRuns >= 50, `${Math.min(stats.homeRuns, 50)}/50 HR`],
                         ["400 ft club", stats.longestFt >= 400, stats.longestFt ? `${stats.longestFt} ft best` : "no drive yet"],
                         [`Monster ${SCORING.monsterFt} ft`, stats.longestFt >= SCORING.monsterFt, stats.longestFt ? `${stats.longestFt} ft best` : "no drive yet"],
-                        ["Arcade 3,000", stats.bestArcade >= 3000, `${stats.bestArcade.toLocaleString()} best`],
-                        ["Classic 10 HR", stats.bestClassic >= 10, `${stats.bestClassic} best`],
+                        ["Arcade 1,500", stats.bestArcade >= 1500, `${stats.bestArcade.toLocaleString()} best`],
+                        ["Classic 1,000", stats.bestClassic >= 1000, `${stats.bestClassic.toLocaleString()} pts best`],
                         ["Duel winner", stats.duelWins >= 1, `${stats.duelWins} wins`],
                         ["Career first win", stats.careerBeaten >= 1, `${stats.careerBeaten}/${CAREER_OPPONENTS.length} beaten`],
                         ["Ladder champion", stats.careerBeaten >= CAREER_OPPONENTS.length, `${stats.careerBeaten}/${CAREER_OPPONENTS.length} beaten`],
-                        ["Time Attack 2,500", stats.bestTimeAttack >= 2500, `${stats.bestTimeAttack.toLocaleString()} best`],
-                        ["Long Ball 3,000 ft", stats.bestLongBall >= 3000, stats.bestLongBall ? `${stats.bestLongBall.toLocaleString()} ft best` : "no total yet"],
+                        ["Time Attack 1,200", stats.bestTimeAttack >= 1200, `${stats.bestTimeAttack.toLocaleString()} best`],
+                        ["Long Ball 1,500", stats.bestLongBall >= 1500, stats.bestLongBall ? `${stats.bestLongBall.toLocaleString()} pts best` : "no score yet"],
                         ["Gold hoard 5,000", stats.goldEarned >= 5000, `${stats.goldEarned.toLocaleString()} earned`],
                         ["Century of swings", stats.swings >= 100, `${Math.min(stats.swings, 100)}/100 swings`],
                       ] as [string, boolean, string][]).map(([label, done, progress]) => (
@@ -3236,13 +3362,11 @@ export function App() {
                             : "GAME OVER"}
                 </h2>
                 <p className="mt-1 text-lg font-black tabular-nums">
-                  {hud.mode === "classic"
-                    ? `${hud.score} home runs`
-                    : hud.mode === "duel" || hud.mode === "career"
-                      ? `You ${hud.score.toLocaleString()} — ${hud.cpuScore.toLocaleString()} ${hud.cpuName}`
-                      : hud.mode === "longball"
-                        ? `${hud.score.toLocaleString()} total feet`
-                        : `${hud.score.toLocaleString()} points`}
+                  {hud.mode === "duel" || hud.mode === "career"
+                    ? `You ${hud.score.toLocaleString()} — ${hud.cpuScore.toLocaleString()} ${hud.cpuName}`
+                    : hud.mode === "longball"
+                      ? `${hud.score.toLocaleString()} points · ${hud.totalFeet.toLocaleString()} total feet`
+                      : `${hud.score.toLocaleString()} points`}
                   {hud.longestFt > 0 && ` · longest ${hud.longestFt} ft`}
                 </p>
                 <p className="mt-1 text-sm font-black text-[#123a7d]/75">

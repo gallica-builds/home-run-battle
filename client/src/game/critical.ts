@@ -123,45 +123,88 @@ export const CRITICAL_RULES: string[] = [
 /* Replay director packages                                            */
 /* ------------------------------------------------------------------ */
 
-/** Camera moves the renderer knows how to shoot around the batter. */
+/** Every camera the replay director can shoot. The first six are
+ *  close contact angles; the last five are finale angles that let
+ *  the ball travel to its destination. All eleven are used by the
+ *  packages below (previously the five finales existed in the
+ *  renderer but no package ever selected them). */
 export type ReplayCam =
-  | "orbit"        // orbit dolly around the batter through contact
-  | "jib"          // jib arm: low behind, rising and swinging round
-  | "dugout"       // dugout-rail pan along the base line
-  | "centreField"  // reverse angle push-in from behind the pitcher
-  | "overShoulder" // tight over-the-shoulder punch-in
-  | "lowHero"      // ground-level hero rising past the batter
-  | "whipSide" | "boardFinale" | "crowdCut" | "crane" | "poleCam";
+  | "orbit" | "jib" | "dugout" | "centreField" | "overShoulder"
+  | "lowHero" | "whipSide" | "boardFinale" | "crowdCut" | "crane"
+  | "poleCam";
+
+export const REPLAY_CAMERAS: { id: ReplayCam; name: string; kind: "contact" | "finale"; description: string }[] = [
+  { id: "orbit", name: "Orbit Dolly", kind: "contact", description: "Circles the batter through contact" },
+  { id: "jib", name: "Jib Rise", kind: "contact", description: "Low behind the plate, rising around the swing" },
+  { id: "dugout", name: "Dugout Pan", kind: "contact", description: "Pans in from the dugout rail" },
+  { id: "centreField", name: "Centre Push", kind: "contact", description: "Reverse push-in from behind the pitcher" },
+  { id: "overShoulder", name: "Shoulder Punch", kind: "contact", description: "Tight over-the-shoulder punch-in" },
+  { id: "lowHero", name: "Low Hero", kind: "contact", description: "Ground-level rise past the batter" },
+  { id: "whipSide", name: "Whip Side", kind: "finale", description: "Elevated side pan following the spray" },
+  { id: "boardFinale", name: "Board Finale", kind: "finale", description: "From the boards back toward the incoming ball" },
+  { id: "crowdCut", name: "Crowd Cut", kind: "finale", description: "From the seats as the ball arrives" },
+  { id: "crane", name: "Crane Reveal", kind: "finale", description: "High crane reveal over the whole park" },
+  { id: "poleCam", name: "Pole Cam", kind: "finale", description: "Down-the-line view from the foul pole" },
+];
+
+export const isFinaleCam = (cam: ReplayCam): boolean =>
+  REPLAY_CAMERAS.find((c) => c.id === cam)?.kind === "finale";
+
+/** Contact shots hold the freeze; finale shots release the ball at
+ *  near-full speed so the destination camera actually sees it land. */
+export const replayShotDuration = (cam: ReplayCam): number =>
+  isFinaleCam(cam) ? 1.55 : 1.15;
 
 export interface ReplayPackage {
   id: string;
   name: string;
-  /** Three close-up angles on the same hit, cut in sequence: each
-   *  shot re-runs the slow-mo swing into the contact freeze from
-   *  its own camera (orbit / jib / dugout / reverse / shoulder /
-   *  low hero, all tight on the batter), and the last shot lets
-   *  the ball tear away with its trail before play resumes at full
-   *  speed. Tap skips the whole thing. */
   cams: [ReplayCam, ReplayCam, ReplayCam];
-  /** Seconds from replay start until the package hands back to
-   *  play (three shots of ~1.05 s each). */
   contactHold: number;
 }
 
-/** Six director packages, rotated so consecutive criticals never
- *  repeat the same sequence. Reasonable variety, not a film
- *  festival. */
+const pkg = (id: string, name: string, cams: [ReplayCam, ReplayCam, ReplayCam]): ReplayPackage => ({
+  id, name, cams,
+  contactHold: cams.reduce((sum, cam) => sum + replayShotDuration(cam), 0),
+});
+
+/** Nine packages covering all eleven cameras. The finale is chosen
+ *  contextually when the hit gives a clear destination. */
 export const REPLAY_PACKAGES: ReplayPackage[] = [
-  { id: "orbit-dolly", name: "ORBIT DOLLY", cams: ["orbit", "overShoulder", "lowHero"], contactHold: 3.15 },
-  { id: "jib-rise", name: "JIB RISE", cams: ["jib", "dugout", "orbit"], contactHold: 3.15 },
-  { id: "dugout-pan", name: "DUGOUT PAN", cams: ["dugout", "centreField", "overShoulder"], contactHold: 3.15 },
-  { id: "centre-push", name: "CENTRE PUSH", cams: ["centreField", "orbit", "dugout"], contactHold: 3.15 },
-  { id: "shoulder-punch", name: "SHOULDER PUNCH", cams: ["overShoulder", "lowHero", "centreField"], contactHold: 3.15 },
-  { id: "low-hero", name: "LOW HERO", cams: ["lowHero", "jib", "overShoulder"], contactHold: 3.15 },
+  pkg("orbit-crane", "ORBIT CRANE", ["orbit", "lowHero", "crane"]),
+  pkg("jib-whip", "JIB WHIP", ["jib", "overShoulder", "whipSide"]),
+  pkg("dugout-board", "DUGOUT BOARD", ["dugout", "centreField", "boardFinale"]),
+  pkg("centre-crowd", "CENTRE CROWD", ["centreField", "orbit", "crowdCut"]),
+  pkg("shoulder-pole", "SHOULDER POLE", ["overShoulder", "jib", "poleCam"]),
+  pkg("hero-whip", "HERO WHIP", ["lowHero", "dugout", "whipSide"]),
+  pkg("orbit-board", "ORBIT BOARD", ["orbit", "centreField", "boardFinale"]),
+  pkg("jib-crowd", "JIB CROWD", ["jib", "lowHero", "crowdCut"]),
+  pkg("dugout-crane", "DUGOUT CRANE", ["dugout", "overShoulder", "crane"]),
 ];
 
-/** Pick a package, never repeating the previous one. */
-export function pickReplayPackage(lastId: string | undefined): ReplayPackage {
-  const pool = REPLAY_PACKAGES.filter((p) => p.id !== lastId);
+/** Pick a package, never repeating the previous one. Board, pole,
+ *  crowd and monster destinations get their matching finale. */
+export function pickReplayPackage(
+  lastId: string | undefined,
+  result?: SwingResult | null,
+): ReplayPackage {
+  let pool = REPLAY_PACKAGES.filter((p) => p.id !== lastId);
+  const finale: ReplayCam | null = !result ? null
+    : result.hitsJumbotron || result.hitsFloodlight ? "boardFinale"
+    : result.hitsFoulPole || Math.abs(result.sprayDeg) > 38 ? "poleCam"
+    : result.distanceFt >= SCORING.monsterFt ? "crane"
+    : result.beyondWallFt >= 55 ? "crowdCut"
+    : Math.abs(result.sprayDeg) >= 24 ? "whipSide"
+    : null;
+  if (finale) {
+    const matching = pool.filter((p) => p.cams[2] === finale);
+    if (matching.length > 0) pool = matching;
+  }
   return pool[Math.floor(Math.random() * pool.length)] ?? (REPLAY_PACKAGES[0] as ReplayPackage);
+}
+
+/** Package that puts a named camera in the finale slot, for the
+ *  playtest hook that exercises every director camera. */
+export function replayPackageForCamera(cam: ReplayCam): ReplayPackage {
+  return REPLAY_PACKAGES.find((p) => p.cams.includes(cam)) ??
+    pkg(`test-${cam}`, "CAMERA TEST", ["orbit", "lowHero", cam]);
 }

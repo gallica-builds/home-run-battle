@@ -125,36 +125,29 @@ const local = {
     const state = loadLocal();
     let gold = 0;
     let rank = 0;
+    // Score is unified points in every mode; mirror the server
+    // reward economy exactly for the standalone Pages build.
     if (args.mode === "training") {
       gold = Math.min(30, args.homeRuns * 5);
-    } else if (args.mode === "classic") {
-      gold = args.score * 25 + args.homeRuns * 10;
-      rank = args.score * 6;
-    } else if (args.mode === "arcade") {
-      gold = Math.round(args.score / 12) + args.homeRuns * 8;
-      rank = Math.round(args.score / 60);
-    } else if (args.mode === "timeattack") {
-      gold = Math.round(args.score / 14) + args.homeRuns * 6;
-      rank = Math.round(args.score / 70);
-    } else if (args.mode === "longball") {
-      gold = Math.round(args.score / 18) + args.homeRuns * 8;
-      rank = Math.round(args.score / 90);
     } else if (args.mode === "career") {
       const stage = args.careerStage ?? -1;
       const opp = CAREER_OPPONENTS[stage];
       const unlocked = stage >= 0 && stage <= state.stats.careerBeaten;
       if (args.won && opp && unlocked) {
         const firstClear = stage === state.stats.careerBeaten;
-        gold = Math.round((opp.reward + args.score / 30) * (firstClear ? 1.5 : 1));
-        rank = 40 + stage * 18;
+        gold = Math.round((opp.reward + args.score / 8) * (firstClear ? 1.5 : 1));
+        rank = 40 + stage * 18 + Math.round(args.score / 60);
       } else {
-        gold = 50 + Math.round(args.score / 50);
-        rank = 10;
+        gold = 50 + Math.round(args.score / 12);
+        rank = 10 + Math.round(args.score / 100);
       }
-    } else {
+    } else if (args.mode === "duel") {
       const mult = duelDifficultyById(args.difficulty).rewardMult;
-      gold = Math.round((args.won ? 220 + args.score / 25 : 40 + args.score / 40) * mult);
-      rank = Math.round((args.won ? 60 : 12) * mult);
+      gold = Math.round(((args.won ? 180 : 35) + args.score / 7) * mult);
+      rank = Math.round(((args.won ? 55 : 10) + args.score / 45) * mult);
+    } else {
+      gold = Math.round(args.score / 6) + args.homeRuns * 8;
+      rank = Math.round(args.score / 35);
     }
     const sponsor = findItem(state.slugger.sponsor ?? "");
     if (sponsor && sponsor.price > 0 && args.mode !== "training") {

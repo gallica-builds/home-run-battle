@@ -477,7 +477,7 @@ export function findItem(id: string): Item | undefined {
 }
 
 /* Themed gear sets: equip enough matching pieces and the set wakes up —
-   bonus Power/Contact on top of the pieces, plus a gameplay effect that
+   bonus Power/Control on top of the pieces, plus a gameplay effect that
    fires in Arcade/Duel (see modes.ts). Full set = extra stats. */
 export interface GearSet {
   id: string;
@@ -496,7 +496,7 @@ export const SETS: GearSet[] = [
   {
     id: "flame", name: "Inferno Set", icon: "🔥", need: 3, power: 3, contact: 0,
     items: ["jersey-flames", "pants-flames", "cleats-flames", "gloves-flames", "helmet-flame", "bat-flame", "tape-flames", "sleeves-flames", "bands-flames"],
-    effect: "Combo HR bonus +50 per streak level",
+    effect: "Combo bonus runs hotter",
   },
   {
     id: "gold", name: "Midas Set", icon: "👑", need: 3, power: 2, contact: 2,
@@ -511,17 +511,17 @@ export const SETS: GearSet[] = [
   {
     id: "neon", name: "Neon Set", icon: "⚡", need: 3, power: 2, contact: 1,
     items: ["jersey-neon", "pants-neon", "cleats-neon", "gloves-neon", "helmet-neon", "bat-neon", "tape-neon", "sleeves-neon", "bands-neon"],
-    effect: "Cycle bonus +500 extra",
+    effect: "Cycle bonus +150 extra",
   },
   {
     id: "camo", name: "Camo Set", icon: "🌿", need: 3, power: 1, contact: 2,
     items: ["jersey-camo", "pants-camo", "cleats-camo", "helmet-camo", "bat-camo", "tape-camo", "sleeves-camo", "gloves-camo", "bands-camo"],
-    effect: "Board & pole bonuses +150 extra",
+    effect: "Board, floodlight & pole bonuses +50 extra",
   },
   {
     id: "carbon", name: "Carbon Set", icon: "🖤", need: 3, power: 3, contact: 1,
     items: ["jersey-carbon", "cleats-carbon", "helmet-carbon", "bat-carbon", "sleeves-black", "gloves-black"],
-    effect: "Out-of-the-park bonus +250 extra",
+    effect: "Out-of-the-park bonus +75",
   },
   {
     id: "stars", name: "All-Star Set", icon: "⭐", need: 3, power: 1, contact: 3,
@@ -549,7 +549,7 @@ export function setOfItem(itemId: string): GearSet | undefined {
   return SETS.find((s) => s.items.includes(itemId));
 }
 
-/** Power/Contact derived from equipped gear + active set bonuses.
+/** Power/Control derived from equipped gear + active set bonuses.
  *  Base 10/10 like a rookie. */
 export function sluggerStats(slugger: Record<string, string>): { power: number; contact: number } {
   let power = 10;
@@ -643,10 +643,10 @@ export interface DuelDifficulty {
 }
 
 export const DUEL_DIFFICULTIES: DuelDifficulty[] = [
-  { id: "rookie", name: "Rookie", blurb: "Gentle CPU · learn the race", target: 1800, cpuSkill: 0.36, pitchDifficulty: 0.96, rewardMult: 0.7 },
-  { id: "pro", name: "Pro", blurb: "A real race · honest pitches", target: 2400, cpuSkill: 0.54, pitchDifficulty: 1.06, rewardMult: 1.2 },
-  { id: "allstar", name: "All-Star", blurb: "Sharp CPU · heat on the edges", target: 3200, cpuSkill: 0.67, pitchDifficulty: 1.14, rewardMult: 1.9 },
-  { id: "legend", name: "Legend", blurb: "Relentless CPU · bring your best gear", target: 4200, cpuSkill: 0.8, pitchDifficulty: 1.22, rewardMult: 3 },
+  { id: "rookie", name: "Rookie", blurb: "Gentle CPU · learn the race", target: 900, cpuSkill: 0.36, pitchDifficulty: 0.96, rewardMult: 0.7 },
+  { id: "pro", name: "Pro", blurb: "A real race · honest pitches", target: 1200, cpuSkill: 0.54, pitchDifficulty: 1.06, rewardMult: 1.2 },
+  { id: "allstar", name: "All-Star", blurb: "Sharp CPU · heat on the edges", target: 1600, cpuSkill: 0.67, pitchDifficulty: 1.14, rewardMult: 1.9 },
+  { id: "legend", name: "Legend", blurb: "Relentless CPU · bring your best gear", target: 2200, cpuSkill: 0.8, pitchDifficulty: 1.22, rewardMult: 3 },
 ];
 
 export const duelDifficultyById = (id: string | undefined): DuelDifficulty =>
@@ -670,12 +670,12 @@ export interface CareerOpponent {
 }
 
 export const CAREER_OPPONENTS: CareerOpponent[] = [
-  { id: "rico", name: "Rico Alvarez", title: "“Rookie”", blurb: "Sandlot kid with a big swing and bigger dreams", hand: "R", target: 1600, cpuSkill: 0.34, pitchDifficulty: 0.94, reward: 180, jersey: "#0f766e", accent: "#f8fafc", skin: "#b97a4e", number: "3" },
-  { id: "june", name: "June Park", title: "“Sparky”", blurb: "Quick hands, quicker feet — sprays it everywhere", hand: "L", target: 1900, cpuSkill: 0.42, pitchDifficulty: 0.98, reward: 260, jersey: "#be185d", accent: "#fde68a", skin: "#eec39a", number: "11" },
-  { id: "dan", name: "Dan Osei", title: "“Dinger”", blurb: "All-or-nothing power. When he connects, it goes", hand: "R", target: 2200, cpuSkill: 0.5, pitchDifficulty: 1.02, reward: 360, jersey: "#c2410c", accent: "#f8fafc", skin: "#5a3420", number: "44" },
-  { id: "mika", name: "Mika Tanaka", title: "“Moonshot”", blurb: "Launches moonshots with a metronome swing", hand: "L", target: 2500, cpuSkill: 0.57, pitchDifficulty: 1.06, reward: 480, jersey: "#3730a3", accent: "#a5f3fc", skin: "#f2c79b", number: "27" },
-  { id: "carla", name: "Carla Reyes", title: "“Captain”", blurb: "Veteran captain — never wastes a swing", hand: "R", target: 2800, cpuSkill: 0.64, pitchDifficulty: 1.1, reward: 640, jersey: "#b91c1c", accent: "#fde68a", skin: "#c98d64", number: "8" },
-  { id: "viktor", name: "Viktor Petrov", title: "“The Wall”", blurb: "Built like the outfield wall, hits over it", hand: "R", target: 3100, cpuSkill: 0.7, pitchDifficulty: 1.14, reward: 850, jersey: "#334155", accent: "#f5c542", skin: "#e3b48f", number: "66" },
-  { id: "zara", name: "Zara Khan", title: "“Comet”", blurb: "Fastest bat in the league — blink and it's gone", hand: "L", target: 3500, cpuSkill: 0.76, pitchDifficulty: 1.18, reward: 1100, jersey: "#7e22ce", accent: "#f0abfc", skin: "#96603a", number: "19" },
-  { id: "solomon", name: "Solomon Adeyemi", title: "“King”", blurb: "Reigning Slugfest champion. The final exam", hand: "R", target: 4000, cpuSkill: 0.83, pitchDifficulty: 1.24, reward: 1600, jersey: "#18181b", accent: "#f5c542", skin: "#40240f", number: "1" },
+  { id: "rico", name: "Rico Alvarez", title: "“Rookie”", blurb: "Sandlot kid with a big swing and bigger dreams", hand: "R", target: 800, cpuSkill: 0.34, pitchDifficulty: 0.94, reward: 180, jersey: "#0f766e", accent: "#f8fafc", skin: "#b97a4e", number: "3" },
+  { id: "june", name: "June Park", title: "“Sparky”", blurb: "Quick hands, quicker feet — sprays it everywhere", hand: "L", target: 950, cpuSkill: 0.42, pitchDifficulty: 0.98, reward: 260, jersey: "#be185d", accent: "#fde68a", skin: "#eec39a", number: "11" },
+  { id: "dan", name: "Dan Osei", title: "“Dinger”", blurb: "All-or-nothing power. When he connects, it goes", hand: "R", target: 1100, cpuSkill: 0.5, pitchDifficulty: 1.02, reward: 360, jersey: "#c2410c", accent: "#f8fafc", skin: "#5a3420", number: "44" },
+  { id: "mika", name: "Mika Tanaka", title: "“Moonshot”", blurb: "Launches moonshots with a metronome swing", hand: "L", target: 1250, cpuSkill: 0.57, pitchDifficulty: 1.06, reward: 480, jersey: "#3730a3", accent: "#a5f3fc", skin: "#f2c79b", number: "27" },
+  { id: "carla", name: "Carla Reyes", title: "“Captain”", blurb: "Veteran captain — never wastes a swing", hand: "R", target: 1400, cpuSkill: 0.64, pitchDifficulty: 1.1, reward: 640, jersey: "#b91c1c", accent: "#fde68a", skin: "#c98d64", number: "8" },
+  { id: "viktor", name: "Viktor Petrov", title: "“The Wall”", blurb: "Built like the outfield wall, hits over it", hand: "R", target: 1550, cpuSkill: 0.7, pitchDifficulty: 1.14, reward: 850, jersey: "#334155", accent: "#f5c542", skin: "#e3b48f", number: "66" },
+  { id: "zara", name: "Zara Khan", title: "“Comet”", blurb: "Fastest bat in the league — blink and it's gone", hand: "L", target: 1750, cpuSkill: 0.76, pitchDifficulty: 1.18, reward: 1100, jersey: "#7e22ce", accent: "#f0abfc", skin: "#96603a", number: "19" },
+  { id: "solomon", name: "Solomon Adeyemi", title: "“King”", blurb: "Reigning Slugfest champion. The final exam", hand: "R", target: 2000, cpuSkill: 0.83, pitchDifficulty: 1.24, reward: 1600, jersey: "#18181b", accent: "#f5c542", skin: "#40240f", number: "1" },
 ];

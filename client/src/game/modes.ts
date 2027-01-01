@@ -124,24 +124,24 @@ export function unifiedHitPoints(
       `${result.distanceFt} ft · 200 + ${result.beyondWallFt} beyond wall`);
     const comboMult = 1 + 0.25 * (Math.min(Math.max(streakAfter, 1), 5) - 1);
     const comboExtra = Math.round(base * (comboMult - 1)) +
-      (fx("flame") && streakAfter >= 2 ? 15 * streakAfter : 0);
+      ((fx("flame") || fx("tiger")) && streakAfter >= 2 ? 15 * streakAfter : 0);
     if (comboExtra > 0) {
       add(`🔥 COMBO ×${comboMult.toFixed(2).replace(/0$/, "")}`, comboExtra);
-      if (fx("flame")) bonuses.push({ label: "🔥 Inferno set", detail: "combo runs hotter", points: 0 });
+      if (fx("flame") || fx("tiger")) bonuses.push({ label: fx("tiger") ? "🐯 Tiger set" : "🔥 Inferno set", detail: "combo runs hotter", points: 0 });
     }
     if (result.kind === "monster") {
       bonuses.push({ label: "MONSTER SHOT!", detail: `${result.beyondWallFt} ft beyond the wall`, points: 0 });
     }
     if (result.distanceFt >= SCORING.outOfParkFt) {
-      if (fx("carbon")) add("OUT OF THE PARK!", 75, "+75 · Carbon set");
+      if (fx("carbon") || fx("rocket")) add("OUT OF THE PARK!", 75, fx("rocket") ? "+75 · Comet set" : "+75 · Carbon set");
       else bonuses.push({ label: "OUT OF THE PARK!", detail: `${result.distanceFt} ft`, points: 0 });
     }
     if (result.hitsJumbotron) {
       add(result.boardIndex === 0 ? "BOARD HIT!" : result.boardIndex === 1 ? "LEFT BOARD!" : "RIGHT BOARD!",
-        (result.boardIndex === 0 ? SCORING.jumbotronBonus : SCORING.sideBoardBonus) + (fx("camo") ? 50 : 0));
+        (result.boardIndex === 0 ? SCORING.jumbotronBonus : SCORING.sideBoardBonus) + ((fx("camo") || fx("kaiju")) ? 50 : 0));
     }
-    if (result.hitsFloodlight) add("💡 OFF THE FLOODLIGHT!", SCORING.floodlightBonus + (fx("camo") ? 50 : 0));
-    if (result.hitsFoulPole) add("OFF THE POLE!", SCORING.foulPoleBonus + (fx("camo") ? 50 : 0));
+    if (result.hitsFloodlight) add("💡 OFF THE FLOODLIGHT!", SCORING.floodlightBonus + ((fx("camo") || fx("kaiju")) ? 50 : 0));
+    if (result.hitsFoulPole) add("OFF THE POLE!", SCORING.foulPoleBonus + ((fx("camo") || fx("kaiju")) ? 50 : 0));
     if (opts.calledShot) add("CALLED SHOT!", SCORING.calledShotBonus * (fx("checker") ? 2 : 1));
     if (opts.cycleCompleted) add("CYCLE! ◀ ● ▶", SCORING.cycleBonus + (fx("neon") ? 150 : 0));
     const special: Partial<Record<SwingResult["pitchType"], [string, number]>> = {
@@ -166,7 +166,7 @@ export function unifiedHitPoints(
       ? Math.max(0, Math.min(1, result.distanceFt / result.wallFt)) : 0;
     add("FAIR HIT", Math.round(SCORING.inParkMax * fraction),
       `${result.distanceFt} ft · ${Math.round(fraction * 100)}% to the wall`);
-    if (result.hitsWall) add("OFF THE WALL!", SCORING.wallBonus * (fx("stars") ? 2 : 1));
+    if (result.hitsWall) add("OFF THE WALL!", SCORING.wallBonus * ((fx("stars") || fx("anchor")) ? 2 : 1));
   }
   if (result.bullseye) {
     add("🎯 BULLSEYE!", homer ? SCORING.bullseyeBonus : Math.round(SCORING.bullseyeBonus / 2));
@@ -175,10 +175,10 @@ export function unifiedHitPoints(
     bonuses.push({ label: "🟣 DOUBLE BALL!", detail: `points doubled +${points}`, points });
     points *= 2;
   }
-  if (fx("gold") && points > 0) {
+  if ((fx("gold") || fx("crown")) && points > 0) {
     const extra = Math.round(points * 0.1);
     points += extra;
-    bonuses.push({ label: "👑 Midas set", detail: `+${extra} (10%)`, points: extra });
+    bonuses.push({ label: fx("crown") ? "👑 Crown set" : "🪙 Midas set", detail: `+${extra} (10%)`, points: extra });
   }
   return { points, bonuses };
 }
@@ -439,7 +439,7 @@ export const MODE_INFO: Record<ModeId, { name: string; blurb: string; hint: stri
   },
   classic: {
     name: "Classic",
-    blurb: "Same points · homers avoid outs",
+    blurb: "10 outs · homers keep you alive",
     hint: "Classic: points are the same everywhere, but anything except a homer costs an out.",
   },
   arcade: {
@@ -450,7 +450,7 @@ export const MODE_INFO: Record<ModeId, { name: string; blurb: string; hint: stri
   duel: {
     name: "Duel vs CPU",
     blurb: "Pick a difficulty · race the CPU",
-    hint: "Duel: same points for you and the CPU. Watch his at-bats in the PiP.",
+    hint: "Duel: race the CPU to the target. Watch his at-bats in the PiP.",
   },
   career: {
     name: "Career Ladder",
@@ -465,6 +465,6 @@ export const MODE_INFO: Record<ModeId, { name: string; blurb: string; hint: stri
   longball: {
     name: "Long Ball",
     blurb: `${SCORING.longBallSwings} swings · points + total feet`,
-    hint: "Long Ball: same points as every mode, with total feet tracked over 10 swings.",
+    hint: "Long Ball: 10 swings, points plus total feet.",
   },
 };

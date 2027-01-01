@@ -9,8 +9,8 @@
 // bat handle, elbows travelling through the swing, feet planted),
 // applies the equipped Look as kit pattern textures, and attaches
 // the shape customization the GLB does not carry (hats, hair,
-// glasses, facial hair, expressions, wristbands, sponsor patch,
-// back number) from accessories.ts. The GLB's own cap (brim
+// glasses, facial hair, expressions, wristbands) from
+// accessories.ts. Kit artwork is composed garment print. The GLB's own cap (brim
 // modelled at eye level) and hair shell are hidden so the
 // accessory versions sit joined and above the brow.
 
@@ -19,10 +19,10 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { clone as cloneSkinned } from "three/addons/utils/SkeletonUtils.js";
 import { wristOffsetDir, type JointPose, type Look } from "./character";
 import { buildAccessories, type AccessoryRig } from "./accessories";
-import { patternTexture } from "./textures";
-import { brandById, drawBrandMark } from "./brands";
-import playerGlbUrl from "../assets/player.glb";
-import crowdFanGlbUrl from "../assets/crowd-fan.glb";
+import { garmentTexture, headTexture, parseCustomDesign, patternTexture, sleeveTexture } from "./textures";
+import { brandById } from "./brands";
+import { PLAYER_GLB_B64 } from "../assets/playerGlb";
+import { CROWD_FAN_GLB_B64 } from "../assets/crowdFanGlb";
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 const UP = new THREE.Vector3(0, 1, 0);
@@ -33,29 +33,22 @@ export interface PlayerTemplate {
   glove: THREE.Mesh | null;
 }
 
-/** GLB fetch with retries. A single failed/slow fetch used to leave
- *  the menu with a floating bat + gloves and no batter, pitcher or
- *  crowd (the rejected promise was cached forever and the error
- *  swallowed). Retries back off and cache-bust; a final failure
- *  clears the cache so a later call can try again. */
-async function loadGlb(url: string) {
-  let lastErr: unknown = null;
-  for (let attempt = 0; attempt < 8; attempt++) {
-    try {
-      const src = attempt === 0 ? url : `${url}${url.includes("?") ? "&" : "?"}retry=${attempt}`;
-      return await new GLTFLoader().loadAsync(src);
-    } catch (err) {
-      lastErr = err;
-      await new Promise((r) => setTimeout(r, Math.min(4000, 350 * 2 ** attempt)));
-    }
-  }
-  throw lastErr instanceof Error ? lastErr : new Error("Model failed to load");
+/** GLB bytes ship inside the bundle (assets/*Glb.ts) and parse
+ *  from memory. Fetching the .glb asset worked on the share link
+ *  but never landed in the Muse web-space iframe — no batter,
+ *  pitcher, keeper or crowd, just a floating bat. No network, no
+ *  asset URL, no fetch policy: the models are simply there. */
+async function loadGlb(b64: string) {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new GLTFLoader().parseAsync(bytes.buffer as ArrayBuffer, "");
 }
 
 let playerPromise: Promise<PlayerTemplate> | null = null;
 export function loadPlayerTemplate(): Promise<PlayerTemplate> {
   if (!playerPromise) {
-    playerPromise = loadGlb(playerGlbUrl).then((gltf) => {
+    playerPromise = loadGlb(PLAYER_GLB_B64).then((gltf) => {
       let bat: THREE.Mesh | null = null;
       let glove: THREE.Mesh | null = null;
       const body = new THREE.Group();
@@ -88,7 +81,7 @@ let fanPromise: Promise<FanPart[]> | null = null;
  *  at the shoulder so the crowd shader can raise them. */
 export function loadCrowdFan(): Promise<FanPart[]> {
   if (!fanPromise) {
-    fanPromise = loadGlb(crowdFanGlbUrl).then((gltf) => {
+    fanPromise = loadGlb(CROWD_FAN_GLB_B64).then((gltf) => {
       const parts: FanPart[] = [];
       gltf.scene.traverse((o) => {
         if (o instanceof THREE.Mesh) {
@@ -123,20 +116,6 @@ function solveTwoBone(
   return { mid, end };
 }
 
-/** Plane bent around a cylinder of radius r (edges curl back toward
- *  the body) so chest/back prints hug the torso instead of floating
- *  as flat cards. */
-function curvedPlane(w: number, h: number, r: number): THREE.PlaneGeometry {
-  const geo = new THREE.PlaneGeometry(w, h, 20, 6);
-  const pos = geo.getAttribute("position");
-  for (let i = 0; i < pos.count; i++) {
-    const x = pos.getX(i);
-    pos.setZ(i, -(x * x) / (2 * r));
-  }
-  geo.computeVertexNormals();
-  return geo;
-}
-
 const ARM_UPPER = 0.314;
 const ARM_FORE = 0.271;
 const LEG_THIGH = 0.446;
@@ -151,11 +130,7 @@ export class PlayerModel {
   private accessories: AccessoryRig;
   private wristbands: THREE.Mesh[] = [];
   private wristbandMat = new THREE.MeshStandardMaterial({ roughness: 0.75 });
-  private patchMat = new THREE.MeshStandardMaterial({ roughness: 0.55, transparent: true });
-  private backMat = new THREE.MeshStandardMaterial({ roughness: 0.8, transparent: true });
-  private patch: THREE.Mesh;
-  private backPrint: THREE.Mesh;
-  private collarMat = new THREE.MeshStandardMaterial({ roughness: 0.8 });
+  private collarMat = new THREE.MeshStandardMaterial({ roughness: 0.8, side: THREE.DoubleSide });
   private beltMat = new THREE.MeshStandardMaterial({ roughness: 0.65 });
   /** "catcher" keeps hands + field glove like a pitcher but wears
    *  the batter-side accessories (backwards cap under the mask). */
@@ -191,6 +166,19 @@ export class PlayerModel {
       const child = bone.children.find((c) => c instanceof THREE.Bone);
       if (child) this.restDir.set(name, child.position.clone().normalize());
     }
+    // Helper-bone deformation layer (shoulder / elbow / forearm
+    // twist / finger joints). The shipped GLB has one bone per arm
+    // segment and no finger bones, so plain linear-blend skinning
+    // collapses the deltoid when the arm rises, pinches the elbow
+    // to a crease, twists the whole forearm at the wrist and folds
+    // the hand as one slab. Real helper bones are added to every
+    // clone's skeleton and a share of the nearby skin weights is
+    // moved onto them; pose() then drives each helper at a
+    // fraction of its parent joint's rotation, spreading the same
+    // motion over several pivots so volume survives the pose.
+    // Every PlayerModel gets it: batter, pitcher, keeper and the
+    // Duel/Career CPU slugger are all this class.
+    this.installHelperBones(body);
     if (isPitcher && template.glove) {
       this.glove = template.glove.clone();
       this.glove.castShadow = true;
@@ -208,49 +196,44 @@ export class PlayerModel {
     // ever throws: a visible figure beats an empty plate.
     if (!plain) {
       this.splitKitAtBelt(body);
-      if (!isPitcher) this.removeBareHands(body);
+      this.rewriteGarmentUvs(body);
+      // Batter hands collapse into the batting gloves; pitcher and
+      // keeper hands are inflated so they read as hands, not sticks.
+      this.reshapeHands(body, isPitcher ? 1.32 : 0.06);
     }
+    this.reshapeHead(body);
     this.accessories = buildAccessories();
     this.bone("Head").add(this.accessories.root);
-    // Sponsor chest patch + name/number back print ride the chest,
-    // curved to the torso ellipse and seated flush on the fabric —
-    // printed on the jersey, never a floating card.
-    this.patch = new THREE.Mesh(curvedPlane(0.115, 0.08, 0.2), this.patchMat);
-    this.patch.position.set(0.088, 0.055, 0.144);
-    this.patch.rotation.set(-0.08, 0.38, 0);
-    this.patch.frustumCulled = false;
-    this.backPrint = new THREE.Mesh(curvedPlane(0.27, 0.23, 0.2), this.backMat);
-    this.backPrint.position.set(0, 0.045, -0.143);
-    this.backPrint.rotation.y = Math.PI;
-    this.backPrint.rotation.x = 0.05;
-    this.backPrint.frustumCulled = false;
-    for (const m of [this.patchMat, this.backMat]) {
-      m.polygonOffset = true;
-      m.polygonOffsetFactor = -2;
-      m.depthWrite = false;
-    }
-    this.bone("Chest").add(this.patch, this.backPrint);
-    // Jersey collar ring at the base of the neck: separates neck
-    // from chest so the head never melts into the torso.
+    // Name, number and sponsor are printed into the jersey cloth
+    // itself (garmentTexture) — no floating cards on the torso.
+    // Collar band at the base of the neck: a short conical ring
+    // hugging the neck (the old torus poked out front and sides
+    // as disconnected arcs where it crossed the jersey — part of
+    // the squiggle at the jaw/neck junction).
     const collar = new THREE.Mesh(
-      new THREE.TorusGeometry(0.072, 0.02, 10, 28), this.collarMat);
-    collar.position.set(0, 0.235, 0.005);
-    collar.rotation.x = Math.PI / 2 - 0.18;
-    collar.scale.set(1, 1.12, 1);
+      new THREE.CylinderGeometry(0.064, 0.074, 0.034, 36, 1, true), this.collarMat);
+    collar.position.set(0, 0.23, 0.004);
+    collar.scale.set(1, 1, 0.84);
     collar.castShadow = true;
     collar.frustumCulled = false;
     this.bone("Chest").add(collar);
-    // Belt ring at the waist in the accent colour: jersey cuts at
-    // the belt, belt + pants read as one bottom garment — the
-    // finishing piece of a real baseball uniform.
+    // Flat belt band hugging the waist (a torus read as a swim
+    // ring): open cylinder + a small front buckle. Jersey cuts at
+    // the belt; belt + pants read as one bottom garment.
     const belt = new THREE.Mesh(
-      new THREE.TorusGeometry(0.185, 0.03, 10, 32), this.beltMat);
-    belt.position.set(0, 0.145, 0.005);
-    belt.rotation.x = Math.PI / 2;
-    belt.scale.set(1, 0.82, 1);
+      new THREE.CylinderGeometry(0.178, 0.184, 0.058, 36, 1, true),
+      this.beltMat);
+    belt.position.set(0, 0.145, 0.002);
+    belt.scale.set(1, 1, 0.8);
     belt.castShadow = true;
     belt.frustumCulled = false;
-    this.bone("Hips").add(belt);
+    const buckle = new THREE.Mesh(
+      new THREE.BoxGeometry(0.072, 0.04, 0.014),
+      new THREE.MeshStandardMaterial({ color: "#d4a017", roughness: 0.35, metalness: 0.65 }));
+    buckle.position.set(0, 0.145, 0.146);
+    buckle.castShadow = true;
+    buckle.frustumCulled = false;
+    this.bone("Hips").add(belt, buckle);
     // Wristbands are posed onto the forearms each frame.
     for (let i = 0; i < 2; i++) {
       const band = new THREE.Mesh(
@@ -260,6 +243,231 @@ export class PlayerModel {
       band.visible = false;
       this.wristbands.push(band);
       this.group.add(band);
+    }
+  }
+
+  /** Add helper bones to the cloned skeleton and redistribute a
+   *  share of the arm/hand skin weights onto them.
+   *
+   *  Per side: one shoulder helper at the shoulder joint (driven
+   *  part-way from chest to upper arm, keeping the deltoid round
+   *  when the arm lifts), three elbow helpers straddling the
+   *  elbow (driven at 1/4, 1/2 and 3/4 of the bend, so the joint
+   *  keeps its thickness instead of creasing), two forearm-twist
+   *  helpers along the forearm (driven at 1/3 and 2/3 of the
+   *  hand's twist about the forearm axis, so pronation spirals
+   *  down the forearm instead of collapsing at the wrist), and
+   *  three finger-joint helpers along the hand (driven through a
+   *  graded curl, so the grip angle is shared across joints
+   *  instead of folding the whole hand).
+   *
+   *  Weights move only where the surface is actually near the
+   *  joint (projection along the segment + radial distance), the
+   *  total helper share per vertex is capped so the authored
+   *  bones always keep a say, and each vertex keeps its four
+   *  strongest influences renormalised. At rest every helper sits
+   *  at its bind transform, so the rest pose is unchanged. */
+  private installHelperBones(body: THREE.Object3D) {
+    const meshes: THREE.SkinnedMesh[] = [];
+    body.traverse((o) => {
+      if (o instanceof THREE.SkinnedMesh) meshes.push(o);
+    });
+    if (meshes.length === 0) return;
+    this.group.updateMatrixWorld(true);
+
+    interface HelperDef { name: string; parent: string; position: THREE.Vector3 }
+    const defs: HelperDef[] = [];
+    for (const side of ["L", "R"] as const) {
+      const upper = this.bone(`UpperArm_${side}`);
+      const lower = this.bone(`LowerArm_${side}`);
+      const hand = this.bone(`Hand_${side}`);
+      const fingerDir = new THREE.Vector3(
+        side === "L" ? 0.643 : -0.643, -0.767, 0).normalize();
+      defs.push(
+        { name: `ShoulderHelper_${side}`, parent: "Chest",
+          position: upper.position.clone() },
+        { name: `ElbowHelper1_${side}`, parent: `UpperArm_${side}`,
+          position: lower.position.clone().multiplyScalar(0.78) },
+        { name: `ElbowHelper2_${side}`, parent: `LowerArm_${side}`,
+          position: new THREE.Vector3() },
+        { name: `ElbowHelper3_${side}`, parent: `LowerArm_${side}`,
+          position: hand.position.clone().multiplyScalar(0.22) },
+        { name: `ForearmTwist1_${side}`, parent: `LowerArm_${side}`,
+          position: hand.position.clone().multiplyScalar(0.42) },
+        { name: `ForearmTwist2_${side}`, parent: `LowerArm_${side}`,
+          position: hand.position.clone().multiplyScalar(0.72) },
+        { name: `FingerHelper1_${side}`, parent: `Hand_${side}`,
+          position: fingerDir.clone().multiplyScalar(0.055) },
+        { name: `FingerHelper2_${side}`, parent: `Hand_${side}`,
+          position: fingerDir.clone().multiplyScalar(0.105) },
+        { name: `FingerHelper3_${side}`, parent: `Hand_${side}`,
+          position: fingerDir.clone().multiplyScalar(0.155) },
+      );
+    }
+    const helpers: THREE.Bone[] = [];
+    for (const def of defs) {
+      const bone = new THREE.Bone();
+      bone.name = def.name;
+      bone.position.copy(def.position);
+      this.bone(def.parent).add(bone);
+      this.bones.set(def.name, bone);
+      helpers.push(bone);
+    }
+    this.group.updateMatrixWorld(true);
+    // Register the helpers in every skeleton the clone uses, with
+    // bind inverses from the rest pose (group is identity here).
+    // SkeletonUtils.clone gives every primitive its own Skeleton
+    // but they all share ONE boneInverses array object. Pushing
+    // helper inverses per skeleton bloats that shared array until
+    // its length no longer matches any skeleton's bone count, at
+    // which point Skeleton.init() resets every inverse to identity
+    // and the whole body ribbons. Give each skeleton its own
+    // inverse array: the authored inverses plus the helpers'.
+    const helperInverses = helpers.map((h) => h.matrixWorld.clone().invert());
+    for (const skeleton of new Set(meshes.map((m) => m.skeleton))) {
+      const authoredBones = skeleton.bones.filter((b) => !helpers.includes(b));
+      const authoredInverses = skeleton.boneInverses.slice(0, authoredBones.length);
+      skeleton.bones = [...authoredBones, ...helpers];
+      skeleton.boneInverses = [...authoredInverses, ...helperInverses];
+      // Skeleton sized its bone-matrix buffer for the GLB's 17
+      // bones at construction; appending helpers without resizing
+      // leaves helper-weighted vertices reading past the buffer
+      // (the stretched-scarecrow pitcher). init() reallocates the
+      // buffer for the full bone count and keeps our inverses.
+      skeleton.boneTexture?.dispose();
+      skeleton.boneTexture = null;
+      skeleton.init();
+    }
+    // Rest joint positions are fixed for the whole reweight;
+    // resolving them per vertex (world-matrix walks) made model
+    // construction block the main thread.
+    const sideRest = (["L", "R"] as const).map((side) => {
+      const fingerDir = new THREE.Vector3(
+        side === "L" ? 0.643 : -0.643, -0.767, 0).normalize();
+      const wrist = this.localPos(this.bone(`Hand_${side}`));
+      return {
+        side,
+        sign: side === "L" ? 1 : -1,
+        shoulder: this.localPos(this.bone(`UpperArm_${side}`)),
+        elbow: this.localPos(this.bone(`LowerArm_${side}`)),
+        wrist,
+        fingerDir,
+        fingerTip: wrist.clone().addScaledVector(fingerDir, 0.19),
+      };
+    });
+    const smoothBand = (x: number, centre: number, width: number) => {
+      const t = clamp(1 - Math.abs(x - centre) / width, 0, 1);
+      return t * t * (3 - 2 * t);
+    };
+    const segment = (pt: THREE.Vector3, a: THREE.Vector3, b: THREE.Vector3) => {
+      const ab = b.clone().sub(a);
+      const t = pt.clone().sub(a).dot(ab) / Math.max(ab.lengthSq(), 1e-8);
+      const closest = a.clone().addScaledVector(ab, clamp(t, 0, 1));
+      return { t, radial: pt.distanceTo(closest) };
+    };
+
+    for (const mesh of meshes) {
+      // Geometry is shared with the template until cloned; never
+      // reweight the template's copy.
+      const geo = mesh.geometry.clone();
+      mesh.geometry = geo;
+      const pos = geo.getAttribute("position");
+      const skinIndex = geo.getAttribute("skinIndex");
+      const skinWeight = geo.getAttribute("skinWeight");
+      if (!pos || !skinIndex || !skinWeight) continue;
+      const indexByName = new Map<string, number>();
+      mesh.skeleton.bones.forEach((b, i) => indexByName.set(b.name, i));
+      const pt = new THREE.Vector3();
+      for (let v = 0; v < pos.count; v++) {
+        pt.fromBufferAttribute(pos, v);
+        const weights = new Map<number, number>();
+        for (let k = 0; k < 4; k++) {
+          const w = skinWeight.getComponent(v, k);
+          if (w > 0) {
+            const idx = skinIndex.getComponent(v, k);
+            weights.set(idx, (weights.get(idx) ?? 0) + w);
+          }
+        }
+        let helperTotal = 0;
+        const transfer = (sources: string[], helper: string, fraction: number) => {
+          if (fraction <= 0.001) return;
+          const helperIdx = indexByName.get(helper);
+          if (helperIdx === undefined) return;
+          let sourceTotal = 0;
+          for (const name of sources) {
+            const idx = indexByName.get(name);
+            if (idx !== undefined) sourceTotal += weights.get(idx) ?? 0;
+          }
+          if (sourceTotal <= 0.001) return;
+          const amount = Math.min(
+            sourceTotal * fraction, Math.max(0, 0.82 - helperTotal));
+          if (amount <= 0.0005) return;
+          for (const name of sources) {
+            const idx = indexByName.get(name);
+            if (idx === undefined) continue;
+            const w = weights.get(idx) ?? 0;
+            if (w > 0) weights.set(idx, w - amount * (w / sourceTotal));
+          }
+          weights.set(helperIdx, (weights.get(helperIdx) ?? 0) + amount);
+          helperTotal += amount;
+        };
+
+        for (const { side, sign, shoulder, elbow, wrist, fingerTip } of sideRest) {
+          const upperSeg = segment(pt, shoulder, elbow);
+          const foreSeg = segment(pt, elbow, wrist);
+          // Shoulder: sleeve cap / deltoid surface near the joint.
+          if (pt.x * sign > 0.03) {
+            transfer(["Chest", `UpperArm_${side}`], `ShoulderHelper_${side}`,
+              0.58 * smoothBand(upperSeg.t, 0.13, 0.36) *
+                clamp(1 - upperSeg.radial / 0.2, 0, 1));
+          }
+          // Elbow: signed distance along the arm from the joint.
+          const elbowDist = foreSeg.t > 0
+            ? foreSeg.t * ARM_FORE
+            : (upperSeg.t - 1) * ARM_UPPER;
+          const elbowRadial = Math.min(upperSeg.radial, foreSeg.radial);
+          const elbowFade = clamp(1 - elbowRadial / 0.16, 0, 1);
+          transfer([`UpperArm_${side}`, `LowerArm_${side}`],
+            `ElbowHelper1_${side}`,
+            0.74 * smoothBand(elbowDist, -0.07, 0.085) * elbowFade);
+          transfer([`UpperArm_${side}`, `LowerArm_${side}`],
+            `ElbowHelper2_${side}`,
+            0.78 * smoothBand(elbowDist, 0, 0.085) * elbowFade);
+          transfer([`UpperArm_${side}`, `LowerArm_${side}`],
+            `ElbowHelper3_${side}`,
+            0.74 * smoothBand(elbowDist, 0.06, 0.085) * elbowFade);
+          // Forearm twist: graded along the forearm.
+          const foreFade = clamp(1 - foreSeg.radial / 0.13, 0, 1);
+          transfer([`LowerArm_${side}`], `ForearmTwist1_${side}`,
+            0.64 * smoothBand(foreSeg.t, 0.42, 0.26) * foreFade);
+          transfer([`LowerArm_${side}`], `ForearmTwist2_${side}`,
+            0.7 * smoothBand(foreSeg.t, 0.72, 0.26) * foreFade);
+          // Finger joints: graded along the hand's finger axis.
+          const fingerSeg = segment(pt, wrist, fingerTip);
+          const fingerDist = fingerSeg.t * 0.19;
+          const fingerFade = clamp(1 - fingerSeg.radial / 0.1, 0, 1);
+          transfer([`Hand_${side}`], `FingerHelper1_${side}`,
+            0.68 * smoothBand(fingerDist, 0.055, 0.06) * fingerFade);
+          transfer([`Hand_${side}`], `FingerHelper2_${side}`,
+            0.72 * smoothBand(fingerDist, 0.105, 0.06) * fingerFade);
+          transfer([`Hand_${side}`], `FingerHelper3_${side}`,
+            0.72 * smoothBand(fingerDist, 0.155, 0.06) * fingerFade);
+        }
+
+        if (helperTotal <= 0) continue;
+        const top = [...weights.entries()]
+          .filter(([, w]) => w > 0.0005)
+          .sort((a, b) => b[1] - a[1])
+          .slice(0, 4);
+        const total = top.reduce((sum, [, w]) => sum + w, 0) || 1;
+        for (let k = 0; k < 4; k++) {
+          const entry = top[k];
+          skinIndex.setComponent(v, k, entry ? entry[0] : 0);
+          skinWeight.setComponent(v, k, entry ? entry[1] / total : 0);
+        }
+      }
+      skinIndex.needsUpdate = true;
+      skinWeight.needsUpdate = true;
     }
   }
 
@@ -324,14 +532,56 @@ export class PlayerModel {
     }
   }
 
-  /** Remove the batter's bare skin hands entirely: the sculpted
-   *  batting gloves (renderer, anchored to the bat handle) are the
-   *  hands now, animated by the same grip spline + wrist bridges.
-   *  Skin_1 is one skinned primitive (neck/arms/hands), so hand
-   *  vertices (weighted to Hand_L/R) collapse into the wrist nub,
-   *  hidden inside the glove cuff. Pitcher keeps his hands: the
-   *  throwing hand holds the ball, the other wears the field glove. */
-  private removeBareHands(body: THREE.Object3D) {
+  /** Cylindrical garment UVs from rest position, so jersey and
+   *  pants wear one composed artwork (front centre u=0.5, back seam
+   *  u=0/1) instead of a repeating tile. Non-indexed geometry lets
+   *  back-seam triangles wrap instead of smearing across the print. */
+  private rewriteGarmentUvs(body: THREE.Object3D) {
+    const meshes: THREE.SkinnedMesh[] = [];
+    body.traverse((o) => {
+      if (o instanceof THREE.SkinnedMesh && !Array.isArray(o.material)) meshes.push(o);
+    });
+    for (const o of meshes) {
+      const name = (o.material as THREE.MeshStandardMaterial).name;
+      const isJersey = name === "Kit_White";
+      const isPants = name === "Kit_Grey" || name === "Kit_Bottom";
+      if (!isJersey && !isPants) continue;
+      const geo = o.geometry.index ? o.geometry.toNonIndexed() : o.geometry.clone();
+      const pos = geo.getAttribute("position");
+      const uv = geo.getAttribute("uv");
+      if (!pos || !uv) continue;
+      for (let i = 0; i < pos.count; i++) {
+        const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+        if (isJersey) {
+          uv.setXY(i,
+            0.5 + Math.atan2(x, z) / (Math.PI * 2),
+            clamp((y - 1.06) / 0.52, 0, 1));
+        } else {
+          const cx = Math.abs(x) > 0.03 ? Math.sign(x) * 0.105 : 0;
+          uv.setXY(i,
+            0.5 + Math.atan2(x - cx, z) / (Math.PI * 2),
+            clamp((y - 0.42) / 0.7, 0, 1));
+        }
+      }
+      for (let t = 0; t + 2 < pos.count; t += 3) {
+        const us = [uv.getX(t), uv.getX(t + 1), uv.getX(t + 2)];
+        if (Math.max(...us) - Math.min(...us) > 0.5) {
+          for (let k = 0; k < 3; k++) {
+            const u = uv.getX(t + k);
+            if (u < 0.5) uv.setX(t + k, u + 1);
+          }
+        }
+      }
+      uv.needsUpdate = true;
+      o.geometry = geo;
+    }
+  }
+
+  /** Reshape skin hands around the wrist. Batter: collapse into a
+   *  nub hidden inside the batting glove cuff (the sculpted gloves
+   *  are the hands). Pitcher/keeper: inflate, because the model's
+   *  hands are far too thin next to the ball and mitt. */
+  private reshapeHands(body: THREE.Object3D, scale: number) {
     body.updateMatrixWorld(true);
     const wristRest = new Map<string, THREE.Vector3>();
     for (const side of ["L", "R"] as const) {
@@ -362,8 +612,7 @@ export class PlayerModel {
         }
         if (!wrist) continue;
         v.fromBufferAttribute(pos, i);
-        // Collapse to a nub at the wrist, inside the glove cuff.
-        v.sub(wrist).multiplyScalar(0.06).add(wrist);
+        v.sub(wrist).multiplyScalar(scale).add(wrist);
         pos.setXYZ(i, v.x, v.y, v.z);
       }
       pos.needsUpdate = true;
@@ -371,8 +620,70 @@ export class PlayerModel {
     });
   }
 
-  /** Apply the equipped look: kit pattern textures, accessory
-   *  geometry, sponsor patch, back print, wristbands. */
+  /** Give the head a jaw. The GLB head is a plain ellipsoid
+   *  (half-width 0.086 at the cheekbones, narrowing smoothly to a
+   *  point at the chin, rest y 1.609), so there was no jaw angle
+   *  at all — just the egg point intersecting the neck cylinder,
+   *  which read as a squiggly seam where the two meshes cross.
+   *  Widen the lower head into a jaw profile (half-width ~0.074
+   *  at the jaw angle, y 1.67, still 0.064 at y 1.63), push the
+   *  chin forward and lift the underside, so the head meets the
+   *  neck (half-width 0.058) underneath a clean jaw curve instead
+   *  of stabbing into it. Smoothstep interpolation between the
+   *  profile knots keeps the surface free of ring steps. */
+  private reshapeHead(body: THREE.Object3D) {
+    const profile = (knots: [number, number][], y: number): number => {
+      const first = knots[0] as [number, number];
+      const last = knots[knots.length - 1] as [number, number];
+      if (y <= first[0]) return first[1];
+      if (y >= last[0]) return last[1];
+      for (let i = 0; i + 1 < knots.length; i++) {
+        const [y0, v0] = knots[i] as [number, number];
+        const [y1, v1] = knots[i + 1] as [number, number];
+        if (y <= y1) {
+          const t = (y - y0) / (y1 - y0);
+          return v0 + (v1 - v0) * (t * t * (3 - 2 * t));
+        }
+      }
+      return last[1];
+    };
+    const widthKnots: [number, number][] = [
+      [1.60, 1.95], [1.615, 1.82], [1.63, 1.52], [1.65, 1.30],
+      [1.67, 1.14], [1.69, 1.04], [1.71, 1.0],
+    ];
+    const depthKnots: [number, number][] = [
+      [1.60, 1.28], [1.615, 1.24], [1.63, 1.14], [1.65, 1.07],
+      [1.67, 1.02], [1.69, 1.0], [1.71, 1.0],
+    ];
+    const liftKnots: [number, number][] = [
+      [1.60, 0.016], [1.63, 0.011], [1.65, 0.006], [1.67, 0.002],
+      [1.69, 0.0],
+    ];
+    body.traverse((o) => {
+      if (!(o instanceof THREE.SkinnedMesh) || Array.isArray(o.material)) return;
+      if ((o.material as THREE.MeshStandardMaterial).name !== "Face_H") return;
+      const geo = o.geometry.clone();
+      const pos = geo.getAttribute("position");
+      if (!pos) return;
+      for (let i = 0; i < pos.count; i++) {
+        const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+        if (y >= 1.71) continue;
+        pos.setXYZ(
+          i,
+          x * profile(widthKnots, y),
+          y + profile(liftKnots, y),
+          0.0127 + (z - 0.0127) * profile(depthKnots, y),
+        );
+      }
+      pos.needsUpdate = true;
+      geo.computeVertexNormals();
+      geo.computeBoundingSphere();
+      o.geometry = geo;
+    });
+  }
+
+  /** Apply the equipped look: garment artwork, accessory
+   *  geometry, wristbands. */
   setLook(look: Look) {
     const key = JSON.stringify(look);
     if (key === this.lookKey) return;
@@ -402,23 +713,46 @@ export class PlayerModel {
       m.needsUpdate = true;
     };
     set("Skin_1", look.skin);
-    // Painted face tinted toward the chosen skin tone.
+    // Face painted in the exact skin tone (headTexture): the
+    // shipped peach texture tinted toward the chosen tone left a
+    // cream face on a saturated neck.
     const face = this.materials.get("Face_H");
     if (face) {
-      face.color.set("#ffffff").lerp(new THREE.Color(look.skin), 0.45);
+      face.map = headTexture(look.face, look.skin, look.hairColor);
+      face.color.set("#ffffff");
+      face.needsUpdate = true;
     }
-    // The GLB's kit UVs run ~16–20 units per metre (u 0–20 around
-    // the torso, v 0–14 up it), so a repeat of 3 tiled the artwork
-    // ~60×28 — every design collapsed into dense stripes ("meh").
-    // These repeats put one artwork tile across ~0.45 m of garment:
-    // the emblem reads big on the chest, one tile around a leg.
-    fabric("Kit_White", look.jerseyPattern, look.jersey, look.jerseyAccent, 0.14, 0.11);
-    fabric("Kit_Navy", look.sleevesPattern, look.sleeves, look.sleevesAccent, 0.2, 0.16);
-    fabric("Kit_Grey", look.pantsPattern, look.pants, look.pantsAccent, 0.16, 0.11);
+    // Jersey and pants wear full-cutout artwork on the cylindrical
+    // UVs: scene + chest emblem, sponsor print, name/number in the
+    // back cloth — or the player's own painted cutout. Sleeves wear
+    // their own emblem artwork, not a tile.
+    const garment = (name: string, tex: THREE.Texture) => {
+      const m = this.materials.get(name);
+      if (!m) return;
+      m.map?.dispose();
+      m.map = tex;
+      m.color.set("#ffffff");
+      m.needsUpdate = true;
+    };
+    garment("Kit_White", garmentTexture({
+      kind: "jersey", pattern: look.jerseyPattern, base: look.jersey,
+      accent: look.jerseyAccent, designName: look.jerseyDesign,
+      nameplate: look.nameplate, number: look.jerseyNumber,
+      sponsor: this.role === "batter" ? brandById(look.sponsor) ?? null : null,
+      custom: this.role === "batter" ? parseCustomDesign(look.jerseyCustom) : null,
+    }));
+    garment("Kit_Navy", sleeveTexture(
+      look.sleevesPattern, look.sleeves, look.sleevesAccent, look.jerseyDesign));
+    const pantsPrint = () => garmentTexture({
+      kind: "pants", pattern: look.pantsPattern, base: look.pants,
+      accent: look.pantsAccent, designName: look.pantsDesign,
+      custom: this.role === "batter" ? parseCustomDesign(look.pantsCustom) : null,
+    });
+    garment("Kit_Grey", pantsPrint());
     // Belt + pelvis are the same garment as the pants (see
     // splitKitAtBelt): one bottom piece, jersey cut at the belt.
-    fabric("Kit_Bottom", look.pantsPattern, look.pants, look.pantsAccent, 0.16, 0.11);
-    fabric("Cleat_Black", look.cleatsPattern, look.cleats, look.cleatsAccent, 0.55, 0.45);
+    garment("Kit_Bottom", pantsPrint());
+    fabric("Cleat_Black", look.cleatsPattern, look.cleats, look.cleatsAccent, 1, 1);
     set("Sock_Navy", look.jerseyAccent);
     this.collarMat.color.set(look.jerseyAccent);
     this.beltMat.color.set(look.jerseyAccent);
@@ -441,56 +775,6 @@ export class PlayerModel {
         this.wristbandMat.color.set(look.wristbands);
       }
       this.wristbandMat.needsUpdate = true;
-    }
-    // Sponsor chest patch.
-    const brand = this.role === "batter" ? brandById(look.sponsor) : undefined;
-    this.patch.visible = !!brand;
-    if (brand) {
-      const canvas = document.createElement("canvas");
-      canvas.width = 256; canvas.height = 176;
-      const c = canvas.getContext("2d");
-      if (c) {
-        c.fillStyle = brand.bg;
-        c.beginPath(); c.roundRect(6, 6, 244, 164, 26); c.fill();
-        c.strokeStyle = brand.accent; c.lineWidth = 8;
-        c.beginPath(); c.roundRect(14, 14, 228, 148, 20); c.stroke();
-        drawBrandMark(c, brand, 128, 66, 52);
-        c.fillStyle = brand.fg;
-        c.font = "900 34px system-ui, sans-serif";
-        c.textAlign = "center";
-        c.fillText(brand.name.toUpperCase(), 128, 148);
-        this.patchMat.map?.dispose();
-        this.patchMat.map = new THREE.CanvasTexture(canvas);
-        this.patchMat.needsUpdate = true;
-      }
-    }
-    // Name + number on the back.
-    {
-      const canvas = document.createElement("canvas");
-      canvas.width = 384; canvas.height = 328;
-      const c = canvas.getContext("2d");
-      if (c) {
-        c.clearRect(0, 0, 384, 328);
-        c.textAlign = "center";
-        c.lineJoin = "round";
-        if (look.nameplate) {
-          c.font = "900 44px system-ui, sans-serif";
-          c.strokeStyle = "#ffffff"; c.lineWidth = 10;
-          c.strokeText(look.nameplate.toUpperCase(), 192, 58);
-          c.fillStyle = look.jerseyAccent;
-          c.fillText(look.nameplate.toUpperCase(), 192, 58);
-        }
-        c.font = "900 210px system-ui, sans-serif";
-        c.strokeStyle = "#ffffff"; c.lineWidth = 22;
-        c.strokeText(look.jerseyNumber, 192, 292);
-        c.fillStyle = look.jerseyAccent;
-        c.fillText(look.jerseyNumber, 192, 292);
-        this.backMat.map?.dispose();
-        const tex = new THREE.CanvasTexture(canvas);
-        tex.anisotropy = 4;
-        this.backMat.map = tex;
-        this.backMat.needsUpdate = true;
-      }
     }
   }
 
@@ -538,6 +822,83 @@ export class PlayerModel {
       wrist: this.bone(`Hand_${side}`).getWorldPosition(new THREE.Vector3()),
       elbow: this.bone(`LowerArm_${side}`).getWorldPosition(new THREE.Vector3()),
     };
+  }
+
+  /** Group-local orientation of a bone (group transform divided out). */
+  private localQuat(bone: THREE.Bone): THREE.Quaternion {
+    const groupQ = this.group.getWorldQuaternion(new THREE.Quaternion());
+    const worldQ = bone.getWorldQuaternion(new THREE.Quaternion());
+    return groupQ.invert().multiply(worldQ);
+  }
+
+  /** Drive the helper bones at fractions of their parent joints'
+   *  rotations — the same authored pose, with the deformation
+   *  spread over intermediate pivots so shoulders stay round,
+   *  elbows keep thickness, forearm twist spirals instead of
+   *  collapsing at the wrist, and the grip curl is shared across
+   *  finger joints. Runs for batter, pitcher, keeper and CPU. */
+  private applyHelperBones(
+    p: JointPose,
+    armL: { wrist: THREE.Vector3; elbow: THREE.Vector3 },
+    armR: { wrist: THREE.Vector3; elbow: THREE.Vector3 },
+  ) {
+    this.group.updateMatrixWorld(true);
+    const chestQ = this.localQuat(this.bone("Chest"));
+    // Grip curl shared across the finger helpers: firm on the bat,
+    // softer for the pitcher's ball hand and the keeper's mitt hand.
+    const curl = p.grip ? 0.17 : this.role === "catcher" ? 0.1 : 0.08;
+    for (const side of ["L", "R"] as const) {
+      const arm = side === "L" ? armL : armR;
+      const upperQ = this.localQuat(this.bone(`UpperArm_${side}`));
+      const lowerQ = this.localQuat(this.bone(`LowerArm_${side}`));
+      const handQ = this.localQuat(this.bone(`Hand_${side}`));
+      const set = (name: string, q: THREE.Quaternion) => {
+        const helper = this.bones.get(name);
+        if (helper) this.setLocalQuat(helper, q);
+      };
+      // Shoulder helper follows the arm part-way from the chest:
+      // the deltoid cap keeps its roundness as the arm rises
+      // instead of shearing into the torso or balling up.
+      set(`ShoulderHelper_${side}`, chestQ.clone().slerp(upperQ, 0.42));
+      // Elbow bend split across three pivots.
+      set(`ElbowHelper1_${side}`, upperQ.clone().slerp(lowerQ, 0.25));
+      set(`ElbowHelper2_${side}`, upperQ.clone().slerp(lowerQ, 0.5));
+      set(`ElbowHelper3_${side}`, upperQ.clone().slerp(lowerQ, 0.75));
+      // Forearm twist: only the hand's rotation about the forearm
+      // axis, graded 1/3 and 2/3 down the forearm. Swing-twist
+      // decomposition of hand-vs-forearm in group space.
+      const axis = arm.wrist.clone().sub(arm.elbow);
+      if (axis.lengthSq() > 1e-8) {
+        axis.normalize();
+        const rel = handQ.clone().multiply(lowerQ.clone().invert());
+        const s = rel.x * axis.x + rel.y * axis.y + rel.z * axis.z;
+        const twist = new THREE.Quaternion(
+          axis.x * s, axis.y * s, axis.z * s, rel.w);
+        if (twist.lengthSq() < 1e-8) twist.identity();
+        else {
+          twist.normalize();
+          if (twist.w < 0) {
+            twist.set(-twist.x, -twist.y, -twist.z, -twist.w);
+          }
+        }
+        set(`ForearmTwist1_${side}`,
+          new THREE.Quaternion().slerp(twist, 1 / 3).multiply(lowerQ));
+        set(`ForearmTwist2_${side}`,
+          new THREE.Quaternion().slerp(twist, 2 / 3).multiply(lowerQ));
+      }
+      // Finger joints: graded curl about the hand's lateral axis,
+      // preserving the grip angle across the whole hand.
+      const fingerDir = new THREE.Vector3(
+        side === "L" ? 0.643 : -0.643, -0.767, 0).normalize();
+      const lateral = new THREE.Vector3()
+        .crossVectors(fingerDir, new THREE.Vector3(0, 0, 1)).normalize();
+      const fractions = [0.35, 0.65, 1];
+      for (let i = 0; i < 3; i++) {
+        set(`FingerHelper${i + 1}_${side}`,
+          handQ.clone().multiply(new THREE.Quaternion()
+            .setFromAxisAngle(lateral, curl * (fractions[i] as number))));
+      }
+    }
   }
 
   pose(p: JointPose) {
@@ -738,6 +1099,7 @@ export class PlayerModel {
       orientHand("L", wristL.clone().sub(armL.elbow), facingVec);
       orientHand("R", wristR.clone().sub(armR.elbow), facingVec);
     }
+    this.applyHelperBones(p, armL, armR);
     // Wristbands sit on the forearms, axis along the forearm.
     const bands = [armL, armR];
     for (let i = 0; i < 2; i++) {

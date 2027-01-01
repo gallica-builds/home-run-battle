@@ -19,6 +19,9 @@ export interface StadiumConfig {
    *  the roof edge) so it never blocks the crowd's view. */
   board: { angleDeg: number; w: number; h: number; depth: number };
   palette: {
+    /** The park's whole scene identity — sky, horizon dressing,
+     *  flags and glow — not just a palette swap. */
+    vibe: "dusk-city" | "harbor-day" | "neon-dome" | "mesa-desert" | "palm-cove" | "aurora-night";
     skyTop: string; skyMid: string; skyLow: string;
     grass: string; grassDark: string;
     wall: string; wallTrim: string;
@@ -38,12 +41,13 @@ export const STADIUMS: StadiumConfig[] = [
     wallHeightM: 4.2,
     board: { angleDeg: 0, w: 30, h: 13, depth: 2 },
     palette: {
+      vibe: "dusk-city",
       skyTop: "#4668c8", skyMid: "#f79d7a", skyLow: "#ffdca8",
       grass: "#43b34f", grassDark: "#2e8f3e",
       wall: "#14532d", wallTrim: "#e8c832",
       stands: "#4d6aa8", standsAlt: "#3f5a94", fascia: "#173a75",
       hemiIntensity: 1.05, keyIntensity: 2.75, keyColor: "#ffd9a0",
-      dome: false, skyline: true, trees: true,
+      dome: false, skyline: true, trees: false,
     },
   },
   {
@@ -55,12 +59,13 @@ export const STADIUMS: StadiumConfig[] = [
     wallHeightM: 3.2,
     board: { angleDeg: -11, w: 26, h: 11, depth: 2 },
     palette: {
+      vibe: "harbor-day",
       skyTop: "#1f8fe0", skyMid: "#8fd8ff", skyLow: "#fff3c4",
       grass: "#3cb54f", grassDark: "#2f9a44",
       wall: "#0f5e6b", wallTrim: "#f8fafc",
       stands: "#7d94b8", standsAlt: "#6883ab", fascia: "#14406b",
       hemiIntensity: 1.3, keyIntensity: 3.0, keyColor: "#ffedb8",
-      dome: false, skyline: false, trees: true,
+      dome: false, skyline: false, trees: false,
     },
   },
   {
@@ -72,6 +77,7 @@ export const STADIUMS: StadiumConfig[] = [
     wallHeightM: 4.6,
     board: { angleDeg: 0, w: 34, h: 14, depth: 2 },
     palette: {
+      vibe: "neon-dome",
       skyTop: "#0a1230", skyMid: "#1d3468", skyLow: "#7b3fa0",
       grass: "#2b8a4a", grassDark: "#22703c",
       wall: "#1b2a52", wallTrim: "#22d3ee",
@@ -89,6 +95,7 @@ export const STADIUMS: StadiumConfig[] = [
     wallHeightM: 5.4,
     board: { angleDeg: 7, w: 30, h: 12, depth: 2 },
     palette: {
+      vibe: "mesa-desert",
       skyTop: "#4a2a7a", skyMid: "#e06a7a", skyLow: "#ffc46b",
       grass: "#4a9a44", grassDark: "#3c8438",
       wall: "#7c3f21", wallTrim: "#ffd23e",
@@ -106,6 +113,7 @@ export const STADIUMS: StadiumConfig[] = [
     wallHeightM: 2.8,
     board: { angleDeg: 11, w: 25, h: 10.5, depth: 2 },
     palette: {
+      vibe: "palm-cove",
       skyTop: "#0e9bb5", skyMid: "#6fe3d8", skyLow: "#fff0b3",
       grass: "#35b95e", grassDark: "#2a9a4e",
       wall: "#0b5563", wallTrim: "#ffd23e",
@@ -117,18 +125,19 @@ export const STADIUMS: StadiumConfig[] = [
   {
     id: "stadium-aurora",
     name: "Aurora Field",
-    blurb: "Northern night · 335 lines, 382 alleys, 410 centre",
+    blurb: "Northern lights over snow peaks · 335 lines, 382 alleys, 410 centre",
     wallCentreM: 125.0,
     wallPoleM: 102.1,
     wallHeightM: 4.0,
     board: { angleDeg: 0, w: 32, h: 13, depth: 2 },
     palette: {
-      skyTop: "#06203a", skyMid: "#12507a", skyLow: "#2ee6a8",
+      vibe: "aurora-night",
+      skyTop: "#030b24", skyMid: "#0a2a52", skyLow: "#0d3a4a",
       grass: "#27855a", grassDark: "#1f704a",
       wall: "#0d2f3f", wallTrim: "#2ee6a8",
       stands: "#1d3a52", standsAlt: "#152c40", fascia: "#071c2b",
       hemiIntensity: 0.72, keyIntensity: 2.2, keyColor: "#d9fff2",
-      dome: false, skyline: true, trees: true,
+      dome: false, skyline: false, trees: false,
     },
   },
 ];

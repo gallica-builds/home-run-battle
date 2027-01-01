@@ -30,6 +30,8 @@ import {
 import { MODE_INFO, applySwing, cpuAtBat, isDuelLike, newModeState, setCalledShot, type Bonus, type ModeState } from "./game/modes";
 import { Renderer, sampleSwing, type CameraMode, type Look, type Particle, type SceneState } from "./game/renderer";
 import logoUrl from "./assets/logo.webp";
+import { CostumeEditor, type CostumeSlot } from "./CostumeEditor";
+import type { CustomDesign } from "./game/textures";
 import { STADIUMS, stadiumById } from "./game/stadiums";
 import { brandById } from "./game/brands";
 import * as sfx from "./game/audio";
@@ -106,6 +108,11 @@ function lookFromSlugger(slugger: Record<string, string>): Look {
     tape: color("tape", "#18181b"),
     tapeAccent: get("tape")?.accent ?? "#f8fafc",
     tapePattern: pattern("tape"),
+    jerseyDesign: get("jersey")?.name ?? "Slugfest",
+    pantsDesign: get("pants")?.name ?? "Slugfest",
+    batDesign: get("bat")?.name ?? "Slugfest",
+    jerseyCustom: slugger.customJersey,
+    pantsCustom: slugger.customPants,
     jerseyNumber: get("jerseyNumber")?.text ?? "7",
     nameplate: get("nameplate")?.text ?? "SLUGGER",
     facialHair: slugger.facialHair ?? DEFAULT_SLUGGER.facialHair,
@@ -148,6 +155,7 @@ function pitcherLookFrom(pitcher: Pitcher): Look {
     wristbands: "transparent", wristbandsAccent: pitcher.accent, wristbandsPattern: "hoops",
     sleeves: pitcher.jersey, sleevesAccent: pitcher.accent, sleevesPattern: "plain",
     tape: "#18181b", tapeAccent: "#f8fafc", tapePattern: "plain",
+    jerseyDesign: "Slugfest", pantsDesign: "Slugfest", batDesign: "Slugfest",
     jerseyNumber: pitcher.number, nameplate: "",
     facialHair: "fh-none", helmetStyle: "helmet-blue", batShape: "bat-wood",
     bodyW, bodyH, sponsor: "",
@@ -179,6 +187,7 @@ function cpuLookFrom(opp: CareerOpponent | null, difficultyId: string): Look {
     wristbands: "transparent", wristbandsAccent: accent, wristbandsPattern: "hoops",
     sleeves: jersey, sleevesAccent: accent, sleevesPattern: "plain",
     tape: "#18181b", tapeAccent: "#f8fafc", tapePattern: "plain",
+    jerseyDesign: "Slugfest", pantsDesign: "Slugfest", batDesign: "Slugfest",
     jerseyNumber: opp?.number ?? "99", nameplate: "",
     facialHair: "fh-none", helmetStyle: "helmet-blue", batShape: "bat-wood",
     bodyW: 1, bodyH: 1, sponsor: "",
@@ -199,6 +208,19 @@ const GEOMETRY_ICON: Partial<Record<Category, string>> = {
   helmet: "🧢", hairStyle: "💇", glasses: "🕶️", eyePatch: "🏴‍☠️",
   face: "😀", facialHair: "🧔", body: "🧍", handedness: "↔️",
   skin: "🎨", hairColor: "🎨",
+};
+
+/** Swatch glyph per design so shop previews match their artwork. */
+const PATTERN_GLYPH: Record<string, string> = {
+  kaiju: "🦖", rocket: "🚀", crown: "👑", anchor: "⚓", tiger: "🐯",
+  dragon: "🐉", planet: "🪐", galaxy: "🪐", wavecrest: "🌊", waves: "🌊",
+  bamboo: "🎋", bolt: "⚡", lightning: "⚡", neon: "⚡", flames: "🔥",
+  lava: "🌋", frost: "❄️", gradient: "🌅", sunburst: "☀️", checker: "🏁",
+  camo: "🌿", leopard: "🐆", polka: "⚾", argyle: "💎", plaid: "🪓",
+  circuit: "🔌", confetti: "🎉", zebra: "🦓", tiedye: "🌈", bricks: "🧱",
+  mesh: "🍯", carbon: "🖤", flag: "⭐", sash: "🎗️", hoops: "🔺",
+  stars: "⭐", stripe: "🎗️", houndstooth: "🐾", pinstripe: "⚾",
+  uniform: "⚾", woodgrain: "🪵",
 };
 
 /** CSS swatch that previews an item's design pattern in the shop. */
@@ -278,6 +300,17 @@ function swatchStyle(item: { color: string; accent?: string; pattern?: string; b
       return { background: `repeating-linear-gradient(45deg, ${acc}66 0 3px, transparent 3px 12px), repeating-linear-gradient(-45deg, ${acc}66 0 3px, transparent 3px 12px), ${base}` };
     case "sunburst":
       return { background: `repeating-conic-gradient(from -90deg at 50% 115%, ${acc} 0 10deg, ${base} 10deg 22deg)` };
+    case "kaiju":
+    case "rocket":
+    case "crown":
+    case "anchor":
+    case "tiger":
+    case "dragon":
+    case "planet":
+    case "wavecrest":
+    case "bamboo":
+      // Emblem medallion swatch, matching the garment artwork.
+      return { background: `radial-gradient(circle at 50% 50%, ${acc} 0 26%, transparent 27% 38%, ${acc} 39% 44%, transparent 45%), ${base}` };
     default:
       return { background: `linear-gradient(135deg, ${base} 55%, ${acc} 55%)` };
   }
@@ -290,6 +323,12 @@ export function App() {
 
   const [screen, setScreen] = useState<Screen>("menu");
   const [category, setCategory] = useState<Category>("bat");
+  /** Costume editor: slot being painted + its live draft design. */
+  const [costumeSlot, setCostumeSlot] = useState<CostumeSlot | null>(null);
+  const [costumeDraft, setCostumeDraft] = useState<CustomDesign | null>(null);
+  const costumeDraftRef = useRef<{ slot: CostumeSlot; design: CustomDesign } | null>(null);
+  costumeDraftRef.current = costumeSlot && costumeDraft
+    ? { slot: costumeSlot, design: costumeDraft } : null;
   /** Item being previewed on the slugger — NOT bought/equipped yet. */
   const [preview, setPreview] = useState<Item | null>(null);
   const previewRef = useRef<Item | null>(null);
@@ -415,14 +454,12 @@ export function App() {
     missBall: null as {
       x: number; y: number; z: number;
       vx: number; vy: number; vz: number; age: number;
-      /** Keeper caught it: ball sits in the mitt, then he tosses
-       *  it back to the mound. Wild balls still hit the backstop. */
-      caught: boolean; catchAge: number; tossed: boolean;
+      /** Keeper caught it: the ball stays in the mitt. Wild balls
+       *  still hit the backstop. */
+      caught: boolean; catchAge: number;
     } | null,
     /** Keeper mitt recoil clock (engine time of the catch). */
     keeperCatchAt: -10,
-    /** Keeper throw-back animation 0..1, -1 idle. */
-    keeperTossT: -1,
     /** Duel/Career config for this game. */
     pitchDifficulty: 1,
     duelDifficulty: "pro" as DuelDifficultyId,
@@ -454,6 +491,10 @@ export function App() {
     customizePanY: 0,
     customizeSwingT: -1,
     pendingBonuses: [] as Bonus[],
+    /** Points from the current batted ball, held back from the HUD
+     *  score until the ball lands — the total must never tick up
+     *  mid-flight and steal the anticipation. */
+    pendingScore: 0,
     replayFinalePlayed: false,
     pitcher: PITCHERS[0] as Pitcher,
     pitchesThrown: 0,
@@ -500,6 +541,20 @@ export function App() {
     onError: (e) => setNotice(e instanceof Error ? e.message : "Couldn't equip that."),
     onSettled: invalidate,
   });
+  const saveCustom = useMutation({
+    mutationFn: (args: { slot: CostumeSlot; design: string | null }) =>
+      api.saveCustomDesign(args),
+    onSuccess: (_res, args) => {
+      sfx.coinChime();
+      setNotice(args.design
+        ? `✓ Your ${args.slot} design is on`
+        : `✓ Custom ${args.slot} removed`);
+      setCostumeSlot(null);
+      setCostumeDraft(null);
+    },
+    onError: (e) => setNotice(e instanceof Error ? e.message : "Couldn't save that design."),
+    onSettled: invalidate,
+  });
   const record = useMutation({
     mutationFn: (args: Parameters<typeof api.recordGame>[0]) => api.recordGame(args),
     onSuccess: (res) => setAward({ gold: res.goldAwarded, rank: res.rankAwarded }),
@@ -512,7 +567,9 @@ export function App() {
   // ---- engine helpers -------------------------------------------------
   const syncHud = useCallback(() => {
     const s = engine.current.state;
-    setHud(s ? { ...s } : null);
+    // Score shown excludes the ball still in the air; it lands
+    // (pendingScore clears) the moment the ball does.
+    setHud(s ? { ...s, score: s.score - engine.current.pendingScore } : null);
   }, []);
 
   const burst = useCallback((x: number, y: number, z: number, colors: string[], n: number, spread = 6, gravity = 5.5) => {
@@ -520,29 +577,35 @@ export function App() {
     // Hard particle cap: stacked bursts were part of the board-hit hitch.
     const count = Math.max(0, Math.min(n, 240 - e.particles.length));
     for (let i = 0; i < count; i++) {
+      // White-hot cores mixed through the element colours, fast
+      // out and short-lived: a crack of sparks, not floating confetti.
+      const life = 0.42 + Math.random() * 0.55 + spread * 0.035;
       e.particles.push({
         x, y, z,
-        vx: (Math.random() - 0.5) * spread,
-        vy: Math.random() * spread * 0.9 + 2,
-        vz: (Math.random() - 0.5) * spread,
-        life: 1.4 + Math.random(), maxLife: 2.2,
-        color: colors[i % colors.length] ?? "#ffc61a",
-        size: 1 + Math.random() * 1.6, gravity,
+        vx: (Math.random() - 0.5) * spread * 1.7,
+        vy: Math.random() * spread * 1.15 + 1.6,
+        vz: (Math.random() - 0.5) * spread * 1.7,
+        life, maxLife: life,
+        color: i % 3 === 0 ? "#ffffff" : (colors[i % colors.length] ?? "#ffc61a"),
+        size: 0.85 + Math.random() * 1.5, gravity,
+        angle: Math.random() * Math.PI, spin: (Math.random() - 0.5) * 14,
       });
     }
   }, []);
 
   /** Critical-shot ring burst at the plate — a shockwave of sparks. */
-  const ringBurst = useCallback((colors: string[], n: number) => {
+  const ringBurst = useCallback((colors: string[], n: number, x = 0, y = 1.05) => {
     const e = engine.current;
     for (let i = 0; i < n; i++) {
       const ang = (i / n) * Math.PI * 2;
+      const life = 0.5 + Math.random() * 0.4;
       e.particles.push({
-        x: 0, y: 1.05, z: 0.3,
-        vx: Math.cos(ang) * 4.6, vy: Math.sin(ang) * 2.6 + 1.6, vz: Math.sin(ang) * 4.6,
-        life: 0.9 + Math.random() * 0.5, maxLife: 1.4,
-        color: colors[i % colors.length] ?? "#ffc61a",
-        size: 1.4 + Math.random(), gravity: 2.4,
+        x, y, z: 0.3,
+        vx: Math.cos(ang) * 5.4, vy: Math.sin(ang) * 3.4 + 1.2, vz: Math.sin(ang) * 2.2,
+        life, maxLife: life,
+        color: i % 3 === 0 ? "#ffffff" : (colors[i % colors.length] ?? "#ffc61a"),
+        size: 1.1 + Math.random() * 1.1, gravity: 2.4,
+        angle: ang, spin: (Math.random() - 0.5) * 10,
       });
     }
   }, []);
@@ -550,6 +613,7 @@ export function App() {
   const finishGame = useCallback(() => {
     const e = engine.current;
     if (!e.state || e.recorded) return;
+    e.pendingScore = 0;
     e.recorded = true;
     e.phase = "idle";
     setReplaying(false);
@@ -582,16 +646,20 @@ export function App() {
       sfx.bullpenSting();
     }
     e.pitchesThrown += 1;
-    // Pitch difficulty: duel/career config, arcade ramps with
-    // outs, time attack heats up as the clock drains.
+    // Solo rounds heat up the longer you are in them: gentle,
+    // central pitches first, then more velocity, break, edges and
+    // special balls. Duel/Career difficulty is the level you picked.
+    const heat = e.mode === "timeattack"
+      ? clamp(1 - e.state.timeLeft / SCORING.timeAttackSec, 0, 1)
+      : e.mode === "longball"
+        ? clamp((e.pitchesThrown - 1) / 9, 0, 1)
+        : clamp((e.pitchesThrown - 1) / 34, 0, 1);
     const difficulty = isDuelLike(e.mode) ? e.pitchDifficulty
-      : e.mode === "arcade" ? 1 + e.state.outs * 0.012
-      : e.mode === "timeattack"
-        ? 1 + clamp(1 - e.state.timeLeft / SCORING.timeAttackSec, 0, 1) * 0.16
-        : 1;
+      : e.mode === "training" ? 1
+      : 0.88 + heat * 0.3;
     e.pitch = e.forcedPitch
       ? nextPitch("training", 0, 0, 1, { pitch: e.forcedPitch, speed: 1 }, e.pitcher)
-      : nextPitch(e.mode, e.state.outs, e.state.streak, difficulty, trainingRef.current, e.pitcher);
+      : nextPitch(e.mode, e.state.outs, e.state.streak, difficulty, trainingRef.current, e.pitcher, heat);
     e.forcedPitch = null;
     e.phase = "windup";
     e.phaseT = 0;
@@ -620,7 +688,6 @@ export function App() {
     e.earlySwingAt = 0;
     e.replayShot = -1;
     e.replayLaunched = false;
-    e.keeperTossT = -1;
     e.missBall = null;
     const special = isItemBall(e.pitch.type);
     setPitchLabel(special ? PITCH_LABEL[e.pitch.type].split(" — ")[0] as string : "");
@@ -670,6 +737,9 @@ export function App() {
    *  once the ball has landed / left play (or the replay finished),
    *  never at contact. */
   const showHitCard = useCallback(() => {
+    // The ball has landed / left play (or its flight was skipped):
+    // its points join the score now, with the feedback card.
+    engine.current.pendingScore = 0;
     setHitCardFading(false);
     const e = engine.current;
     const r = e.lastResult;
@@ -715,6 +785,8 @@ export function App() {
     setSpecialHint(null);
     e.state = applySwing(e.state, result);
     e.lastResult = result;
+    // Hold this ball's points out of the HUD total until it lands.
+    e.pendingScore = result && result.kind !== "whiff" ? e.state.lastPoints : 0;
     if (isDuelLike(e.mode) && !e.state.finished) {
       // Queue the CPU's simulated at-bat. It does NOT run while
       // your ball is in the air (the PiP fades out for the flight
@@ -892,7 +964,7 @@ export function App() {
           vy: ((ahead.y - pos.y) * 0.8) / dtPos,
           vz: (0.4 - FIELD.moundZ) / e.pitch.flightTime,
           age: 0,
-          caught: false, catchAge: 0, tossed: false,
+          caught: false, catchAge: 0,
         };
         // Taken pitch: the ball already settled into the keeper's
         // mitt during the late-swing grace — spawn it there, not
@@ -902,7 +974,7 @@ export function App() {
           e.missBall.catchAge = 0.2;
           e.missBall.x = clamp(e.pitch.targetX * 0.74, -0.55, 0.55);
           e.missBall.y = 0.55 + clamp(e.pitch.targetY, -0.1, 1.1) * 0.8;
-          e.missBall.z = -0.55;
+          e.missBall.z = -0.38;
           e.missBall.vx = 0; e.missBall.vy = 0; e.missBall.vz = 0;
           e.keeperCatchAt = e.time - 0.2;
         }
@@ -1049,7 +1121,6 @@ export function App() {
     setPipFaded(false);
     e.timeExpired = false;
     e.missBall = null;
-    e.keeperTossT = -1;
     setTimeLeftUi(mode === "timeattack" ? SCORING.timeAttackSec : null);
     e.state = newModeState(mode, effects, duelConfig);
     setHitCard(null);
@@ -1119,7 +1190,7 @@ export function App() {
         // it toward a locked reticle. It never widens the bat or
         // timing window. Swing judgement uses this displayed aim.
         const control = profileRef.current?.contact ?? 10;
-        const wobbleAmp = clamp(0.052 * Math.exp(-(control - 10) * 0.075), 0.008, 0.068);
+        const wobbleAmp = clamp(0.034 * Math.exp(-(control - 10) * 0.075), 0.006, 0.045);
         const wobbling = screenRef.current === "game" &&
           (e.phase === "between" || e.phase === "windup" || e.phase === "pitch");
         const wt = e.time;
@@ -1132,10 +1203,14 @@ export function App() {
         e.aimX = clamp(e.aimBaseX + wobX, -AIM_LIMITS.x, AIM_LIMITS.x);
         e.aimY = clamp(e.aimBaseY + wobY, AIM_LIMITS.yMin, AIM_LIMITS.yMax);
 
-        // particles always integrate in real time
+        // particles always integrate in real time; strong drag so
+        // sparks punch out then hang for a beat before dropping
+        const drag = Math.exp(-rawDt * 2.6);
         for (const p of e.particles) {
           p.life -= rawDt;
-          p.vy -= p.gravity * rawDt;
+          p.vx *= drag; p.vz *= drag;
+          p.vy = p.vy * drag - p.gravity * rawDt;
+          p.angle += p.spin * rawDt;
           p.x += p.vx * rawDt; p.y += p.vy * rawDt; p.z += p.vz * rawDt;
           if (p.y < 0.1) { p.y = 0.1; p.vy *= -0.35; }
         }
@@ -1162,47 +1237,35 @@ export function App() {
           e.customizeSwingT += rawDt;
           if (e.customizeSwingT > 1.72) e.customizeSwingT = -1;
         }
-        if (e.keeperTossT >= 0) {
-          e.keeperTossT += dt / 0.85;
-          if (e.keeperTossT > 1) e.keeperTossT = -1;
-        }
         if (e.missBall && dt > 0) {
           const b = e.missBall;
           b.age += dt;
-          if (b.caught && !b.tossed) {
-            // Settled in the keeper's mitt, then tossed back.
+          if (b.caught) {
+            // Settled in the keeper's mitt. No throw back: the ball
+            // stays in the glove and the next pitch brings a fresh
+            // one to the mound.
             b.catchAge += dt;
             const gx = clamp((e.pitch?.targetX ?? 0) * 0.74, -0.55, 0.55);
             const gy = 0.55 + clamp(e.pitch?.targetY ?? 0.5, -0.1, 1.1) * 0.8;
             const settle = Math.min(1, dt * 18);
             b.x += (gx - b.x) * settle;
             b.y += (gy - b.y) * settle;
-            b.z += (-0.55 - b.z) * settle;
-            if (b.catchAge > 0.55) {
-              b.tossed = true;
-              e.keeperTossT = 0;
-              // Lob back to the mound: arc that lands in the
-              // pitcher's glove as he comes set for the next one.
-              b.vx = (0 - b.x) / 1.05;
-              b.vy = 3.4;
-              b.vz = 16.5;
-            }
+            b.z += (-0.38 - b.z) * settle;
+            if (b.catchAge > 1.15) e.missBall = null;
           } else {
             b.vy -= 9.8 * dt;
             b.x += b.vx * dt; b.y += b.vy * dt; b.z += b.vz * dt;
             // Keeper catches anything within his reach behind the
             // plate — missed balls no longer hit the wall and
             // roll back. Only wild ones get past him.
-            if (!b.tossed && b.vz < 0 && b.z <= -0.55 &&
+            if (b.vz < 0 && b.z <= -0.38 &&
                 Math.abs(b.x) <= 0.85 && b.y >= 0.15 && b.y <= 1.7) {
               b.caught = true;
               b.catchAge = 0;
-              b.z = -0.55;
+              b.z = -0.38;
               b.vx = 0; b.vy = 0; b.vz = 0;
               e.keeperCatchAt = e.time;
               sfx.mittPop();
-            } else if (b.tossed && b.z > 16.4) {
-              e.missBall = null; // into the pitcher's glove
             } else {
               const R = 0.11;
               if (b.y < R) {
@@ -1237,26 +1300,30 @@ export function App() {
             }
             if (kind !== "frozen" && !e.cpuScored && e.cpuSeqT >= 0.56) {
               e.cpuScored = true;
-              const pts = e.cpuPending.points;
               if (kind === "homer" || kind === "hit") {
                 sfx.batCrack(kind === "homer" ? 0.8 : 0.5, kind);
               } else {
                 sfx.mittPop();
               }
-              e.state = { ...e.state, cpuScore: e.state.cpuScore + pts };
-              if (e.state.cpuScore >= e.state.target && !e.state.finished) {
-                e.state = { ...e.state, finished: true, won: false };
-              }
+              // No points yet: his score lands when his ball does.
               setCpuLabel(kind === "homer"
-                ? `💥 ${e.state.cpuName} +${pts}`
+                ? `💥 ${e.state.cpuName} crushes it…`
                 : kind === "hit"
-                  ? `⚾ ${e.state.cpuName} +${pts}`
+                  ? `⚾ ${e.state.cpuName} puts it in play…`
                   : `💨 ${e.state.cpuName} whiffs`);
-              syncHud();
             }
             const seqDur = kind === "frozen" ? 1.05
               : kind === "whiff" ? 1.55 : 2.0;
             if (e.cpuSeqT >= seqDur) {
+              const pts = e.cpuPending.points;
+              if (pts > 0) {
+                e.state = { ...e.state, cpuScore: e.state.cpuScore + pts };
+                if (e.state.cpuScore >= e.state.target && !e.state.finished) {
+                  e.state = { ...e.state, finished: true, won: false };
+                }
+                setCpuLabel(`${kind === "homer" ? "💥" : "⚾"} ${e.state.cpuName} +${pts}`);
+                syncHud();
+              }
               e.cpuSeqT = -1;
               e.cpuPending = null;
               // He reached the target on that swing: the result
@@ -1357,9 +1424,18 @@ export function App() {
                   } else {
                     sfx.vibrate(FEEL.vibrateHitMs);
                   }
-                  burst(0, 1.05, 0.3,
-                    ELEMENT_BURST[elementFor(profileRef.current?.slugger ?? DEFAULT_SLUGGER)] ?? ["#ffc61a"],
-                    Math.round(8 + pending.quality * 30), 2.5 + pending.quality * 3.5, 3.2);
+                  // Sparks burst from where bat met ball (the aim
+                  // point), scaled by contact quality; a barrelled
+                  // hit also throws a shockwave ring.
+                  const contactX = e.aimX * 0.74;
+                  const contactY = 0.55 + e.aimY * 0.8;
+                  const burstCols =
+                    ELEMENT_BURST[elementFor(profileRef.current?.slugger ?? DEFAULT_SLUGGER)] ?? ["#ffc61a"];
+                  burst(contactX, contactY, 0.3, burstCols,
+                    Math.round(12 + pending.quality * 34), 3 + pending.quality * 4.5, 3.2);
+                  if (pending.quality > 0.72) {
+                    ringBurst(burstCols, Math.round(10 + pending.quality * 12), contactX, contactY);
+                  }
                 } else {
                   sfx.mittPop();
                 }
@@ -1608,6 +1684,8 @@ export function App() {
                     (f.vy < 0 && f.y < 0.55 && e.phaseT > 0.35)) {
                   e.touchdownAt = e.phaseT;
                   e.landingSpot = { x: f.x, y: Math.max(0, f.y - 0.2), z: f.z };
+                  // Touchdown: the held-back points land with the ball.
+                  if (e.pendingScore !== 0) { e.pendingScore = 0; syncHud(); }
                 }
               }
               if (e.phase === "flight") {
@@ -1677,7 +1755,14 @@ export function App() {
         const pv = screenRef.current === "customize" ? previewRef.current : null;
         const effectiveSlugger: Record<string, string> = pv
           ? { ...baseSlugger, [pv.category]: pv.id }
-          : baseSlugger;
+          : { ...baseSlugger };
+        if (pv?.category === "jersey") delete effectiveSlugger.customJersey;
+        if (pv?.category === "pants") delete effectiveSlugger.customPants;
+        const draft = costumeDraftRef.current;
+        if (draft && screenRef.current === "customize") {
+          effectiveSlugger[draft.slot === "jersey" ? "customJersey" : "customPants"] =
+            JSON.stringify(draft.design);
+        }
         if (pv && ["hairStyle", "hairColor", "face", "facialHair", "glasses", "eyePatch"].includes(pv.category)
             && (effectiveSlugger.helmet ?? "").startsWith("helmet-")
             && effectiveSlugger.helmet !== "helmet-none") {
@@ -1699,7 +1784,7 @@ export function App() {
             pitchBall = {
               x: pitchBall.x + (e.pitch.targetX - pitchBall.x) * ease,
               y: pitchBall.y + (e.pitch.targetY - pitchBall.y) * ease,
-              z: pitchBall.z + (-0.55 - pitchBall.z) * ease,
+              z: pitchBall.z + (-0.38 - pitchBall.z) * ease,
             };
           }
         } else if (inGame && e.missBall && e.phase !== "windup" && e.phase !== "pitch") {
@@ -1818,11 +1903,11 @@ export function App() {
             gloveY: e.pitch && (e.phase === "windup" || e.phase === "pitch" || e.phase === "miss")
               ? e.pitch.targetY : 0.55,
             catch: clamp((e.time - e.keeperCatchAt) / 0.45, 0, 1),
-            toss: e.keeperTossT,
+            toss: -1,
             rise: screenRef.current === "result" ? 0.85
               : e.phase === "flight" || e.phase === "replay" ? 0.45
-              : e.phase === "between" ? 0.7
-              : e.phase === "miss" && e.missBall?.caught ? 0.5
+              : e.phase === "between" ? 0.35
+              : e.phase === "miss" && e.missBall?.caught ? 0.18
               : 0,
           },
           cpuPip: {
@@ -2115,10 +2200,17 @@ export function App() {
               aimFromPointer(ev.clientX, ev.clientY);
             } else if (screen === "game" && pointer.current) {
               const rect = ev.currentTarget.getBoundingClientRect();
+              // Swipe aim obeys the same hard boundary as every
+              // other input: at least 5% of the reticle stays in
+              // the pitch box. The old wider clamp let the target
+              // park far past the stop, so reversing a swipe had
+              // dead travel before the reticle moved back.
               engine.current.aimTX = clamp(
-                engine.current.aimTX + ((ev.clientX - pointer.current.x) / rect.width) * 3.6, -1.32, 1.32);
+                engine.current.aimTX + ((ev.clientX - pointer.current.x) / rect.width) * 3.6,
+                -AIM_LIMITS.x, AIM_LIMITS.x);
               engine.current.aimTY = clamp(
-                engine.current.aimTY - ((ev.clientY - pointer.current.y) / rect.height) * 2.6, -0.12, 1.12);
+                engine.current.aimTY - ((ev.clientY - pointer.current.y) / rect.height) * 2.6,
+                AIM_LIMITS.yMin, AIM_LIMITS.yMax);
               pointer.current.x = ev.clientX;
               pointer.current.y = ev.clientY;
             }
@@ -2351,8 +2443,8 @@ export function App() {
         {banner && screen === "game" && (
           <div className="pointer-events-none absolute left-3 top-[15%] z-10 max-w-[min(62vw,300px)] text-left">
             <div
-              className={`${banner.title.startsWith("⚡") ? "critical-banner " : "candy-pop "}logo-title text-[26px] leading-none sm:text-4xl ${
-                banner.tone === "red" ? "logo-title-coral" : ""
+              className={`${banner.title.startsWith("⚡") ? "critical-banner " : "candy-pop "}announce-title text-[26px] leading-tight sm:text-4xl ${
+                banner.tone === "red" ? "announce-title-red" : banner.tone === "white" ? "announce-title-white" : ""
               }`}
             >
               {banner.title}
@@ -2523,35 +2615,32 @@ export function App() {
                   <span className="candy-btn candy-green min-w-[128px] flex-1 !rounded-full px-1 py-1.5 leading-tight">⏱ PERFECT → centre · deep</span>
                   <span className="candy-btn candy-pink min-w-[92px] flex-1 !rounded-full px-1 py-1.5 leading-tight">LATE → left</span>
                 </div>
-                <h3 className="candy-ribbon mt-4 text-[13px] font-black text-white">⚡ CRITICAL = SLOW-MO REPLAY</h3>
-                <div className="mt-1 flex flex-wrap gap-1.5">
-                  {CRITICAL_RULES.map((rule) => (
-                    <span key={rule} className="rounded-full bg-[#123a7d] px-2.5 py-1 text-[10px] font-black leading-tight text-white">{rule}</span>
+                <div className="mt-1.5 flex flex-wrap gap-1.5 text-[11px] font-black">
+                  <span className="rounded-full bg-[#123a7d] px-2.5 py-1 text-white">⬇ Reticle under ball = high fly · centre = line drive · over = grounder</span>
+                  <span className="rounded-full bg-[#123a7d] px-2.5 py-1 text-white">↔ Side homers: reticle centred, swing a touch early (right) or late (left) — the alleys are shorter than centre</span>
+                  <span className="rounded-full bg-[#123a7d] px-2.5 py-1 text-white">💪 Power = distance · 🎯 Control = steadier aim</span>
+                  <span className="rounded-full bg-[#123a7d] px-2.5 py-1 text-white">🌡 Solo rounds heat up as you go: faster, trickier, more special balls</span>
+                </div>
+                <h3 className="candy-ribbon mt-4 text-[13px] font-black text-white">🏆 MODES</h3>
+                <div className="mt-1 grid grid-cols-2 gap-1.5 landscape:grid-cols-4">
+                  {([
+                    ["🎓 Training", "no outs · pick your pitches"],
+                    ["🏟 Classic", "10 outs · only homers keep you alive"],
+                    ["🕹 Arcade", "every fair hit scores"],
+                    ["⚔️ Duel", "race the CPU · pick a difficulty"],
+                    ["🪜 Career", "8 CPU sluggers in order"],
+                    ["⏱ Time Attack", `${SCORING.timeAttackSec}s on the clock`],
+                    ["🚀 Long Ball", `${SCORING.longBallSwings} swings · points + feet`],
+                    ["● Gold Balls", "earned by playing, spent on gear"],
+                  ] as [string, string][]).map(([title, sub]) => (
+                    <div key={title} className="candy-card bg-white px-2 py-1.5">
+                      <span className="block text-[11px] font-black leading-tight">{title}</span>
+                      <span className="block text-[9px] font-bold text-[#123a7d]/60">{sub}</span>
+                    </div>
                   ))}
-                  <span className="candy-chip candy-chip-gold px-2.5 py-1 text-[10px] font-black">🎬 11 replay cameras · tap skips after the opening beat</span>
                 </div>
-                <h3 className="candy-ribbon mt-4 text-[13px] font-black text-white">⭐ SAME POINTS EVERY MODE</h3>
-                <div className="mt-1 flex flex-wrap gap-1.5 text-[11px] font-black">
-                  <span className="rounded-full bg-[#123a7d] px-2.5 py-1 text-white">Fair hit: up to 100 by carry to the wall</span>
-                  <span className="candy-chip candy-chip-gold px-2.5 py-1">Homer: 200 + 1 per ft beyond the wall</span>
-                  <span className="rounded-full bg-[#123a7d] px-2.5 py-1 text-white">Combo multiplies the homer</span>
-                  <span className="rounded-full bg-[#123a7d] px-2.5 py-1 text-white">Called shot +{SCORING.calledShotBonus} · Cycle +{SCORING.cycleBonus}</span>
-                  <span className="rounded-full bg-[#123a7d] px-2.5 py-1 text-white">Thin box = pitch area · reticle can go 90% outside</span>
-                  <span className="rounded-full bg-[#123a7d] px-2.5 py-1 text-white">💪 Power = distance · 🎯 Control = less aim wobble</span>
-                </div>
-                <h3 className="candy-ribbon mt-4 text-[13px] font-black text-white">🎬 REPLAY CAMERAS ×11</h3>
-                <div className="mt-1 flex flex-wrap gap-1.5">
-                  {REPLAY_CAMERAS.map((cam) => (
-                    <span key={cam.id} className="rounded-full bg-[#123a7d] px-2.5 py-1 text-[10px] font-black leading-tight text-white">
-                      {cam.name}
-                    </span>
-                  ))}
-                </div>
-                <p className="mt-2 text-[10px] font-bold text-[#123a7d]/60">
-                  Player model: “Baseball Player” by player.dev (CC BY 4.0) · crowd, glove &amp; bat from our Blender pipeline · tap skips replay · slow-mo only on fine-margin wall/board/pole calls
-                </p>
-                <h3 className="candy-ribbon mt-4 text-[13px] font-black text-white">🎯 SPECIAL BALLS ×16</h3>
-                <p className="mt-1 text-[10px] font-bold text-[#123a7d]/60">Arcade / Duel / Career / Time Attack / Long Ball · practice any in Training · hint chip tells you live</p>
+                <h3 className="candy-ribbon mt-4 text-[13px] font-black text-white">🎯 SPECIAL BALLS</h3>
+                <p className="mt-1 text-[10px] font-bold text-[#123a7d]/60">They show up in Arcade, Duel, Career, Time Attack and Long Ball. The hint chip names each one live, and Training lets you practice any of them.</p>
                 <div className="mt-1 grid grid-cols-2 gap-1.5 landscape:grid-cols-4">
                   {ITEM_BALL_HELP.map((b) => (
                     <div key={b.type} className="candy-card flex items-center gap-1.5 bg-white px-2 py-1.5">
@@ -2560,7 +2649,8 @@ export function App() {
                     </div>
                   ))}
                 </div>
-                <h3 className="candy-ribbon mt-4 text-[13px] font-black text-white">🧢 PITCHERS ×6 · ROTATE EVERY 9</h3>
+                <h3 className="candy-ribbon mt-4 text-[13px] font-black text-white">🧢 PITCHERS</h3>
+                <p className="mt-1 text-[10px] font-bold text-[#123a7d]/60">Six arms, each with his own stuff. A fresh pitcher takes the mound every 9 pitches.</p>
                 <div className="mt-1 grid grid-cols-2 gap-1.5 landscape:grid-cols-3">
                   {PITCHERS.map((arm) => (
                     <div key={arm.id} className="candy-card bg-white px-2 py-1.5">
@@ -2569,38 +2659,26 @@ export function App() {
                     </div>
                   ))}
                 </div>
-                <h3 className="candy-ribbon mt-4 text-[13px] font-black text-white">📺 BOARDS, FLOODLIGHTS &amp; DISTANCE</h3>
+                <h3 className="candy-ribbon mt-4 text-[13px] font-black text-white">⭐ SCORING AND TARGETS</h3>
                 <div className="mt-1 flex flex-wrap gap-1.5 text-[11px] font-black">
-                  <span className="rounded-full bg-[#123a7d] px-2.5 py-1 text-white">📺 Centre board +{SCORING.jumbotronBonus}</span>
-                  <span className="rounded-full bg-[#123a7d] px-2.5 py-1 text-white">📺 Left / right +{SCORING.sideBoardBonus}</span>
+                  <span className="rounded-full bg-[#123a7d] px-2.5 py-1 text-white">Fair hit: up to 100 by carry to the wall</span>
+                  <span className="candy-chip candy-chip-gold px-2.5 py-1">Homer: 200 + 1 per ft beyond the wall</span>
+                  <span className="rounded-full bg-[#123a7d] px-2.5 py-1 text-white">Combo multiplies the homer</span>
+                  <span className="rounded-full bg-[#123a7d] px-2.5 py-1 text-white">👉 Called shot +{SCORING.calledShotBonus} · 🔄 Cycle +{SCORING.cycleBonus}</span>
+                  <span className="rounded-full bg-[#123a7d] px-2.5 py-1 text-white">📺 Centre board +{SCORING.jumbotronBonus} · side boards +{SCORING.sideBoardBonus}</span>
                   <span className="candy-chip candy-chip-gold px-2.5 py-1">💡 Floodlight +{SCORING.floodlightBonus}</span>
-                  <span className="rounded-full bg-[#123a7d] px-2.5 py-1 text-white">🚩 Pole +{SCORING.foulPoleBonus}</span>
-                  <span className="rounded-full bg-[#123a7d] px-2.5 py-1 text-white">🏟 Boards sit behind the top row — carry it deep</span>
-                  <span className="rounded-full bg-[#123a7d] px-2.5 py-1 text-white">⬇ Reticle under ball = high fly · centre = line drive · over = grounder</span>
-                  <span className="rounded-full bg-[#123a7d] px-2.5 py-1 text-white">💪 Power = further · 🎯 Control = steadier aim, less wobble</span>
+                  <span className="rounded-full bg-[#123a7d] px-2.5 py-1 text-white">🚩 Foul pole +{SCORING.foulPoleBonus}</span>
                 </div>
-                <h3 className="candy-ribbon mt-4 text-[13px] font-black text-white">🏆 MODES</h3>
-                <div className="mt-1 grid grid-cols-2 gap-1.5 landscape:grid-cols-4">
-                  {([
-                    ["🎓 Training", "no outs · pick pitches"],
-                    ["🏟 Classic", "same points · non-homer is an out"],
-                    ["🕹 Arcade", "every hit scores"],
-                    ["⚔️ Duel", "4 difficulties · rewards scale"],
-                    ["🪜 Career", "8 CPU sluggers in order"],
-                    ["⏱ Time Attack", `${SCORING.timeAttackSec}s · clock is the opponent`],
-                    ["🚀 Long Ball", `${SCORING.longBallSwings} swings · points + feet`],
-                    ["📺 CPU PiP", "watch his at-bat live"],
-                    ["👉 Call shot", `+${SCORING.calledShotBonus}`],
-                    ["🔄 Cycle", `+${SCORING.cycleBonus}`],
-                    ["● Gold Balls", "earned by playing only"],
-                    ["🚫 No purchases", "ever"],
-                  ] as [string, string][]).map(([title, sub]) => (
-                    <div key={title} className="candy-card bg-white px-2 py-1.5">
-                      <span className="block text-[11px] font-black leading-tight">{title}</span>
-                      <span className="block text-[9px] font-bold text-[#123a7d]/60">{sub}</span>
-                    </div>
+                <h3 className="candy-ribbon mt-4 text-[13px] font-black text-white">⚡ CRITICAL SHOT</h3>
+                <p className="mt-1 text-[10px] font-bold text-[#123a7d]/60">Barrel one perfectly and it earns a slow-motion replay. Tap to skip it.</p>
+                <div className="mt-1 flex flex-wrap gap-1.5">
+                  {CRITICAL_RULES.map((rule) => (
+                    <span key={rule} className="rounded-full bg-[#123a7d] px-2.5 py-1 text-[10px] font-black leading-tight text-white">{rule}</span>
                   ))}
                 </div>
+                <p className="mt-3 text-[10px] font-bold text-[#123a7d]/60">
+                  Player model: “Baseball Player” by player.dev (CC BY 4.0).
+                </p>
               </div>
             </section>
           )}
@@ -2768,9 +2846,19 @@ export function App() {
                             className="relative block h-14 w-full landscape:h-16"
                             style={{
                               background:
+                                // Each park's thumbnail shows its sky:
+                                // aurora ribbons, mesa sun, dome glow.
+                                (park.palette.vibe === "aurora-night"
+                                  ? `linear-gradient(115deg, transparent 18%, rgba(46,230,168,0.75) 34%, rgba(56,182,255,0.55) 46%, transparent 62%),` +
+                                    `linear-gradient(100deg, transparent 42%, rgba(167,139,250,0.6) 56%, transparent 72%),` +
+                                    `radial-gradient(circle at 82% 16%, rgba(255,255,255,0.95) 0 4%, transparent 9%),`
+                                  : park.palette.vibe === "mesa-desert"
+                                    ? `radial-gradient(circle at 38% 44%, rgba(255,196,107,0.98) 0 13%, rgba(255,140,60,0.55) 22%, transparent 34%),`
+                                    : park.palette.vibe === "neon-dome"
+                                      ? `radial-gradient(ellipse 90% 55% at 50% 58%, transparent 58%, rgba(34,211,238,0.8) 62%, rgba(232,121,249,0.65) 68%, transparent 76%),`
+                                      : `radial-gradient(circle at 62% 18%, rgba(255,244,200,0.9) 0 6%, transparent 15%),`) +
                                 `radial-gradient(circle at 14% 26%, rgba(255,250,230,0.95) 0 3.5%, transparent 9%),` +
                                 `radial-gradient(circle at 86% 26%, rgba(255,250,230,0.95) 0 3.5%, transparent 9%),` +
-                                `radial-gradient(circle at 62% 18%, rgba(255,244,200,0.9) 0 6%, transparent 15%),` +
                                 `repeating-linear-gradient(90deg, rgba(255,255,255,0.13) 0 7px, transparent 7px 14px) 0 100% / 100% 30% no-repeat,` +
                                 `linear-gradient(180deg, ${park.palette.skyTop} 0%, ${park.palette.skyMid} 40%, ${park.palette.skyLow} 52%, ${park.palette.fascia} 53%, ${park.palette.stands} 56%, ${park.palette.standsAlt} 66%, ${park.palette.wall} 70%, ${park.palette.grass} 73%, ${park.palette.grassDark} 100%)`,
                             }}
@@ -2854,7 +2942,7 @@ export function App() {
                   </button>
                   <button
                     type="button"
-                    aria-label="How to play, critical shots and item balls"
+                    aria-label="How to play"
                     aria-expanded={showHelp}
                     onClick={() => { sfx.ensureAudio(); sfx.uiBlip(); setShowHelp((v) => !v); }}
                     className={`candy-btn min-h-11 px-1 text-[12px] font-black leading-tight ${showHelp ? "candy-yellow" : "candy-orange"}`}
@@ -2982,7 +3070,7 @@ export function App() {
                   )}
                   {hud?.mode === "classic" && (
                     <p className="mt-1 text-[11px] font-black text-white/85 drop-shadow">
-                      Classic: same points everywhere. Anything except a homer costs an out.
+                      Classic: anything except a homer costs an out.
                     </p>
                   )}
                 </div>
@@ -3050,7 +3138,7 @@ export function App() {
               {/* Bottom sheet in portrait (slugger owns the top half),
                   right rail in landscape (slugger owns the left).
                   One job per row: header, categories, designs, action. */}
-              <div className="candy-panel candy-cream mx-auto flex max-h-[54dvh] w-full max-w-xl flex-col overflow-hidden p-2.5 landscape:mx-0 landscape:max-h-[94dvh] landscape:w-[min(540px,46vw)] landscape:max-w-none">
+              <div className={`candy-panel candy-cream mx-auto flex w-full max-w-xl flex-col overflow-hidden p-2.5 landscape:mx-0 landscape:max-h-[94dvh] landscape:w-[min(540px,46vw)] landscape:max-w-none ${costumeSlot ? "max-h-[82dvh]" : "max-h-[54dvh]"}`}>
                 <div className="flex shrink-0 items-center gap-1.5">
                   <h2 className="candy-ribbon shrink-0 text-[13px] font-black leading-tight text-white">
                     ✨ CUSTOMIZE
@@ -3124,7 +3212,7 @@ export function App() {
                         role="tab"
                         aria-selected={category === c.id}
                         aria-label={`Show ${c.label} options, ${count} designs`}
-                        onClick={() => { setCategory(c.id); setPreview(null); }}
+                        onClick={() => { setCategory(c.id); setPreview(null); setCostumeSlot(null); setCostumeDraft(null); }}
                         className={`candy-btn min-h-10 shrink-0 whitespace-nowrap !rounded-full px-3 text-[12.5px] font-black leading-tight ${
                           category === c.id ? "candy-blue" : "candy-white"
                         }`}
@@ -3142,6 +3230,34 @@ export function App() {
                   </p>
                 )}
 
+                {(category === "jersey" || category === "pants") && !costumeSlot && (
+                  <button
+                    type="button"
+                    aria-label={`Design your own ${category} in the costume editor`}
+                    onClick={() => { sfx.ensureAudio(); setPreview(null); setCostumeDraft(null); setCostumeSlot(category); }}
+                    className="candy-btn candy-pink mt-2 min-h-11 w-full shrink-0 px-3 text-[13.5px] font-black leading-tight"
+                  >
+                    🎨 Design your own {category}
+                    {profile?.slugger[category === "jersey" ? "customJersey" : "customPants"]
+                      ? " · wearing yours ✓" : " — paint the cutout"}
+                  </button>
+                )}
+
+                {costumeSlot ? (
+                  <CostumeEditor
+                    slot={costumeSlot}
+                    saved={profile?.slugger[costumeSlot === "jersey" ? "customJersey" : "customPants"]}
+                    baseColor={findItem(profile?.slugger[costumeSlot] ?? "")?.color ?? "#f8fafc"}
+                    accentColor={findItem(profile?.slugger[costumeSlot] ?? "")?.accent ?? "#1d4ed8"}
+                    saving={saveCustom.isPending}
+                    onDraft={setCostumeDraft}
+                    onSave={(design) => saveCustom.mutate({
+                      slot: costumeSlot, design: JSON.stringify(design),
+                    })}
+                    onRemove={() => saveCustom.mutate({ slot: costumeSlot, design: null })}
+                    onClose={() => { setCostumeSlot(null); setCostumeDraft(null); }}
+                  />
+                ) : (<>
                 {/* Designs: the only scrolling area. */}
                 <div className="mt-1.5 grid min-h-0 flex-1 auto-rows-max grid-cols-3 content-start gap-1.5 overflow-y-auto pb-1 pr-0.5 sm:grid-cols-4 landscape:grid-cols-4" aria-label={`${category} designs, tap to preview`}>
                   {categoryItems.map((item) => {
@@ -3171,6 +3287,10 @@ export function App() {
                           ) : GEOMETRY_ICON[item.category] ? (
                             <span className="absolute inset-0 flex items-center justify-center text-[19px] drop-shadow-[0_1px_2px_rgba(0,0,0,0.55)]">
                               {GEOMETRY_ICON[item.category]}
+                            </span>
+                          ) : item.pattern && PATTERN_GLYPH[item.pattern] ? (
+                            <span className="absolute inset-0 flex items-center justify-center text-[19px] drop-shadow-[0_1px_2px_rgba(0,0,0,0.55)]">
+                              {PATTERN_GLYPH[item.pattern]}
                             </span>
                           ) : null}
                           {item.shape && (
@@ -3259,6 +3379,7 @@ export function App() {
                     </button>
                   </div>
                 )}
+                </>)}
               </div>
             </section>
             );

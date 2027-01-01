@@ -115,10 +115,13 @@ export const Actions = {
         throw new Error(`Not enough Gold Balls — ${item.name} costs ${item.price}, you have ${profile.goldBalls}. Play a mode to earn more.`);
       }
       const unlocks = owned ? profile.unlocks : [...profile.unlocks, item.id];
+      const slugger = { ...profile.slugger, [item.category]: item.id };
+      if (item.category === "jersey") delete slugger.customJersey;
+      if (item.category === "pants") delete slugger.customPants;
       return save(ctx, {
         goldBalls: owned ? profile.goldBalls : profile.goldBalls - item.price,
         unlocks: JSON.stringify(unlocks),
-        slugger: JSON.stringify({ ...profile.slugger, [item.category]: item.id }),
+        slugger: JSON.stringify(slugger),
       });
     },
   }),
@@ -134,9 +137,53 @@ export const Actions = {
       if (item.price > 0 && !profile.unlocks.includes(item.id)) {
         throw new Error("You don't own that yet — buy it with Gold Balls first.");
       }
+      const slugger = { ...profile.slugger, [item.category]: item.id };
+      if (item.category === "jersey") delete slugger.customJersey;
+      if (item.category === "pants") delete slugger.customPants;
       return save(ctx, {
-        slugger: JSON.stringify({ ...profile.slugger, [item.category]: item.id }),
+        slugger: JSON.stringify(slugger),
       });
+    },
+  }),
+
+  saveCustomDesign: defineAction({
+    description: "Saves (or clears, with design null) the player's own painted jersey or pants design from the costume editor; it wraps onto the garment over the equipped item's stats.",
+    request: z.object({
+      slot: z.enum(["jersey", "pants"]),
+      design: z.string().max(120000).nullable(),
+    }),
+    response: profileResponse,
+    async handler(ctx, args): Promise<ProfileOut> {
+      const profile = await loadProfile(ctx);
+      const slugger = { ...profile.slugger };
+      const key = args.slot === "jersey" ? "customJersey" : "customPants";
+      if (args.design === null) {
+        delete slugger[key];
+      } else {
+        // Validate the painted cutout before it is stored: known
+        // shape, hex colours, bounded strokes/stamps/points.
+        let parsed: unknown;
+        try { parsed = JSON.parse(args.design); } catch {
+          throw new Error("That design could not be read.");
+        }
+        const d = parsed as Record<string, unknown>;
+        const hex = (v: unknown) => typeof v === "string" && /^#[0-9a-fA-F]{6}$/.test(v);
+        const materials = ["ribbed", "mesh", "satin", "weave", "quilted"];
+        if (!d || d.v !== 1 || !hex(d.base) || !hex(d.accent) ||
+            !materials.includes(d.material as string) ||
+            !Array.isArray(d.strokes) || d.strokes.length > 240 ||
+            !Array.isArray(d.stamps) || d.stamps.length > 40) {
+          throw new Error("That design could not be read.");
+        }
+        for (const stroke of d.strokes as Record<string, unknown>[]) {
+          if (!stroke || !hex(stroke.color) || !Array.isArray(stroke.points) ||
+              stroke.points.length > 400) {
+            throw new Error("That design could not be read.");
+          }
+        }
+        slugger[key] = args.design;
+      }
+      return save(ctx, { slugger: JSON.stringify(slugger) });
     },
   }),
 

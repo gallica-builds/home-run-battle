@@ -65,7 +65,15 @@ export function nextPitch(
   mode: ModeId, outs: number, streak: number, difficulty = 1,
   training?: TrainingOptions,
   pitcher: Pitcher = PITCHERS[0] as Pitcher,
+  /** Solo-mode heat, 0 at the first pitch to 1 deep in the round:
+   *  gentle, central, mostly-fastball stuff early; velocity, break,
+   *  edges and special balls all build as the round goes on.
+   *  Duel/Career pass 1: their difficulty comes from the level. */
+  heat = 1,
 ): Pitch {
+  const solo = mode === "classic" || mode === "arcade" ||
+    mode === "timeattack" || mode === "longball";
+  const h = solo ? Math.max(0, Math.min(1, heat)) : 1;
   let type: PitchType = "fastball";
   if (mode === "training") {
     // Like the original's Training: pick your pitch and speed.
@@ -74,13 +82,22 @@ export function nextPitch(
       : pick(["fastball", "fastball", "fastball", "changeup"] as const);
   } else if (mode === "arcade" || mode === "duel" || mode === "career" || mode === "timeattack" || mode === "longball") {
     type = repertoirePick(pitcher, streak);
+    // Early in a solo round the arm mostly grooves fastballs and
+    // changeups; his breaking stuff joins as the heat builds.
+    if (solo && type !== "fastball" && type !== "changeup" &&
+        Math.random() > 0.18 + 0.82 * h) {
+      type = Math.random() < 0.72 ? "fastball" : "changeup";
+    }
     // Special balls — sixteen of them. Attack (fire/bomb/heavy/
     // rocket), defend (freeze), buffs (gold/double/life), assists
     // (magnet/moon/giant) and risk/reward (twister/ghost/multi/
     // tiny/target). Announced with a hint chip + screen effect
     // during the windup, worth hunting. Conditions keep each one
     // meaningful when it lands.
-    const roll = Math.random();
+    // Special balls are rare early in a solo round and common
+    // late; the nastiest trick balls only show once it heats up.
+    const specialScale = solo ? 0.22 + 1.35 * h : 1;
+    const roll = Math.random() / specialScale;
     if (mode === "arcade" && outs >= 8 && roll < 0.3) type = "goldball";
     else if (roll < 0.035) type = "doubleball";
     else if (roll < 0.065 && (mode !== "arcade" || outs >= 3)) type = "lifeball";
@@ -99,17 +116,23 @@ export function nextPitch(
     else if (roll < 0.29) type = "targetball";
     else if (roll < 0.315) type = "goldball";
   }
+  if (solo && h < 0.35 &&
+      (type === "twisterball" || type === "rocketball" || type === "tinyball" ||
+       type === "ghostball" || type === "heavyball")) {
+    type = "goldball";
+  }
   // Classic is the original's derby: fastballs only, gold at 9 outs.
   if (mode === "classic") type = outs >= 9 ? "goldball" : "fastball";
 
   const gentle = mode === "training";
   const special = isItemBall(type);
-  const spread = gentle ? 0.42 : Math.min(pitcher.spread, PITCH_BOX.halfWidth - 0.03);
+  const spread = gentle ? 0.42
+    : Math.min(pitcher.spread, PITCH_BOX.halfWidth - 0.03) * (solo ? 0.52 + 0.48 * h : 1);
   let targetX = rand(-spread, spread);
-  let targetY = rand(
-    gentle ? 0.32 : PITCH_BOX.bottom + 0.03,
-    gentle ? 0.68 : PITCH_BOX.top - 0.03,
-  );
+  const yLo = gentle ? 0.32 : PITCH_BOX.bottom + 0.03;
+  const yHi = gentle ? 0.68 : PITCH_BOX.top - 0.03;
+  let targetY = rand(yLo, yHi);
+  if (solo) targetY = 0.5 + (targetY - 0.5) * (0.55 + 0.45 * h);
   // Item balls fly true and a touch central so they can be hunted —
   // except the twister, which is supposed to be a fight.
   if (special && type !== "twisterball") {
@@ -131,7 +154,7 @@ export function nextPitch(
   // so the arm side sign is negative for R, positive for L — the
   // release point below sits on the actual throwing hand.
   const armSide = pitcher.hand === "R" ? -1 : 1;
-  const bs = pitcher.breakScale;
+  const bs = pitcher.breakScale * (solo ? 0.4 + 0.6 * h : 1);
   let breakX = 0;
   let breakY = 0;
   let wobble = 0;

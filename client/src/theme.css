@@ -590,3 +590,21 @@
 @media (prefers-reduced-motion: reduce) {
   .contact-ring, .contact-core, .contact-spokes { animation: none; opacity: 0; }
 }
+
+/* Announcement type (pitcher introductions, FOUL, CRITICAL — the
+   top-left callouts): solid heavy rounded letters with a navy
+   shadow stack. The old gradient-clip + text-stroke logo type
+   rendered thin and ragged at banner size on phone GPUs. */
+.announce-title {
+  font-family: ui-rounded, "SF Pro Rounded", "Hiragino Maru Gothic ProN",
+    system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-weight: 900;
+  letter-spacing: 0.01em;
+  color: #ffd23e;
+  text-shadow:
+    0 2px 0 #0b2a5e, 2px 0 0 #0b2a5e, -2px 0 0 #0b2a5e, 0 -2px 0 #0b2a5e,
+    1.5px 1.5px 0 #0b2a5e, -1.5px 1.5px 0 #0b2a5e,
+    0 6px 14px rgba(6, 18, 54, 0.55);
+}
+.announce-title-red { color: #ff7a5c; }
+.announce-title-white { color: #ffffff; }

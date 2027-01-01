@@ -5,12 +5,15 @@
 // hats, hair, glasses, eye patches, facial hair, expressions — is a
 // parametric accessory group attached to the Head bone, sized from
 // the model's own head measurements (half-width 0.086 m, crown
-// +0.20 m above the head bone, nose tip z +0.135 m, face toward
-// +Z). Exactly one hat, one hairstyle, one glasses, one patch, one
-// facial-hair and one expression group is visible at a time, driven
-// by the equipped Look in PlayerModel.setLook. Dome and brim are
-// one joined piece: the brim root is buried inside the dome shell
-// and the shade line sits above the brow line, never on it.
+// +0.201 m above the head bone, jaw half-width 0.074 at y +0.018
+// and chin -0.028 after playerModel.reshapeHead, eyes y +0.078 with
+// the face surface at z +0.11..0.13, nose tip z +0.135, forehead
+// front z +0.133, face toward +Z). Exactly one hat, one hairstyle,
+// one glasses, one patch and one facial-hair group is visible at a
+// time, driven by the equipped Look in PlayerModel.setLook; the
+// expression itself is painted into the head texture. Dome and
+// brim are one joined piece: the brim root is buried inside the
+// dome shell and the shade line sits above the brow line.
 
 import * as THREE from "three";
 import { patternTexture } from "./textures";
@@ -40,31 +43,49 @@ function mesh(
 function dome(r: number, centreY: number, cover: number, mat: THREE.Material): THREE.Mesh {
   const m = mesh(
     new THREE.SphereGeometry(r, 28, 18, 0, Math.PI * 2, 0, Math.PI * cover),
-    mat, 0, centreY, -0.002,
+    mat, 0, centreY, 0.016,
   );
-  // Sized from the GLB head bounds (half-width 0.086, crown +0.201,
-  // forehead front z ~+0.11): the old r=0.099-0.105 shell sat INSIDE
-  // the forehead, so skin poked through the crown and he read bald
-  // under a half-helmet. Every dome now clears the skull all round.
-  m.scale.set(1.04, 0.99, 1.14);
+  // Skull-matching ellipsoid: the head is narrow (half-width
+  // 0.086) but deep, with the forehead bulging to z +0.133. The
+  // old near-sphere shell (scale 1.04/0.99/1.14, centred z -0.002)
+  // was a balloon at the sides and crown yet still touched the
+  // forehead, and its rim sat a full gap above the ear flaps.
+  m.scale.set(0.92, 1, 1.23);
   return m;
 }
 
 /** Rim band joining dome to brim/ear flaps: one continuous piece,
  *  never a floating shade strip across the forehead. */
 function rimBand(r: number, y: number, mat: THREE.Material): THREE.Mesh {
-  const m = mesh(new THREE.TorusGeometry(r, 0.011, 10, 36), mat, 0, y, -0.002);
+  const m = mesh(new THREE.TorusGeometry(r, 0.011, 10, 36), mat, 0, y, 0.016);
   m.rotation.x = Math.PI / 2;
-  m.scale.set(1.04, 1.14, 1);
+  m.scale.set(0.92, 1.23, 1);
+  return m;
+}
+
+/** Elliptical band around the skull (visor, beanie cuff,
+ *  headband): a round cylinder centred on the head bone buries
+ *  its front inside the forehead (z +0.133) and only shows at
+ *  the sides. This ellipse clears the brow all round. */
+function skullBand(r: number, h: number, y: number, mat: THREE.Material): THREE.Mesh {
+  const m = mesh(new THREE.CylinderGeometry(r, r * 1.03, h, 28, 1, true), mat, 0, y, 0.014);
+  m.scale.set(1, 1, 1.3);
   return m;
 }
 
 /** Curved shade joined to the dome: flattened ellipsoid, root
  *  buried in the shell, tip tilted down in front of the brow. */
-function brim(mat: THREE.Material, w = 0.086, len = 0.078, y = 0.12, dir: 1 | -1 = 1): THREE.Mesh {
-  const m = mesh(new THREE.SphereGeometry(1, 24, 12), mat, 0, y, dir * 0.082);
-  m.scale.set(w, 0.013, len);
-  m.rotation.x = dir * 0.17;
+function brim(
+  mat: THREE.Material, w = 0.082, len = 0.065, y = 0.122,
+  dir: 1 | -1 = 1, centreZ = 0.12,
+): THREE.Mesh {
+  // Root buried in the dome, tip a real shade's length past the
+  // forehead (the old brim poked 13 mm out and read as a white
+  // sliver stuck to his face).
+  const m = mesh(new THREE.SphereGeometry(1, 24, 12), mat, 0, y, dir * centreZ);
+  m.scale.set(w, 0.016, len);
+  // Tip tilted up, never down over the eyes.
+  m.rotation.x = dir * -0.06;
   return m;
 }
 
@@ -102,8 +123,6 @@ export function buildAccessories(): AccessoryRig {
   glassesMat.metalness = 0.25;
   const patchMat = std("#111827", 0.55);
   const patchAccent = std("#f8fafc", 0.55);
-  const skinShade = std("#9c6540", 0.65);
-  const whiteMat = std("#ffffff", 0.5);
   const pinkMat = std("#f472b6", 0.6);
   const goldMat = std("#f59e0b", 0.35);
   goldMat.metalness = 0.45;
@@ -121,35 +140,39 @@ export function buildAccessories(): AccessoryRig {
 
   /* ---------------- hats ---------------- */
   const capBase = (g: THREE.Group, withBrim = true) => {
-    g.add(dome(0.112, 0.112, 0.6, hatMat));
-    g.add(rimBand(0.104, 0.104, hatMat));
-    if (withBrim) g.add(brim(brimMat, 0.09, 0.082, 0.112));
-    const btn = mesh(new THREE.SphereGeometry(0.016, 12, 8), hatAccent, 0, 0.224, -0.002);
+    // Rim at ~0.118, brim above the brow (0.098): eyes (0.082)
+    // stay clear even with the head tilted down in the stance.
+    g.add(dome(0.105, 0.125, 0.52, hatMat));
+    g.add(rimBand(0.103, 0.118, hatMat));
+    if (withBrim) g.add(brim(brimMat));
+    const btn = mesh(new THREE.SphereGeometry(0.015, 12, 8), hatAccent, 0, 0.229, 0.016);
     btn.scale.y = 0.55;
     g.add(btn);
     // Panel seams: two thin arcs over the crown.
     for (const rot of [0.5, -0.5]) {
-      const seam = mesh(new THREE.TorusGeometry(0.1125, 0.0022, 6, 28, Math.PI * 0.92), hatAccent, 0, 0.112, -0.002);
+      const seam = mesh(new THREE.TorusGeometry(0.1055, 0.0022, 6, 28, Math.PI * 0.92), hatAccent, 0, 0.125, 0.016);
       seam.rotation.set(0, rot, Math.PI * 0.04);
-      seam.scale.set(1.04, 0.99, 1.14);
+      seam.scale.set(0.92, 1, 1.23);
       g.add(seam);
     }
   };
   const helmetBase = (g: THREE.Group) => {
-    g.add(dome(0.118, 0.108, 0.66, hatMat));
-    g.add(rimBand(0.11, 0.098, hatMat));
-    g.add(brim(brimMat, 0.084, 0.07, 0.108));
-    // Flush centre ridge, sunk into the shell (the old raised vent
-    // capsules read as three horns on a bald head — gone).
-    const ridge = mesh(new THREE.CapsuleGeometry(0.007, 0.1, 4, 10), hatAccent, 0, 0.218, -0.008);
-    ridge.rotation.x = Math.PI / 2 - 0.1;
+    // Rim at ~0.103, just above the brow; ear flaps overlap the
+    // rim band so shell, flap and jaw are one joined piece (the
+    // old flap floated a gap below the rim like a headphone).
+    g.add(dome(0.11, 0.12, 0.55, hatMat));
+    g.add(rimBand(0.107, 0.104, hatMat));
+    g.add(brim(brimMat, 0.078, 0.062, 0.112, 1, 0.124));
+    // Flush centre ridge, sunk into the shell.
+    const ridge = mesh(new THREE.CapsuleGeometry(0.007, 0.1, 4, 10), hatAccent, 0, 0.227, 0.01);
+    ridge.rotation.x = Math.PI / 2 - 0.08;
     ridge.scale.y = 0.55;
     g.add(ridge);
     for (const side of [-1, 1]) {
-      const ear = mesh(new THREE.SphereGeometry(0.048, 18, 14), hatMat, side * 0.1, 0.05, -0.004);
-      ear.scale.set(0.42, 0.92, 0.95);
+      const ear = mesh(new THREE.SphereGeometry(0.044, 18, 14), hatMat, side * 0.095, 0.06, 0.01);
+      ear.scale.set(0.4, 1.08, 1.02);
       g.add(ear);
-      const hole = mesh(new THREE.CircleGeometry(0.016, 16), darkMat, side * 0.1205, 0.05, -0.004);
+      const hole = mesh(new THREE.CircleGeometry(0.009, 16), darkMat, side * 0.1128, 0.062, 0.01);
       hole.rotation.y = side * Math.PI / 2;
       g.add(hole);
     }
@@ -158,101 +181,97 @@ export function buildAccessories(): AccessoryRig {
   mk("hat-helmet", helmetBase);
   mk("hat-earflap", (g) => {
     helmetBase(g);
-    const guard = mesh(new THREE.BoxGeometry(0.016, 0.085, 0.1), hatAccent, -0.1, 0.018, 0.028);
+    const guard = mesh(new THREE.BoxGeometry(0.016, 0.085, 0.1), hatAccent, -0.098, 0.02, 0.03);
     guard.rotation.z = 0.08;
     g.add(guard);
   });
   mk("hat-mascot", (g) => {
     helmetBase(g);
     for (const side of [-1, 1]) {
-      const ear = mesh(new THREE.SphereGeometry(0.042, 16, 12), hatAccent, side * 0.072, 0.215, -0.01);
+      const ear = mesh(new THREE.SphereGeometry(0.042, 16, 12), hatAccent, side * 0.07, 0.208, 0.002);
       ear.scale.set(1, 1.15, 0.55);
-      const inner = mesh(new THREE.SphereGeometry(0.024, 12, 9), pinkMat, side * 0.072, 0.212, 0.012);
+      const inner = mesh(new THREE.SphereGeometry(0.024, 12, 9), pinkMat, side * 0.07, 0.205, 0.024);
       inner.scale.set(1, 1.15, 0.4);
       g.add(ear, inner);
     }
-    const tuft = mesh(new THREE.CapsuleGeometry(0.016, 0.05, 4, 8), hatAccent, 0, 0.235, -0.01);
+    const tuft = mesh(new THREE.CapsuleGeometry(0.016, 0.05, 4, 8), hatAccent, 0, 0.23, 0.004);
     tuft.rotation.z = 0.25;
     g.add(tuft);
   });
   mk("hat-backwards", (g) => {
-    g.add(dome(0.112, 0.112, 0.6, hatMat));
-    g.add(rimBand(0.104, 0.104, hatMat));
-    g.add(brim(brimMat, 0.09, 0.082, 0.112, -1));
-    const strap = mesh(new THREE.BoxGeometry(0.105, 0.028, 0.016), hatAccent, 0, 0.122, 0.088);
-    strap.rotation.x = -0.18;
+    g.add(dome(0.105, 0.125, 0.52, hatMat));
+    g.add(rimBand(0.103, 0.118, hatMat));
+    g.add(brim(brimMat, 0.082, 0.062, 0.122, -1, 0.104));
+    const strap = mesh(new THREE.BoxGeometry(0.1, 0.026, 0.014), hatAccent, 0, 0.132, 0.132);
+    strap.rotation.x = -0.3;
     g.add(strap);
   });
   mk("hat-visor", (g) => {
-    const band = mesh(new THREE.CylinderGeometry(0.096, 0.1, 0.046, 26, 1, true), hatMat, 0, 0.128, -0.006);
-    band.scale.set(1, 1, 1.08);
-    g.add(band, brim(brimMat, 0.088, 0.082, 0.12));
+    g.add(skullBand(0.097, 0.044, 0.142, hatMat), brim(brimMat, 0.084, 0.066, 0.128, 1, 0.122));
   });
   mk("hat-trucker", (g) => {
     // Solid front panels, mesh back (accent, semi-transparent).
     const front = mesh(
-      new THREE.SphereGeometry(0.112, 26, 16, -Math.PI * 0.42, Math.PI * 0.84, 0, Math.PI * 0.6),
-      hatMat, 0, 0.112, -0.002,
+      new THREE.SphereGeometry(0.106, 26, 16, -Math.PI * 0.42, Math.PI * 0.84, 0, Math.PI * 0.52),
+      hatMat, 0, 0.125, 0.016,
     );
-    front.scale.set(1.04, 0.99, 1.14);
+    front.scale.set(0.92, 1, 1.23);
     front.rotation.y = Math.PI / 2;
-    const back = dome(0.111, 0.112, 0.6, hatAccent);
+    const back = dome(0.104, 0.125, 0.52, hatAccent.clone());
     (back.material as THREE.MeshStandardMaterial).transparent = true;
+    (back.material as THREE.MeshStandardMaterial).opacity = 0.55;
     g.add(back, front, brim(brimMat));
   });
   mk("hat-beanie", (g) => {
-    g.add(dome(0.114, 0.11, 0.64, hatMat));
-    const cuff = mesh(new THREE.CylinderGeometry(0.099, 0.103, 0.042, 26, 1, true), hatAccent, 0, 0.1, -0.006);
-    cuff.scale.set(1, 1, 1.08);
-    const pom = mesh(new THREE.SphereGeometry(0.03, 14, 10), hatAccent, 0, 0.222, -0.01);
-    g.add(cuff, pom);
+    // Cuff bottom at ~0.108, above the brow.
+    g.add(dome(0.107, 0.122, 0.54, hatMat));
+    const pom = mesh(new THREE.SphereGeometry(0.029, 14, 10), hatAccent, 0, 0.232, 0.008);
+    g.add(skullBand(0.098, 0.04, 0.128, hatAccent), pom);
   });
   mk("hat-bucket", (g) => {
-    const crown = mesh(new THREE.CylinderGeometry(0.088, 0.098, 0.09, 26, 1, true), hatMat, 0, 0.162, -0.006);
-    crown.scale.set(1, 1, 1.08);
-    const top = mesh(new THREE.CircleGeometry(0.088, 26), hatMat, 0, 0.207, -0.006);
+    const crown = mesh(new THREE.CylinderGeometry(0.088, 0.098, 0.09, 26, 1, true), hatMat, 0, 0.178, 0.014);
+    crown.scale.set(1, 1, 1.28);
+    const top = mesh(new THREE.CircleGeometry(0.088, 26), hatMat, 0, 0.223, 0.014);
     top.rotation.x = -Math.PI / 2;
-    top.scale.set(1, 1.08, 1);
-    const shade = mesh(new THREE.CylinderGeometry(0.098, 0.148, 0.038, 26, 1, true), hatMat, 0, 0.112, -0.002);
-    shade.scale.set(1, 1, 1.1);
-    const band = mesh(new THREE.TorusGeometry(0.097, 0.008, 8, 30), hatAccent, 0, 0.128, -0.006);
+    top.scale.set(1, 1.28, 1);
+    const shade = mesh(new THREE.CylinderGeometry(0.098, 0.142, 0.032, 26, 1, true), hatMat, 0, 0.14, 0.014);
+    shade.scale.set(1, 1, 1.28);
+    const band = mesh(new THREE.TorusGeometry(0.097, 0.008, 8, 30), hatAccent, 0, 0.156, 0.014);
     band.rotation.x = Math.PI / 2;
-    band.scale.set(1, 1.08, 1);
+    band.scale.set(1, 1.28, 1);
     g.add(crown, top, shade, band);
   });
   mk("hat-cowboy", (g) => {
-    const crown = dome(0.11, 0.128, 0.56, hatMat);
-    crown.scale.set(0.94, 1.18, 1.12);
-    const shade = mesh(new THREE.CylinderGeometry(0.16, 0.172, 0.011, 30), hatMat, 0, 0.126, 0.004);
-    shade.scale.set(1, 1, 1.14);
+    const crown = dome(0.102, 0.13, 0.56, hatMat);
+    crown.scale.set(0.86, 1.12, 1.16);
+    const shade = mesh(new THREE.CylinderGeometry(0.14, 0.152, 0.011, 30), hatMat, 0, 0.138, 0.014);
+    shade.scale.set(1, 1, 1.22);
     shade.rotation.x = 0.05;
-    const band = mesh(new THREE.TorusGeometry(0.092, 0.011, 8, 30), hatAccent, 0, 0.13, -0.006);
+    const band = mesh(new THREE.TorusGeometry(0.09, 0.011, 8, 30), hatAccent, 0, 0.144, 0.014);
     band.rotation.x = Math.PI / 2;
-    band.scale.set(0.96, 1.1, 1);
+    band.scale.set(0.95, 1.2, 1);
     g.add(crown, shade, band);
   });
   mk("hat-headband", (g) => {
-    const band = mesh(new THREE.CylinderGeometry(0.095, 0.099, 0.04, 26, 1, true), hatMat, 0, 0.13, -0.006);
-    band.scale.set(1, 1, 1.08);
-    const knot = mesh(new THREE.SphereGeometry(0.018, 12, 9), hatAccent, 0.09, 0.132, -0.03);
-    const tail = mesh(new THREE.CapsuleGeometry(0.011, 0.07, 4, 8), hatMat, 0.105, 0.07, -0.045);
+    const knot = mesh(new THREE.SphereGeometry(0.018, 12, 9), hatAccent, 0.095, 0.142, -0.02);
+    const tail = mesh(new THREE.CapsuleGeometry(0.011, 0.07, 4, 8), hatMat, 0.108, 0.082, -0.035);
     tail.rotation.z = 0.35;
-    g.add(band, knot, tail);
+    g.add(skullBand(0.097, 0.04, 0.14, hatMat), knot, tail);
   });
   // Sponsor sticker on the dome front.
   const stickerMat = new THREE.MeshStandardMaterial({ roughness: 0.5, transparent: true });
-  const sticker = mesh(new THREE.CircleGeometry(0.026, 20), stickerMat, 0, 0.152, 0.098);
+  const sticker = mesh(new THREE.CircleGeometry(0.026, 20), stickerMat, 0, 0.168, 0.132);
   sticker.rotation.x = -0.42;
   sticker.visible = false;
   root.add(sticker);
 
   /* ---------------- hair ---------------- */
-  const shell = (r = 0.107, cover = 0.62, y = 0.114) => {
-    // Hairline sits on the forehead, not behind it: the old small
-    // rear-offset shell let the whole forehead poke through (bald).
-    const m = dome(r, y, cover, hairMat);
-    m.position.z = 0.004;
-    return m;
+  const shell = (r = 0.098, cover = 0.58, y = 0.11) => {
+    // Skull-hugging shell: hairline crosses the forehead at
+    // ~0.105, above the brows, and the shell stays inside every
+    // closed hat dome so it reads as hair below the rim instead
+    // of a black slab poking through the shell.
+    return dome(r, y, cover, hairMat);
   };
   const hair = (id: string, build: (g: THREE.Group, top: THREE.Group) => void) => {
     mk(id, (g) => {
@@ -276,10 +295,10 @@ export function buildAccessories(): AccessoryRig {
       top.add(tuft);
     }
   });
-  hair("hair-buzz", (g) => { g.add(shell(0.103, 0.56, 0.116)); });
+  hair("hair-buzz", (g) => { g.add(shell(0.094, 0.54, 0.112)); });
   hair("hair-bald", () => { /* clean shave: nothing */ });
   hair("hair-mohawk", (g, top) => {
-    g.add(shell(0.103, 0.54, 0.116));
+    g.add(shell(0.094, 0.54, 0.112));
     const fin = mesh(new THREE.CapsuleGeometry(0.082, 0.12, 6, 12), hairMat, 0, 0.228, -0.012);
     fin.rotation.x = Math.PI / 2;
     fin.scale.set(0.22, 1, 1.12);
@@ -293,7 +312,7 @@ export function buildAccessories(): AccessoryRig {
     top.add(fin);
   });
   hair("hair-long", (g) => {
-    g.add(shell(0.11, 0.68, 0.112));
+    g.add(shell(0.1, 0.6, 0.108));
     const back = mesh(new THREE.CapsuleGeometry(0.082, 0.24, 6, 14), hairMat, 0, 0.02, -0.085);
     back.scale.set(1.05, 1, 0.55);
     g.add(back);
@@ -326,12 +345,12 @@ export function buildAccessories(): AccessoryRig {
     g.add(tail, tie);
   });
   hair("hair-flattop", (g, top) => {
-    g.add(shell(0.105, 0.58, 0.114));
+    g.add(shell(0.096, 0.55, 0.11));
     const slab = mesh(new THREE.BoxGeometry(0.13, 0.055, 0.16), hairMat, 0, 0.215, -0.012);
     top.add(slab);
   });
   hair("hair-curly", (g, top) => {
-    g.add(shell(0.109, 0.64, 0.112));
+    g.add(shell(0.1, 0.58, 0.108));
     let seed = 7;
     const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
     for (let i = 0; i < 22; i++) {
@@ -342,13 +361,13 @@ export function buildAccessories(): AccessoryRig {
     }
   });
   hair("hair-mullet", (g) => {
-    g.add(shell(0.107, 0.6, 0.114));
+    g.add(shell());
     const back = mesh(new THREE.CapsuleGeometry(0.078, 0.17, 6, 14), hairMat, 0, 0.045, -0.088);
     back.scale.set(1.02, 1, 0.5);
     g.add(back);
   });
   hair("hair-sidepart", (g, top) => {
-    const s = shell(0.108, 0.62, 0.113);
+    const s = shell(0.099, 0.57, 0.109);
     s.rotation.z = 0.1;
     g.add(s);
     const sweep = mesh(new THREE.CapsuleGeometry(0.032, 0.09, 4, 10), hairMat, 0.028, 0.2, 0.045);
@@ -357,7 +376,7 @@ export function buildAccessories(): AccessoryRig {
     top.add(sweep);
   });
   hair("hair-braids", (g) => {
-    g.add(shell(0.109, 0.66, 0.112));
+    g.add(shell(0.1, 0.6, 0.108));
     for (const side of [-1, 1]) {
       for (let i = 0; i < 5; i++) {
         const bead = mesh(new THREE.SphereGeometry(0.024 - i * 0.002, 10, 8), hairMat,
@@ -368,9 +387,9 @@ export function buildAccessories(): AccessoryRig {
     }
   });
   hair("hair-curtains", (g) => {
-    g.add(shell(0.108, 0.64, 0.112));
+    g.add(shell(0.099, 0.58, 0.108));
     for (const side of [-1, 1]) {
-      const curtain = mesh(new THREE.CapsuleGeometry(0.03, 0.09, 4, 10), hairMat, side * 0.062, 0.1, 0.062);
+      const curtain = mesh(new THREE.CapsuleGeometry(0.03, 0.09, 4, 10), hairMat, side * 0.078, 0.104, 0.056);
       curtain.rotation.z = side * 0.22;
       curtain.scale.set(0.8, 1, 0.55);
       g.add(curtain);
@@ -384,7 +403,7 @@ export function buildAccessories(): AccessoryRig {
     top.add(quiff);
   });
   hair("hair-dreads", (g) => {
-    g.add(shell(0.109, 0.66, 0.112));
+    g.add(shell(0.1, 0.6, 0.108));
     for (let i = 0; i < 9; i++) {
       const a = (i / 8 - 0.5) * Math.PI * 1.5;
       const lock = mesh(new THREE.CapsuleGeometry(0.016, 0.15, 4, 8), hairMat,
@@ -393,9 +412,9 @@ export function buildAccessories(): AccessoryRig {
       g.add(lock);
     }
   });
-  hair("hair-bowl", (g) => { g.add(shell(0.111, 0.7, 0.11)); });
+  hair("hair-bowl", (g) => { g.add(shell(0.102, 0.57, 0.106)); });
   hair("hair-waves", (g, top) => {
-    g.add(shell(0.107, 0.6, 0.114));
+    g.add(shell());
     for (let i = 0; i < 4; i++) {
       const wave = mesh(new THREE.TorusGeometry(0.07 - i * 0.008, 0.011, 8, 22, Math.PI), hairMat,
         0, 0.175 + i * 0.012, 0.01 - i * 0.03);
@@ -404,10 +423,10 @@ export function buildAccessories(): AccessoryRig {
     }
   });
   hair("hair-shag", (g) => {
-    g.add(shell(0.111, 0.72, 0.108));
+    g.add(shell(0.102, 0.57, 0.106));
     for (let i = -3; i <= 3; i++) {
       const tuft = mesh(new THREE.CapsuleGeometry(0.02, 0.06, 4, 8), hairMat,
-        i * 0.032, 0.075 - Math.abs(i) * 0.01, 0.07 - Math.abs(i) * 0.014);
+        i * 0.032, 0.112 - Math.abs(i) * 0.008, 0.108 - Math.abs(i) * 0.014);
       tuft.rotation.set(0.35, 0, i * -0.14);
       g.add(tuft);
     }
@@ -416,7 +435,7 @@ export function buildAccessories(): AccessoryRig {
   /* ---------------- glasses / patch ---------------- */
   const temples = (g: THREE.Group, y = 0.082) => {
     for (const side of [-1, 1]) {
-      const arm = mesh(new THREE.CapsuleGeometry(0.0045, 0.1, 3, 8), glassesMat, side * 0.082, y + 0.006, 0.038);
+      const arm = mesh(new THREE.CapsuleGeometry(0.0045, 0.11, 3, 8), glassesMat, side * 0.086, y + 0.008, 0.045);
       arm.rotation.x = Math.PI / 2;
       g.add(arm);
     }
@@ -424,65 +443,66 @@ export function buildAccessories(): AccessoryRig {
   const lensPair = (g: THREE.Group, make: (side: number) => THREE.Mesh) => {
     for (const side of [-1, 1]) {
       const lens = make(side);
-      lens.position.x += side * 0.041;
+      lens.position.x += side * 0.038;
       g.add(lens);
     }
-    const bridge = mesh(new THREE.BoxGeometry(0.03, 0.007, 0.008), glassesMat, 0, 0.09, 0.1);
+    const bridge = mesh(new THREE.BoxGeometry(0.03, 0.007, 0.008), glassesMat, 0, 0.09, 0.126);
     g.add(bridge);
     temples(g);
   };
   mk("glasses-shades", (g) => lensPair(g, () => {
-    const lens = mesh(new THREE.BoxGeometry(0.062, 0.042, 0.01), glassesMat, 0, 0.08, 0.1);
+    const lens = mesh(new THREE.BoxGeometry(0.062, 0.042, 0.01), glassesMat, 0, 0.08, 0.119);
     return lens;
   }));
   mk("glasses-aviator", (g) => lensPair(g, () => {
-    const lens = mesh(new THREE.SphereGeometry(0.034, 18, 12), glassesMat, 0, 0.076, 0.098);
+    const lens = mesh(new THREE.SphereGeometry(0.034, 18, 12), glassesMat, 0, 0.076, 0.117);
     lens.scale.set(0.95, 1.12, 0.28);
     return lens;
   }));
   mk("glasses-sport", (g) => {
     const wrap = mesh(new THREE.CylinderGeometry(0.105, 0.105, 0.045, 24, 1, true, -0.72, 1.44),
-      glassesMat, 0, 0.082, -0.004);
+      glassesMat, 0, 0.082, 0.014);
+    wrap.scale.set(0.92, 1, 1.24);
     wrap.rotation.y = Math.PI / 2 + Math.PI;
-    wrap.scale.set(1, 1, 1);
     g.add(wrap);
     temples(g);
   });
   mk("glasses-neon", (g) => {
     const visor = mesh(new THREE.CylinderGeometry(0.107, 0.107, 0.052, 24, 1, true, -0.8, 1.6),
-      glassesMat, 0, 0.084, -0.004);
+      glassesMat, 0, 0.084, 0.014);
+    visor.scale.set(0.92, 1, 1.24);
     visor.rotation.y = Math.PI / 2 + Math.PI;
     g.add(visor);
     temples(g);
   });
-  mk("glasses-star", (g) => lensPair(g, () => mesh(starGeo(0.04), glassesMat, 0, 0.082, 0.098)));
-  mk("glasses-heart", (g) => lensPair(g, () => mesh(heartGeo(0.038), glassesMat, 0, 0.08, 0.098)));
+  mk("glasses-star", (g) => lensPair(g, () => mesh(starGeo(0.04), glassesMat, 0, 0.082, 0.117)));
+  mk("glasses-heart", (g) => lensPair(g, () => mesh(heartGeo(0.038), glassesMat, 0, 0.08, 0.117)));
   mk("glasses-mono", (g) => {
-    const ring = mesh(new THREE.TorusGeometry(0.034, 0.005, 10, 28), goldMat, 0.041, 0.08, 0.102);
-    const lens = mesh(new THREE.CircleGeometry(0.032, 24), glassesMat, 0.041, 0.08, 0.1);
+    const ring = mesh(new THREE.TorusGeometry(0.036, 0.005, 10, 28), goldMat, 0.038, 0.08, 0.121);
+    const lens = mesh(new THREE.CircleGeometry(0.034, 24), glassesMat, 0.038, 0.08, 0.119);
     (lens.material as THREE.MeshStandardMaterial).transparent = true;
-    const chain = mesh(new THREE.CapsuleGeometry(0.003, 0.09, 3, 6), goldMat, 0.075, 0.02, 0.07);
+    const chain = mesh(new THREE.CapsuleGeometry(0.003, 0.09, 3, 6), goldMat, 0.078, 0.02, 0.085);
     chain.rotation.z = 0.3;
     g.add(ring, lens, chain);
   });
   const patchBase = (g: THREE.Group, emblem?: THREE.Mesh) => {
-    const disc = mesh(new THREE.CircleGeometry(0.036, 22), patchMat, 0.042, 0.08, 0.102);
+    const disc = mesh(new THREE.CircleGeometry(0.038, 22), patchMat, 0.038, 0.08, 0.121);
     disc.rotation.y = 0.18;
-    const strap = mesh(new THREE.TorusGeometry(0.098, 0.006, 8, 30), patchMat, 0, 0.108, -0.004);
+    const strap = mesh(new THREE.TorusGeometry(0.098, 0.006, 8, 30), patchMat, 0, 0.108, 0.014);
     strap.rotation.set(Math.PI / 2 - 0.32, 0, 0.22);
-    strap.scale.set(1, 1.08, 1);
+    strap.scale.set(0.98, 1.3, 1);
     g.add(disc, strap);
     if (emblem) g.add(emblem);
   };
   mk("patch-pirate", (g) => patchBase(g));
-  mk("patch-skull", (g) => patchBase(g, mesh(new THREE.SphereGeometry(0.018, 12, 9), patchAccent, 0.042, 0.082, 0.108)));
-  mk("patch-star", (g) => patchBase(g, mesh(starGeo(0.02, 0.004), patchAccent, 0.042, 0.08, 0.106)));
+  mk("patch-skull", (g) => patchBase(g, mesh(new THREE.SphereGeometry(0.018, 12, 9), patchAccent, 0.038, 0.082, 0.127)));
+  mk("patch-star", (g) => patchBase(g, mesh(starGeo(0.02, 0.004), patchAccent, 0.038, 0.08, 0.125)));
   mk("patch-flame", (g) => {
-    const flame = mesh(new THREE.ConeGeometry(0.016, 0.04, 12), patchAccent, 0.042, 0.082, 0.108);
+    const flame = mesh(new THREE.ConeGeometry(0.016, 0.04, 12), patchAccent, 0.038, 0.082, 0.127);
     flame.scale.z = 0.4;
     patchBase(g, flame);
   });
-  mk("patch-gold", (g) => patchBase(g, mesh(new THREE.TorusGeometry(0.02, 0.005, 8, 22), goldMat, 0.042, 0.08, 0.107)));
+  mk("patch-gold", (g) => patchBase(g, mesh(new THREE.TorusGeometry(0.02, 0.005, 8, 22), goldMat, 0.038, 0.08, 0.126)));
 
   /* ---------------- facial hair ---------------- */
   const beardShell = (r: number, opacity = 1) => {
@@ -490,122 +510,51 @@ export function buildAccessories(): AccessoryRig {
     if (opacity < 1) { mat.transparent = true; mat.opacity = opacity; }
     const m = mesh(
       new THREE.SphereGeometry(r, 24, 14, 0, Math.PI * 2, Math.PI * 0.52, Math.PI * 0.48),
-      mat, 0, 0.045, 0.012,
+      mat, 0, 0.047, 0.016,
     );
-    m.scale.set(0.98, 1.05, 1.02);
+    m.scale.set(0.94, 1.04, 1.1);
     return m;
   };
   const moustache = (g: THREE.Group, curl = false) => {
     for (const side of [-1, 1]) {
-      const half = mesh(new THREE.CapsuleGeometry(0.011, 0.04, 4, 10), hairMat, side * 0.026, 0.03, 0.104);
+      const half = mesh(new THREE.CapsuleGeometry(0.012, 0.052, 4, 10), hairMat, side * 0.033, 0.04, 0.12);
       half.rotation.set(0.2, side * 0.25, Math.PI / 2 + side * 0.35);
       half.scale.set(1, 1, 0.65);
       g.add(half);
-      if (curl) g.add(mesh(new THREE.SphereGeometry(0.014, 10, 8), hairMat, side * 0.056, 0.042, 0.096));
+      if (curl) g.add(mesh(new THREE.SphereGeometry(0.015, 10, 8), hairMat, side * 0.066, 0.05, 0.11));
     }
   };
-  mk("fh-stubble", (g) => g.add(beardShell(0.089, 0.42)));
+  mk("fh-stubble", (g) => g.add(beardShell(0.1, 0.42)));
   mk("fh-moustache", (g) => moustache(g));
   mk("fh-handlebar", (g) => moustache(g, true));
   mk("fh-goatee", (g) => {
     moustache(g);
-    const tuft = mesh(new THREE.CapsuleGeometry(0.026, 0.045, 5, 12), hairMat, 0, -0.028, 0.082);
+    const tuft = mesh(new THREE.CapsuleGeometry(0.03, 0.045, 5, 12), hairMat, 0, -0.02, 0.09);
     tuft.scale.set(0.9, 1, 0.6);
     g.add(tuft);
   });
-  mk("fh-fullbeard", (g) => { g.add(beardShell(0.094)); moustache(g); });
+  mk("fh-fullbeard", (g) => { g.add(beardShell(0.104)); moustache(g); });
   mk("fh-mutton", (g) => {
     for (const side of [-1, 1]) {
-      const chop = mesh(new THREE.CapsuleGeometry(0.028, 0.075, 5, 12), hairMat, side * 0.082, 0.035, 0.03);
+      const chop = mesh(new THREE.CapsuleGeometry(0.028, 0.075, 5, 12), hairMat, side * 0.084, 0.03, 0.035);
       chop.scale.set(0.55, 1, 0.9);
       g.add(chop);
     }
   });
 
-  /* ---------------- expressions ---------------- */
-  const brow = (g: THREE.Group, angle: number, y = 0.112) => {
-    for (const side of [-1, 1]) {
-      const b = mesh(new THREE.CapsuleGeometry(0.0045, 0.032, 3, 8), hairMat, side * 0.04, y, 0.104);
-      b.rotation.set(0.25, side * 0.15, Math.PI / 2 + side * angle);
-      g.add(b);
-    }
-  };
-  const lipMat = std("#8a4438", 0.6);
-  const mouthArc = (g: THREE.Group, flip: boolean, r = 0.02, y = 0.014) => {
-    // Seated ON the face surface and flattened: the old full torus
-    // floated off the chin curve and read as a melting loop.
-    const m = mesh(new THREE.TorusGeometry(r, 0.0032, 8, 20, Math.PI), lipMat, 0, y, 0.104);
-    m.rotation.z = flip ? 0 : Math.PI;
-    m.scale.set(1, 0.42, 0.5);
-    g.add(m);
-  };
-  const openMouth = (g: THREE.Group, w = 0.026, h = 0.032, y = 0.004) => {
-    const m = mesh(new THREE.SphereGeometry(1, 16, 12), darkMat, 0, y, 0.1);
-    m.scale.set(w, h, 0.012);
-    g.add(m);
-  };
-  mk("face-grin", (g) => { brow(g, -0.12); mouthArc(g, false, 0.027, 0.016); });
-  mk("face-focus", (g) => { brow(g, 0.42, 0.108); mouthArc(g, true, 0.018, 0.002); });
-  mk("face-determined", (g) => { brow(g, 0.55, 0.106); openMouth(g, 0.02, 0.014, 0.006); });
-  mk("face-wink", (g) => {
-    brow(g, -0.1);
-    const lid = mesh(new THREE.CapsuleGeometry(0.005, 0.03, 3, 8), skinShade, 0.04, 0.082, 0.1);
-    lid.rotation.z = Math.PI / 2 - 0.15;
-    g.add(lid);
-    mouthArc(g, false, 0.024, 0.014);
-  });
-  mk("face-beard", (g) => { brow(g, -0.08); mouthArc(g, false, 0.022, 0.014); });
-  mk("face-smirk", (g) => {
-    brow(g, -0.3, 0.114);
-    const m = mesh(new THREE.TorusGeometry(0.02, 0.0032, 8, 20, Math.PI * 0.8), lipMat, 0.008, 0.014, 0.104);
-    m.rotation.z = Math.PI * 1.08;
-    g.add(m);
-  });
-  mk("face-grit", (g) => {
-    brow(g, 0.45, 0.107);
-    const teeth = mesh(new THREE.BoxGeometry(0.052, 0.02, 0.008), whiteMat, 0, 0.008, 0.1);
-    g.add(teeth);
-    for (let i = -1; i <= 1; i++) {
-      g.add(mesh(new THREE.BoxGeometry(0.003, 0.02, 0.009), darkMat, i * 0.016, 0.008, 0.101));
-    }
-  });
-  mk("face-calm", (g) => { brow(g, 0.02, 0.114); mouthArc(g, false, 0.016, 0.01); });
-  mk("face-sleepy", (g) => {
-    brow(g, 0.05, 0.11);
-    for (const side of [-1, 1]) {
-      const lid = mesh(new THREE.CapsuleGeometry(0.005, 0.032, 3, 8), skinShade, side * 0.04, 0.08, 0.1);
-      lid.rotation.z = Math.PI / 2;
-      g.add(lid);
-    }
-    openMouth(g, 0.014, 0.018, 0.004);
-  });
-  mk("face-shout", (g) => { brow(g, 0.5, 0.106); openMouth(g, 0.03, 0.04, 0.0); });
-  mk("face-cheeky", (g) => {
-    brow(g, -0.18);
-    mouthArc(g, false, 0.026, 0.018);
-    const tongue = mesh(new THREE.BoxGeometry(0.026, 0.034, 0.008), pinkMat, 0.012, -0.012, 0.1);
-    tongue.rotation.z = -0.15;
-    g.add(tongue);
-  });
-  mk("face-starstruck", (g) => {
-    brow(g, -0.25, 0.116);
-    for (const side of [-1, 1]) {
-      g.add(mesh(starGeo(0.024, 0.005), goldMat, side * 0.04, 0.082, 0.1));
-    }
-    openMouth(g, 0.022, 0.028, 0.002);
-  });
-
-  /* ---------------- jaw definition ---------------- */
-  // Soft shadow crescent under the chin + jawline shading so face,
-  // chin and neck read as separate forms instead of one melt.
-  const jawMat = new THREE.MeshStandardMaterial({
-    color: "#9c6540", roughness: 0.8, transparent: true, opacity: 0.32,
-    depthWrite: false,
-  });
-  const jaw = mesh(new THREE.SphereGeometry(1, 20, 12), jawMat, 0, -0.042, 0.038);
-  jaw.scale.set(0.062, 0.026, 0.058);
-  jaw.castShadow = false;
-  root.add(jaw);
+  /* ---------------- neck ---------------- */
+  // No added chin/jaw/eye forms: skin spheres under the jaw read
+  // as goitre blobs and 3D eyes sat buried in the face surface
+  // as a single dot. The jaw is reshaped into the head geometry
+  // itself (playerModel.reshapeHead) and the expression is
+  // painted into the head texture; here only a trapezius slope
+  // in the exact skin tone
+  // joins the model's neck to the shoulders (the old darkened
+  // cylinder read as an orange trapezoid under a cream face).
+  const skinMat = std("#b97a4e", 0.62);
+  const traps = mesh(new THREE.SphereGeometry(1, 20, 14), skinMat, 0, -0.118, -0.008);
+  traps.scale.set(0.088, 0.038, 0.058);
+  root.add(traps);
 
   /* ---------------- apply ---------------- */
   let texKey = "";
@@ -634,15 +583,15 @@ export function buildAccessories(): AccessoryRig {
           id === hairId ||
           (!isPitcher && id === look.glasses) ||
           (!isPitcher && id === look.eyePatch) ||
-          (!isPitcher && id === look.facialHair) ||
-          (!isPitcher && id === look.face);
+          (!isPitcher && id === look.facialHair);
       }
-      // Hair tops (spikes, mohawk, afro…) only show with an open hat;
-      // under a cap the shell reads as hair at the sides and back.
+      // Hair tops (spikes, mohawk, afro…) only show with an open
+      // hat; the shell itself stays put under a closed hat — it
+      // is sized inside every dome, so it reads as hair below
+      // the rim at the sides and back.
       for (const top of hairTops) top.visible = openHat;
       hairMat.color.set(look.hairColor === "transparent" ? "#1c1c22" : look.hairColor);
-      skinShade.color.set(look.skin).multiplyScalar(0.72);
-      jawMat.color.set(look.skin).multiplyScalar(0.62);
+      skinMat.color.set(look.skin);
       glassesMat.color.set(look.glassesColor || "#111827");
       glassesMat.transparent = look.glasses === "glasses-neon" || look.glasses === "glasses-sport";
       glassesMat.opacity = glassesMat.transparent ? 0.82 : 1;

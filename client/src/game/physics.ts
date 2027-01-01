@@ -8,8 +8,9 @@
 //    from behind the plate: EARLY swing = ball driven to the RIGHT of
 //    the park, perfect timing = straight down centre, LATE = LEFT.
 //    Early contact is on the right of the band, late on the left,
-//    centred timing straight. Outside the band is a miss; fringe
-//    contact fouls. Power is bat speed/distance. Control does not
+//    centred timing straight. Just outside the band the ball deflects
+//    off the clipped edge (top pops up, bottom chops down, barrel
+//    end pulls, handle jams) on real trajectory physics. Power is bat speed/distance. Control does not
 //    widen contact here: it reduces aim wobble in the shell.
 //  * The outcome is not table-looked-up: the batted ball is simulated
 //    (gravity, quadratic drag, backspin lift) and home run / off-the-wall /
@@ -450,7 +451,10 @@ export function resolveSwing(input: SwingInput): SwingResult {
   const timingPatch = clamp(-timingSec / timingWindow, -1, 1);
   // Alignment shifts the patch the other way: reticle right of the
   // ball means the ball meets the left/inner part of the band.
-  const contactPatch = clamp(timingPatch - dx / (RETICLE.width / 2) * 0.45, -1, 1);
+  // The alignment term is strong enough that where the ball meets
+  // the band genuinely steers spray — side homers were near
+  // impossible when only extreme timing could reach the alleys.
+  const contactPatch = clamp(timingPatch - dx / (RETICLE.width / 2) * 0.72, -1, 1);
 
   const empty = {
     wallFt: Math.round(wallRadiusAt(0, stadium) * FT_PER_M),
@@ -471,9 +475,9 @@ export function resolveSwing(input: SwingInput): SwingResult {
     return whiff(timingSec < 0 ? "Way early!" : "Way late!");
   }
 
-  // Tapered rectangle contact. Height grows from the inner edge to
-  // the outer edge; dx is reticle-minus-ball, so the ball's position
-  // across the reticle is -dx.
+  // Tapered rectangle contact. Height grows from the slimmer inner
+  // edge to the taller outer (barrel) edge; dx is reticle-minus-
+  // ball, so the ball's position across the reticle is -dx.
   const halfW = (RETICLE.width / 2) * itemScale;
   const across = clamp((-dx / halfW + 1) / 2, 0, 1); // 0 inner, 1 outer
   const heightHere = (RETICLE.innerHeight +
@@ -482,62 +486,109 @@ export function resolveSwing(input: SwingInput): SwingResult {
   const normX = Math.abs(dx) / halfW;
   const normY = Math.abs(dy) / halfH;
   const inBand = normX <= 1 && normY <= 1;
-  const fringe = normX <= 1.28 && normY <= 1.45;
+  // Edge contact: with the timing right, a ball just outside the
+  // band still meets the bat — it deflects off whichever edge it
+  // clipped (top edge pops it up, bottom edge chops it down, the
+  // barrel end pulls it down the line, the handle side jams it
+  // the other way) and flies on real trajectory physics below.
+  // Only a ball well clear of the band, or past a corner, misses.
+  const fringe = normX <= 1.45 && normY <= 1.7 &&
+    !(normX > 1.22 && normY > 1.22);
   if (!fringe) return whiff("Swing and a miss!");
-  if (!inBand) {
-    const side = contactPatch >= 0 ? 1 : -1;
-    return {
-      kind: "foul", quality: 0.08, distanceFt: 95, ...empty,
-      sprayDeg: side * (52 + Math.random() * 10), launchDeg: 18,
-      exitMph: 58, hitsJumbotron: false, boardIndex: -1,
-      hitsFloodlight: false, floodlightIndex: -1, apexFt: 42,
-      hitsFoulPole: false, hitsWall: false,
-      timingMs, timingLabel, pitchType: pitch.type,
-      multiCount: 1, bullseye: false, fineMargin: null,
-      label: "Foul — clipped it off the edge",
-    };
-  }
+  const edgeOut = Math.max(normX - 1, normY - 1, 0);
+  // Which edge: ball right of the reticle (dx < 0) is the barrel
+  // end; ball above it (dy < 0) clipped the top edge.
+  const ballSideX = dx < 0 ? 1 : -1;
+  const topEdge = !inBand && normY > 1 && dy < 0;
+  const bottomEdge = !inBand && normY > 1 && dy > 0;
+  const endEdge = !inBand && normY <= 1 && ballSideX > 0;
+  const handleEdge = !inBand && normY <= 1 && ballSideX < 0;
+  const edgeLabel = topEdge ? "Off the top edge!"
+    : bottomEdge ? "Chopped off the bottom edge"
+    : endEdge ? "Off the end of the bat!"
+    : handleEdge ? "Jammed off the handle"
+    : null;
 
   // Timing is the main quality lever, then centred alignment, then
   // vertical edge. A centred reticle swung at the edge of the timing
   // window is only a weak edge contact; apt timing in the sweet band
   // is what makes the magical carry.
-  const timingScore = clamp(1 - 0.8 * Math.pow(Math.abs(timingSec) / timingWindow, 1.28), 0, 1);
+  const timingScore = clamp(1 - 0.68 * Math.pow(Math.abs(timingSec) / timingWindow, 1.35), 0, 1);
   const alignScore = clamp(1 - 0.62 * Math.pow(normX, 1.6), 0, 1);
   const verticalScore = clamp(1 - 0.38 * Math.pow(normY, 1.7), 0, 1);
   const sweetBonus = Math.abs(dx) <= RETICLE.sweetHalfWidth && normY <= 0.55
-    ? 0.06 : 0;
-  const quality = clamp(
-    timingScore * 0.55 + alignScore * 0.3 + verticalScore * 0.15 + sweetBonus,
+    ? 0.07 : 0;
+  const bandQuality = clamp(
+    timingScore * 0.5 + alignScore * 0.32 + verticalScore * 0.18 + sweetBonus,
     0, 1,
   );
+  // Edge contact is weak by nature, but apt timing still gets
+  // something on it — a dribbler, a pop-up or a ball down the line
+  // that can drop fair, never a canned foul.
+  const quality = inBand ? bandQuality
+    : clamp(0.16 + timingScore * 0.2 - edgeOut * 0.42, 0.04, 0.38);
 
   // Spray follows the contact patch: early/right, centred/straight,
   // late/left. Alignment nudges the same patch, so the read is one
   // coherent band rather than two competing systems.
-  const lateFactor = clamp((timingSec - 0.035) / 0.09, 0, 1);
+  const lateFactor = clamp((timingSec - 0.055) / 0.085, 0, 1);
   const centred = Math.abs(timingSec) <= 0.025 && normX < 0.45 && normY < 0.6;
-  const sprayDeg = clamp(
-    contactPatch * 34 - pitch.targetX * 3
+  let sprayDeg = clamp(
+    contactPatch * 40 - pitch.targetX * 3
       + (Math.random() - 0.5) * (centred ? 0.7 : 2.4)
-      + (Math.random() - 0.5) * 13 * lateFactor,
+      + (Math.random() - 0.5) * 8 * lateFactor,
     -68, 68,
   );
   // Vertical edge decides height: reticle under the ball (dy < 0)
   // lifts it; reticle over the ball (dy > 0) chops a grounder.
-  // Early contact also lifts, late contact drops and scatters.
-  const launchDeg = clamp(
-    24 - dy * 92 - timingSec * 62 + (quality - 0.62) * 5
+  // Early contact lifts; late contact drops only gently — the old
+  // symmetric drop killed left-field homers long before the
+  // mirrored early swing stopped carrying to right.
+  let launchDeg = clamp(
+    27 - dy * 84 - (timingSec > 0 ? timingSec * 26 : timingSec * 52)
+      + (quality - 0.62) * 5
       + (Math.random() - 0.5) * 1.6
-      + (Math.random() - 0.5) * 11 * lateFactor,
+      + (Math.random() - 0.5) * 7 * lateFactor,
     -7, 57,
   );
+  if (!inBand) {
+    // Deflection off the clipped edge. How far outside the band
+    // the ball was sets how violent the deflection is; timing
+    // still bends the spray through the contact patch.
+    const scatter = (Math.random() - 0.5) * 7;
+    if (topEdge) {
+      // Under it: pops up and back, drifting toward the side the
+      // ball clipped. A slight clip can still drop in fair.
+      launchDeg = clamp(38 + (normY - 1) * 34 + scatter, 30, 64);
+      sprayDeg = clamp(contactPatch * 30 +
+        (normX > 1 ? ballSideX * (14 + (normX - 1) * 30) : 0) + scatter,
+        -72, 72);
+    } else if (bottomEdge) {
+      // On top of it: chopped down into the dirt, sprayed by the
+      // patch and the side it clipped.
+      launchDeg = clamp(7 - (normY - 1) * 22 + scatter * 0.5, -9, 14);
+      sprayDeg = clamp(contactPatch * 32 +
+        (normX > 1 ? ballSideX * (16 + (normX - 1) * 32) : 0) + scatter,
+        -72, 72);
+    } else if (endEdge) {
+      // Off the barrel end: pulled hard toward that line, height
+      // from where it met the end (above centre lifts, below
+      // centre chops).
+      sprayDeg = clamp(33 + (normX - 1) * 42 + contactPatch * 8 + scatter, 18, 74);
+      launchDeg = clamp(19 - dy * 46 + scatter * 0.6, -4, 44);
+    } else if (handleEdge) {
+      // Jammed on the handle side: squirts the other way, usually
+      // popped up weakly.
+      sprayDeg = clamp(-(33 + (normX - 1) * 42) + contactPatch * 8 + scatter, -74, -18);
+      launchDeg = clamp(24 - dy * 40 + scatter * 0.6, 2, 50);
+    }
+  }
 
   const pitchMph = pitchSpeedMph(pitch);
   // Power purely buys bat speed, and therefore distance, but only
   // through timing/quality: a badly timed swing still dies, while
   // extra Power can carry a slightly imperfect one.
-  const batSpeedMph = 70.1 + (power - 10) * 0.95;
+  const batSpeedMph = 71.6 + (power - 10) * 0.95;
   const itemExit =
     pitch.type === "heavyball"
       ? (quality >= 0.8 ? 13 : quality >= 0.62 ? 2 : -11)
@@ -567,11 +618,12 @@ export function resolveSwing(input: SwingInput): SwingResult {
   // Intentional alley timing keeps some carry if the reticle was
   // centred; it no longer rescues a merely early/late swing.
   const alleyBoost =
-    Math.abs(timingSec) >= 0.055 && Math.abs(timingSec) <= 0.11 && alignScore > 0.86
+    Math.abs(timingSec) >= 0.045 && Math.abs(timingSec) <= 0.115 && alignScore > 0.8
       ? 3.5 : 0;
   const exitMph = clamp(
-    40 + Math.pow(quality, 1.45) * (maxExit - 40) + timingBoost + alleyBoost,
-    30, 130,
+    (42 + Math.pow(quality, 1.22) * (maxExit - 42) + timingBoost + alleyBoost) *
+      (inBand ? 1 : 0.84 - edgeOut * 0.22),
+    28, 130,
   );
 
   const sim = simulate(exitMph, launchDeg, sprayDeg, stadium);
@@ -616,6 +668,7 @@ export function resolveSwing(input: SwingInput): SwingResult {
     label = "Base hit!";
   }
 
+  if (edgeLabel && kind !== "homer" && kind !== "monster") label = edgeLabel;
   if (bullseye && (kind === "homer" || kind === "monster")) label = "🎯 BULLSEYE!";
   else if (pitch.type === "multiball" && multiCount === 3 &&
     (kind === "homer" || kind === "monster")) label = "🔱 TRIPLE CRUSH!";

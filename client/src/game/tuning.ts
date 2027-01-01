@@ -21,21 +21,27 @@ export const PITCH_BOX = {
   top: 0.86,
 } as const;
 
-/** Tapered bat reticle, in zone units. The inner (handle-side) edge
- *  is shorter than the outer (barrel-end) edge, like the original.
- *  Its centre may travel outside PITCH_BOX only while at least 10%
- *  of the reticle still overlaps the box on that axis. */
+/** Tapered bat reticle, in zone units. It is the bat's sweet-spot
+ *  band: the barrel grows in diameter toward the outer edge, so
+ *  the outer (right, for a right-handed batter) edge is the taller
+ *  one and the inner edge near the hands is slimmer. The taper is
+ *  subtle — each long edge slopes under 2 degrees. Its centre may
+ *  travel outside PITCH_BOX only while at least 5% of the
+ *  reticle still overlaps the box on that axis — the boundary is
+ *  a hard stop on every input (swipe, tilt, mouse, keys), so the
+ *  reticle can lean out to cover an edge pitch but never leaves
+ *  the box entirely. */
 export const RETICLE = {
   width: 0.58,
-  innerHeight: 0.15,
-  outerHeight: 0.29,
+  innerHeight: 0.232,
+  outerHeight: 0.252,
   sweetHalfWidth: 0.14,
 } as const;
 
 export const AIM_LIMITS = {
-  x: PITCH_BOX.halfWidth + RETICLE.width * 0.4,
-  yMin: PITCH_BOX.bottom - RETICLE.outerHeight * 0.4,
-  yMax: PITCH_BOX.top + RETICLE.outerHeight * 0.4,
+  x: PITCH_BOX.halfWidth + RETICLE.width * 0.45,
+  yMin: PITCH_BOX.bottom - RETICLE.outerHeight * 0.45,
+  yMax: PITCH_BOX.top + RETICLE.outerHeight * 0.45,
 } as const;
 
 export const SWING = {

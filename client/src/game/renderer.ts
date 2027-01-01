@@ -33,8 +33,8 @@ import {
   type FanPart, type PlayerTemplate,
 } from "./playerModel";
 import {
-  ballTexture, canvasTexture, dirtTexture, drawBrandPanel, glowTexture,
-  grassTexture, markerTexture, patternTexture, shadowTexture,
+  ballTexture, batTexture, canvasTexture, dirtTexture, drawBrandPanel,
+  glowTexture, grassTexture, markerTexture, patternTexture, shadowTexture,
 } from "./textures";
 
 export type { Look } from "./character";
@@ -45,6 +45,8 @@ export interface Particle {
   x: number; y: number; z: number;
   vx: number; vy: number; vz: number;
   life: number; maxLife: number; color: string; size: number; gravity: number;
+  /** Spark-star rotation + spin (rad, rad/s) for the point shader. */
+  angle: number; spin: number;
 }
 
 // Authored GLB player is 1.88 m; pose targets are authored in that
@@ -109,7 +111,7 @@ export interface SceneState {
   /** Touchdown spot — camera settle target only (no ring/ripple). */
   landingSpot: { x: number; y: number; z: number } | null;
   /** Keeper (catcher) behind the plate. gloveX/gloveY in zone
-   *  units; catch = mitt recoil envelope; toss 0..1 throw-back;
+   *  units; catch = mitt recoil envelope; toss unused (-1);
    *  rise 0 = deep crouch, 1 = standing between pitches. */
   keeper: {
     show: boolean; gloveX: number; gloveY: number;
@@ -914,8 +916,8 @@ const P_SET = pose({
   pelvis: V(0, 0.94, 0), chest: V(0, 1.40, 0.02), facing: 1.38, torsoTwist: -0.08,
   footL: V(0.17, 0, 0.22), footR: V(-0.15, 0, -0.04),
   footYawL: 0.35, footYawR: 1.35,
-  handL: V(0.10, 1.22, 0.34), handR: V(-0.04, 1.18, 0.36),
-  elbowL: V(0.34, 1.02, 0.10), elbowR: V(-0.36, 1.00, 0.08),
+  handL: V(0.12, 1.18, 0.32), handR: V(-0.04, 1.18, 0.36),
+  elbowL: V(0.37, 0.97, 0.05), elbowR: V(-0.36, 1.00, 0.08),
   kneeL: V(0.20, 0.50, 0.30), kneeR: V(-0.18, 0.50, 0.10),
   headLook: V(0, 0, 1),
 });
@@ -937,8 +939,8 @@ const P_LIFT = pose({
   pelvis: V(-0.02, 0.97, -0.02), chest: V(-0.02, 1.43, 0.00), facing: 0.98, torsoTwist: -0.35,
   footL: V(0.30, 0.78, 0.30), footR: V(-0.15, 0, -0.04),
   footYawL: 0.45, footYawR: 1.35,
-  handL: V(0.22, 1.34, 0.30), handR: V(-0.26, 1.12, -0.18),
-  elbowL: V(0.36, 1.12, 0.12), elbowR: V(-0.38, 1.28, -0.30),
+  handL: V(0.20, 1.30, 0.28), handR: V(-0.26, 1.12, -0.18),
+  elbowL: V(0.39, 1.05, 0.07), elbowR: V(-0.38, 1.28, -0.30),
   kneeL: V(0.34, 0.92, 0.42), kneeR: V(-0.17, 0.52, 0.08),
   headLook: V(0, 0, 1),
 });
@@ -948,8 +950,8 @@ const P_BREAK = pose({
   pelvis: V(0, 0.92, 0.16), chest: V(0, 1.38, 0.22), facing: 1.18, torsoTwist: -0.38,
   footL: V(0.22, 0.42, 0.52), footR: V(-0.15, 0, -0.04),
   footYawL: 0.3, footYawR: 1.3,
-  handL: V(0.24, 1.28, 0.44), handR: V(-0.34, 1.06, -0.10),
-  elbowL: V(0.38, 1.10, 0.24), elbowR: V(-0.44, 1.22, -0.22),
+  handL: V(0.22, 1.24, 0.40), handR: V(-0.32, 1.02, -0.14),
+  elbowL: V(0.41, 1.01, 0.17), elbowR: V(-0.43, 1.17, -0.27),
   kneeL: V(0.28, 0.62, 0.58), kneeR: V(-0.17, 0.52, 0.10),
   headLook: V(0, 0, 1),
 });
@@ -960,8 +962,8 @@ const P_STRIDE = pose({
   pelvis: V(0, 0.88, 0.40), chest: V(0, 1.34, 0.46), facing: 1.42, torsoTwist: -0.30,
   footL: V(0.15, 0.04, 0.90), footR: V(-0.14, 0.16, -0.12),
   footYawL: 0.18, footYawR: 1.25,
-  handL: V(0.16, 1.22, 0.62), handR: V(-0.34, 1.72, 0.02),
-  elbowL: V(0.38, 1.18, 0.44), elbowR: V(-0.42, 1.48, 0.10),
+  handL: V(0.14, 1.18, 0.56), handR: V(-0.30, 1.66, -0.02),
+  elbowL: V(0.37, 1.07, 0.35), elbowR: V(-0.41, 1.41, 0.01),
   kneeL: V(0.18, 0.48, 0.72), kneeR: V(-0.16, 0.50, 0.16),
   headLook: V(0, -0.05, 1),
 });
@@ -971,8 +973,8 @@ const P_RELEASE = pose({
   pelvis: V(0, 0.86, 0.50), chest: V(-0.02, 1.30, 0.66), facing: 1.58, torsoTwist: 0.05,
   footL: V(0.15, 0, 0.96), footR: V(-0.12, 0.30, -0.18),
   footYawL: 0.15, footYawR: 1.15,
-  handL: V(0.10, 1.14, 0.66), handR: V(-0.16, 1.86, 0.92),
-  elbowL: V(0.34, 1.10, 0.52), elbowR: V(-0.34, 1.62, 0.62),
+  handL: V(0.08, 1.10, 0.60), handR: V(-0.10, 1.80, 0.84),
+  elbowL: V(0.33, 1.01, 0.43), elbowR: V(-0.31, 1.55, 0.55),
   kneeL: V(0.18, 0.46, 0.80), kneeR: V(-0.16, 0.52, 0.18),
   headLook: V(0, -0.1, 1),
 });
@@ -983,8 +985,8 @@ const P_FOLLOW = pose({
   pelvis: V(0.02, 0.87, 0.58), chest: V(0.04, 1.24, 0.82), facing: 1.80, torsoTwist: 0.22,
   footL: V(0.15, 0, 0.96), footR: V(0.02, 0.55, -0.18),
   footYawL: 0.15, footYawR: 1.0,
-  handL: V(0.28, 1.06, 0.70), handR: V(0.16, 0.98, 0.80),
-  elbowL: V(0.44, 1.02, 0.60), elbowR: V(-0.30, 1.16, 0.66),
+  handL: V(0.24, 1.02, 0.66), handR: V(0.12, 0.94, 0.74),
+  elbowL: V(0.43, 0.95, 0.51), elbowR: V(-0.27, 1.09, 0.59),
   kneeL: V(0.20, 0.46, 0.86), kneeR: V(-0.10, 0.42, 0.22),
   headLook: V(0, 0.05, 1),
 });
@@ -1014,7 +1016,7 @@ function pitcherPoseBase(state: SceneState): JointPose {
   }
   if (t < 0.16) return mixPose(P_SET, P_ROCK, easeInOutCubic(t / 0.16));
   if (t < 0.38) return mixPoseLag(P_ROCK, P_LIFT, easeOut((t - 0.16) / 0.22), easeInOut((t - 0.16) / 0.22));
-  if (t < 0.47) {
+  if (t < 0.46) {
     // Balance hold at the top with a slight sway.
     const p = mixPose(P_LIFT, P_LIFT, 0);
     p.pelvis.x += Math.sin(t * 9) * 0.008;
@@ -1022,9 +1024,9 @@ function pitcherPoseBase(state: SceneState): JointPose {
     p.footL = p.footL.clone(); p.footL.y += Math.sin(t * 9) * 0.015;
     return p;
   }
-  if (t < 0.515) return mixPoseLag(P_LIFT, P_BREAK, easeInOut((t - 0.47) / 0.045), easeInOut((t - 0.47) / 0.045));
-  if (t < 0.56) return mixPoseLag(P_BREAK, P_STRIDE, easeIn((t - 0.515) / 0.045), easeInOut((t - 0.515) / 0.045));
-  if (t < 0.62) return mixPoseLag(P_STRIDE, P_RELEASE, easeInQuart((t - 0.56) / 0.06), easeInQuart((t - 0.56) / 0.06));
+  if (t < 0.53) return mixPoseLag(P_LIFT, P_BREAK, easeInOut((t - 0.46) / 0.07), easeInOut((t - 0.46) / 0.07));
+  if (t < 0.585) return mixPoseLag(P_BREAK, P_STRIDE, easeIn((t - 0.53) / 0.055), easeInOut((t - 0.53) / 0.055));
+  if (t < 0.62) return mixPoseLag(P_STRIDE, P_RELEASE, easeInQuart((t - 0.585) / 0.035), easeInQuart((t - 0.585) / 0.035));
   if (t < 0.9) return mixPose(P_RELEASE, P_FOLLOW, easeOutQuint((t - 0.62) / 0.28));
   if (t < 1.18) {
     const p = mixPose(P_FOLLOW, P_FOLLOW, 0);
@@ -1120,11 +1122,11 @@ function pitcherPose(state: SceneState): JointPose {
 }
 
 /** Keeper (catcher) pose: deep crouch behind the plate, glove
- *  presented to the pitch target, throwing hand tucked behind the
- *  thigh, rising between pitches and standing to throw the ball
- *  back. Authored facing the pitcher (-z three.js). gloveX/gloveY
- *  are zone units; the group itself shifts with the target so the
- *  glove arm never has to reach across the whole plate. */
+ *  presented to the pitch target with a bent elbow, throwing hand
+ *  tucked behind the thigh. Authored facing the pitcher (-z
+ *  three.js). gloveX/gloveY are zone units; the group itself shifts
+ *  with the target so the glove arm never has to reach across the
+ *  whole plate. */
 function keeperPose(state: SceneState, glove: { x: number; y: number }): JointPose {
   const k = state.keeper;
   const rise = clamp(k.rise, 0, 1);
@@ -1134,33 +1136,23 @@ function keeperPose(state: SceneState, glove: { x: number; y: number }): JointPo
   // Glove target in keeper-local authored space: world catch point
   // sits just behind the plate; recoil pulls it into the chest.
   const recoil = Math.sin(clamp(k.catch, 0, 1) * Math.PI) * 0.09;
+  // Wrist sits behind the pocket: the ball stops at logic z -0.38
+  // (world +0.38), inside the mitt, never past it.
   const gloveHand = V(
     (gm.x - groupX) / 0.94,
     (gm.y - GROUND_Y) / 0.94,
-    (0.56 - 1.06) / 0.94 + recoil,
+    (0.48 - 1.06) / 0.94 + recoil,
   );
-  // Throwing hand: tucked, then the toss back to the mound.
-  let throwHand = V(0.3, 0.52, 0.3);
-  let throwElbow = V(0.44, 0.62, 0.34);
-  if (k.toss >= 0) {
-    const t = clamp(k.toss, 0, 1);
-    if (t < 0.45) {
-      const u = easeInOutCubic(t / 0.45);
-      throwHand = throwHand.lerp(V(0.34, 1.42, 0.34), u);
-      throwElbow = throwElbow.lerp(V(0.5, 1.18, 0.3), u);
-    } else {
-      const u = easeOut((t - 0.45) / 0.55);
-      throwHand = V(0.34, 1.42, 0.34).lerp(V(-0.05, 0.78, -0.52), u);
-      throwElbow = V(0.5, 1.18, 0.3).lerp(V(0.3, 0.85, -0.2), u);
-    }
-  }
+  // Throwing hand stays tucked behind the thigh.
+  const throwHand = V(0.3, 0.52, 0.3);
+  const throwElbow = V(0.44, 0.62, 0.34);
   const crouch = pose({
     pelvis: V(0, 0.54 + breathe, 0.12), chest: V(0, 0.94 + breathe, -0.08),
     facing: -Math.PI / 2, torsoTwist: 0,
     footL: V(-0.44, 0, -0.06), footR: V(0.44, 0, 0.02),
     footYawL: -2.64, footYawR: 2.64,
     handL: gloveHand, handR: throwHand,
-    elbowL: V(gloveHand.x - 0.3, gloveHand.y - 0.34, gloveHand.z + 0.22),
+    elbowL: V(gloveHand.x - 0.23, gloveHand.y - 0.29, gloveHand.z + 0.36),
     elbowR: throwElbow,
     kneeL: V(-0.58, 0.42, -0.3), kneeR: V(0.58, 0.42, -0.3),
     headLook: V(glove.x * 0.3, 0.12, -1),
@@ -1224,6 +1216,8 @@ interface BoardScreen {
 
 interface Stadium {
   group: THREE.Group;
+  /** Sky shader clock (aurora curtains drift on it). */
+  skyTime: { value: number };
   /** The three roof-edge boards, centre/left/right — rotating ads. */
   boards: BoardScreen[];
   poleMats: THREE.MeshStandardMaterial[];
@@ -1690,9 +1684,17 @@ function buildStadium(cfg: StadiumConfig): Stadium {
   const pal = cfg.palette;
   const baseR = cfg.wallCentreM + GRANDSTAND.frontOffsetM; // centre-field grandstand front (logic m)
 
-  // Sky dome in the park's palette
+  // Sky dome: each park gets its own sky, not a recolour. Aurora
+  // Field gets animated northern-lights curtains + stars, Mesa a
+  // huge low sun, Harbor/Palm a high bright sun, Slugger the dusk
+  // pink band, the Dome a dark violet interior glow.
+  const vibeCode = {
+    "dusk-city": 0, "harbor-day": 1, "neon-dome": 2,
+    "mesa-desert": 3, "palm-cove": 4, "aurora-night": 5,
+  }[pal.vibe];
+  const skyTime = { value: 0 };
   const sky = new THREE.Mesh(
-    new THREE.SphereGeometry(460, 24, 14),
+    new THREE.SphereGeometry(460, 32, 18),
     new THREE.ShaderMaterial({
       side: THREE.BackSide,
       depthWrite: false,
@@ -1700,49 +1702,144 @@ function buildStadium(cfg: StadiumConfig): Stadium {
         top: { value: new THREE.Color(pal.skyTop) },
         mid: { value: new THREE.Color(pal.skyMid) },
         low: { value: new THREE.Color(pal.skyLow) },
+        uTime: skyTime,
+        uVibe: { value: vibeCode },
       },
       vertexShader: "varying vec3 vP; void main(){ vP = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }",
-      fragmentShader: `varying vec3 vP; uniform vec3 top; uniform vec3 mid; uniform vec3 low;
-        void main(){ vec3 d = normalize(vP); float h = d.y;
-          vec3 c = h > 0.10 ? mix(mid, top, smoothstep(0.10, 0.48, h)) : mix(low, mid, smoothstep(-0.02, 0.10, h));
-          float pink = pow(max(0.0, 1.0 - abs(h - 0.16) * 4.2), 2.0);
-          c = mix(c, vec3(0.99, 0.62, 0.62), pink * ${pal.dome ? "0.04" : "0.38"});
-          float glow = pow(max(0.0, 1.0 - abs(h - 0.035) * 5.0), 2.0);
-          c += vec3(1.0, 0.52, 0.22) * glow * ${pal.dome ? "0.05" : "0.30"};
-          float sun = pow(max(0.0, dot(d, normalize(vec3(-0.28, 0.10, -1.0)))), 18.0);
-          c += vec3(1.0, 0.66, 0.34) * sun * ${pal.dome ? "0.0" : "0.55"};
-          gl_FragColor = vec4(c, 1.0); }`,
+      fragmentShader: `
+        varying vec3 vP;
+        uniform vec3 top; uniform vec3 mid; uniform vec3 low;
+        uniform float uTime; uniform float uVibe;
+        float hash(vec3 p) {
+          return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453);
+        }
+        void main() {
+          vec3 d = normalize(vP);
+          float h = d.y;
+          vec3 c = h > 0.10
+            ? mix(mid, top, smoothstep(0.10, 0.48, h))
+            : mix(low, mid, smoothstep(-0.02, 0.10, h));
+          float az = atan(d.x, -d.z);
+          if (uVibe < 0.5) {
+            // Slugger Park: dusk pink band + low warm sun.
+            float pink = pow(max(0.0, 1.0 - abs(h - 0.16) * 4.2), 2.0);
+            c = mix(c, vec3(0.99, 0.62, 0.62), pink * 0.38);
+            float glow = pow(max(0.0, 1.0 - abs(h - 0.035) * 5.0), 2.0);
+            c += vec3(1.0, 0.52, 0.22) * glow * 0.30;
+            float sun = pow(max(0.0, dot(d, normalize(vec3(-0.28, 0.10, -1.0)))), 18.0);
+            c += vec3(1.0, 0.66, 0.34) * sun * 0.55;
+          } else if (uVibe < 1.5 || (uVibe > 3.5 && uVibe < 4.5)) {
+            // Harbor / Palm: high bright sun, white horizon haze.
+            vec3 sunDir = normalize(uVibe < 1.5 ? vec3(0.45, 0.62, -1.0) : vec3(-0.35, 0.55, -1.0));
+            float sun = pow(max(0.0, dot(d, sunDir)), 90.0);
+            c += vec3(1.0, 0.96, 0.82) * sun * 0.9;
+            float halo = pow(max(0.0, dot(d, sunDir)), 6.0);
+            c += vec3(1.0, 0.94, 0.75) * halo * 0.18;
+            c = mix(c, vec3(0.98, 0.99, 1.0), pow(max(0.0, 1.0 - abs(h - 0.02) * 6.0), 2.0) * 0.35);
+          } else if (uVibe < 2.5) {
+            // Neon Dome interior: violet horizon glow, faint ceiling sheen.
+            float glow = pow(max(0.0, 1.0 - abs(h - 0.06) * 4.0), 2.0);
+            c += vec3(0.45, 0.2, 0.75) * glow * 0.5;
+            c += vec3(0.1, 0.35, 0.6) * smoothstep(0.35, 0.9, h) * 0.25;
+          } else if (uVibe < 3.5) {
+            // Mesa: enormous low sun disc + burnt-orange horizon.
+            vec3 sunDir = normalize(vec3(-0.22, 0.055, -1.0));
+            float disc = smoothstep(0.9955, 0.9975, dot(d, sunDir));
+            c = mix(c, vec3(1.0, 0.72, 0.32), disc * 0.95);
+            float glow = pow(max(0.0, dot(d, sunDir)), 5.0);
+            c += vec3(1.0, 0.45, 0.15) * glow * 0.45;
+            float band = pow(max(0.0, 1.0 - abs(h - 0.22) * 5.0), 2.0);
+            c = mix(c, vec3(0.85, 0.38, 0.42), band * 0.3);
+          } else {
+            // Aurora Field: starfield + two drifting northern-lights
+            // curtains, green at the hem through teal to violet,
+            // with vertical ray striations. The curtains wave on
+            // uTime and span the outfield sky.
+            vec3 cell = floor(d * 160.0);
+            float star = step(0.997, hash(cell)) * smoothstep(0.03, 0.25, h);
+            c += vec3(0.9, 0.95, 1.0) * star * (0.55 + 0.45 * sin(uTime * 2.0 + hash(cell + 7.0) * 40.0));
+            for (int i = 0; i < 2; i++) {
+              float fi = float(i);
+              float wave = sin(az * (2.0 + fi) + uTime * (0.07 + fi * 0.045) + fi * 2.1)
+                + 0.45 * sin(az * 5.0 - uTime * 0.11 + fi);
+              float centre = 0.34 + fi * 0.17 + wave * 0.055;
+              float width = 0.10 + fi * 0.05;
+              float band = exp(-pow((h - centre) / width, 2.0));
+              float rays = 0.72 + 0.28 * sin(az * 70.0 + wave * 6.0 + uTime * 0.35);
+              float hem = smoothstep(centre - width * 1.6, centre - width * 0.2, h);
+              vec3 aur = mix(vec3(0.1, 1.0, 0.55), vec3(0.1, 0.85, 0.9),
+                clamp((h - centre) / width * 0.5 + 0.5, 0.0, 1.0));
+              aur = mix(aur, vec3(0.55, 0.3, 1.0),
+                clamp((h - centre) / width - 0.4, 0.0, 1.0) * 0.7);
+              float fade = smoothstep(1.9, 0.7, abs(az)) * smoothstep(-0.02, 0.1, h);
+              c += aur * band * rays * hem * fade * (i == 0 ? 0.85 : 0.5);
+            }
+            float horizonGlow = pow(max(0.0, 1.0 - abs(h - 0.03) * 7.0), 2.0);
+            c += vec3(0.05, 0.5, 0.4) * horizonGlow * 0.35;
+          }
+          gl_FragColor = vec4(c, 1.0);
+        }`,
     }),
   );
   group.add(sky);
 
   const glow = glowTexture();
-  if (!pal.dome) {
-    const sun = new THREE.Sprite(new THREE.SpriteMaterial({
-      map: glow, color: "#ffd9a0", transparent: true, opacity: 0.35,
-      depthWrite: false, blending: THREE.AdditiveBlending,
-    }));
-    sun.position.set(-150, 66, -330);
-    sun.scale.set(85, 85, 1);
-    group.add(sun);
-  }
   let seed = 99;
   const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
-  if (!pal.dome) {
-    // Sunset cloud puffs: layered soft sprites, pink-lit tops and
-    // warm undersides, scattered across the outfield sky.
-    const cloudCols = ["#ffd9c9", "#ffb8a8", "#fff1e2", "#f7a8b8", "#ffe3c2"];
-    for (let i = 0; i < 42; i++) {
-      const ang = (-95 + rnd() * 190) * (Math.PI / 180);
-      const r = 300 + rnd() * 90;
-      const sp = new THREE.Sprite(new THREE.SpriteMaterial({
-        map: glow, color: cloudCols[Math.floor(rnd() * cloudCols.length)] as string,
-        transparent: true, opacity: 0.36 + rnd() * 0.32, depthWrite: false, fog: false,
+  if (pal.vibe === "aurora-night") {
+    // Pale moon high over right field; no sun, no sunset clouds.
+    const moon = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: glow, color: "#e8f4ff", transparent: true, opacity: 0.95,
+      depthWrite: false, blending: THREE.AdditiveBlending, fog: false,
+    }));
+    moon.position.set(190, 210, -320);
+    moon.scale.set(46, 46, 1);
+    group.add(moon);
+    const moonCore = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: glow, color: "#ffffff", transparent: true, opacity: 1,
+      depthWrite: false, fog: false,
+    }));
+    moonCore.position.copy(moon.position);
+    moonCore.scale.set(17, 17, 1);
+    group.add(moonCore);
+  } else if (!pal.dome) {
+    const sunCfg = {
+      "dusk-city": { pos: [-150, 66, -330], scale: 85, color: "#ffd9a0", opacity: 0.35 },
+      "harbor-day": { pos: [170, 230, -330], scale: 95, color: "#fff6d8", opacity: 0.55 },
+      "mesa-desert": { pos: [-80, 26, -350], scale: 150, color: "#ffb36b", opacity: 0.6 },
+      "palm-cove": { pos: [-140, 205, -330], scale: 100, color: "#fffbe8", opacity: 0.55 },
+    }[pal.vibe as "dusk-city" | "harbor-day" | "mesa-desert" | "palm-cove"];
+    if (sunCfg) {
+      const sun = new THREE.Sprite(new THREE.SpriteMaterial({
+        map: glow, color: sunCfg.color, transparent: true, opacity: sunCfg.opacity,
+        depthWrite: false, blending: THREE.AdditiveBlending, fog: false,
       }));
-      sp.position.set(Math.sin(ang) * r, 52 + rnd() * 95, -Math.cos(ang) * r);
-      const w = 70 + rnd() * 95;
-      sp.scale.set(w, w * (0.26 + rnd() * 0.1), 1);
-      group.add(sp);
+      sun.position.set(sunCfg.pos[0] as number, sunCfg.pos[1] as number, sunCfg.pos[2] as number);
+      sun.scale.set(sunCfg.scale, sunCfg.scale, 1);
+      group.add(sun);
+    }
+    // Clouds in each park's own weather: pink dusk puffs, white
+    // harbour cumulus, thin mesa bands, fat tropical towers.
+    const cloudCfg = {
+      "dusk-city": { cols: ["#ffd9c9", "#ffb8a8", "#fff1e2", "#f7a8b8"], n: 42, y: 52, ySpread: 95, flat: 0.3, opacity: 0.5 },
+      "harbor-day": { cols: ["#ffffff", "#f2f9ff", "#e8f4ff"], n: 26, y: 110, ySpread: 70, flat: 0.3, opacity: 0.5 },
+      "mesa-desert": { cols: ["#ffb8a8", "#ff9d8a", "#ffd9c9"], n: 22, y: 70, ySpread: 60, flat: 0.16, opacity: 0.45 },
+      "palm-cove": { cols: ["#ffffff", "#fff8ec", "#e6fff8"], n: 32, y: 95, ySpread: 85, flat: 0.38, opacity: 0.55 },
+    }[pal.vibe as "dusk-city" | "harbor-day" | "mesa-desert" | "palm-cove"];
+    if (cloudCfg) {
+      for (let i = 0; i < cloudCfg.n; i++) {
+        const ang = (-68 + rnd() * 136) * (Math.PI / 180);
+        const r = 300 + rnd() * 90;
+        const sp = new THREE.Sprite(new THREE.SpriteMaterial({
+          map: glow, color: cloudCfg.cols[Math.floor(rnd() * cloudCfg.cols.length)] as string,
+          transparent: true, opacity: cloudCfg.opacity * (0.65 + rnd() * 0.5),
+          depthWrite: false, fog: false,
+        }));
+        sp.position.set(Math.sin(ang) * r, cloudCfg.y + rnd() * cloudCfg.ySpread, -Math.cos(ang) * r);
+        const w = 70 + rnd() * 95;
+        sp.scale.set(w, w * cloudCfg.flat, 1);
+        group.add(sp);
+      }
     }
   }
 
@@ -1972,7 +2069,14 @@ function buildStadium(cfg: StadiumConfig): Stadium {
     (deg) => arcPt(deg, grandstandFrontR(deg, cfg) - 0.18, 4.1),
     (deg) => arcPt(deg, grandstandFrontR(deg, cfg) - 0.18, 6.0),
     fasciaMat));
-  const buntColors = ["#e63946", "#f8fafc", "#1d4ed8"];
+  const buntColors = {
+    "dusk-city": ["#e63946", "#f8fafc", "#1d4ed8"],
+    "harbor-day": ["#0f5e6b", "#f8fafc", "#e63946"],
+    "neon-dome": ["#22d3ee", "#e879f9", "#a78bfa"],
+    "mesa-desert": ["#c2410c", "#f59e0b", "#7c3f21"],
+    "palm-cove": ["#ff6b4a", "#ffd23e", "#0e9bb5"],
+    "aurora-night": ["#2ee6a8", "#38b6ff", "#a78bfa"],
+  }[pal.vibe];
   for (let deg = -54; deg < 54; deg += 3) {
     const rad = (deg * Math.PI) / 180;
     const br = grandstandFrontR(deg, cfg) - 0.42;
@@ -2056,7 +2160,14 @@ function buildStadium(cfg: StadiumConfig): Stadium {
   // Pennant flags flying along the roof edge + warm string lights
   // tracing the fascia — festival dressing from the renders.
   {
-    const flagCols = ["#1d7fe0", "#ffc61a", "#e63946", "#f8fafc", "#ff7ad9"];
+    const flagCols = {
+      "dusk-city": ["#1d7fe0", "#ffc61a", "#e63946", "#f8fafc", "#ff7ad9"],
+      "harbor-day": ["#0f5e6b", "#f8fafc", "#e63946", "#38b6ff", "#ffd23e"],
+      "neon-dome": ["#22d3ee", "#e879f9", "#a78bfa", "#f472b6", "#38b6ff"],
+      "mesa-desert": ["#c2410c", "#f59e0b", "#b91c1c", "#fde68a", "#7c3f21"],
+      "palm-cove": ["#ff6b4a", "#ffd23e", "#0e9bb5", "#ff7ad9", "#5ee0c8"],
+      "aurora-night": ["#2ee6a8", "#38b6ff", "#a78bfa", "#e8f4ff", "#2ee6a8"],
+    }[pal.vibe];
     const flagShape = new THREE.Shape();
     flagShape.moveTo(0, 0); flagShape.lineTo(2.6, -0.55); flagShape.lineTo(0, -1.15); flagShape.closePath();
     const flagInst = new THREE.InstancedMesh(new THREE.ShapeGeometry(flagShape),
@@ -2120,6 +2231,28 @@ function buildStadium(cfg: StadiumConfig): Stadium {
         color: "#8fb6ff", roughness: 0.4, transparent: true, opacity: 0.16,
         side: THREE.DoubleSide, depthWrite: false,
       })));
+    // Neon latitude rings + ribs tracing the shell, cyan and
+    // magenta alternating — the dome reads as a lit structure,
+    // not a grey bubble.
+    const ringCols = ["#22d3ee", "#e879f9", "#22d3ee", "#a78bfa"];
+    for (let i = 0; i < 4; i++) {
+      const t = 0.22 + i * 0.24;
+      const rOff = 12 - 18 * t;
+      const y = ROOF_Y_M + 0.9 + 22.3 * t;
+      group.add(curvedBand(-62, 62,
+        (deg) => arcPt(deg, grandstandTopR(deg, cfg) + rOff, y - 0.22),
+        (deg) => arcPt(deg, grandstandTopR(deg, cfg) + rOff, y + 0.22),
+        new THREE.MeshBasicMaterial({ color: ringCols[i], side: THREE.DoubleSide })));
+    }
+    for (let deg = -60; deg <= 60; deg += 12) {
+      const ribMat = new THREE.MeshBasicMaterial({
+        color: deg % 24 === 0 ? "#e879f9" : "#22d3ee", side: THREE.DoubleSide,
+      });
+      group.add(curvedBand(deg - 0.35, deg + 0.35,
+        (d) => arcPt(d, grandstandTopR(d, cfg) + 12, ROOF_Y_M + 0.9),
+        (d) => arcPt(d, grandstandTopR(d, cfg) - 6, ROOF_Y_M + 23.2),
+        ribMat, 2));
+    }
   }
 
   // Skyline silhouettes behind the stands (downtown parks)
@@ -2152,48 +2285,222 @@ function buildStadium(cfg: StadiumConfig): Stadium {
     }
   }
 
-  // Mountain ridges + palms on the horizon (open-air parks): hazy
-  // purple silhouettes behind the stands, like the sunset renders.
-  if (!pal.dome) {
+  // Horizon dressing per park — the silhouette beyond the stands
+  // is each place's identity: downtown towers (skyline above),
+  // harbour water + lighthouse + sails, red mesa buttes + cacti,
+  // palm-fringed ocean, snow peaks + pine forest under the aurora.
+  // The old build gave every open park the same purple ridges and
+  // palms, so parks differed only by palette.
+  {
     const ridge = (z: number, hBase: number, color: string, seedOff: number) => {
       const shape = new THREE.Shape();
-      shape.moveTo(-340, 0);
+      shape.moveTo(-360, 0);
       let sd = seedOff;
       const r2 = () => { sd = (sd * 1103515245 + 12345) % 2147483648; return sd / 2147483648; };
-      for (let x = -340; x <= 340; x += 57) {
+      for (let x = -360; x <= 360; x += 57) {
         shape.lineTo(x + 28, hBase + r2() * hBase * 0.75);
         shape.lineTo(x + 57, hBase * (0.5 + r2() * 0.35));
       }
-      shape.lineTo(340, 0);
+      shape.lineTo(360, 0);
       shape.closePath();
       const mesh = new THREE.Mesh(new THREE.ShapeGeometry(shape),
         new THREE.MeshBasicMaterial({ color, fog: false }));
       mesh.position.set(0, 0, z);
       group.add(mesh);
+      return shape;
     };
-    ridge(-330, 34, "#a87aa8", 31337);
-    ridge(-285, 21, "#7d639f", 2718);
-    // Palms at the corners beyond the wall.
-    const trunkMat2 = std("#6b4a2f", 1);
-    const frondMat = std("#1e7a3c", 0.95);
-    frondMat.side = THREE.DoubleSide;
-    for (const [px, pz, lean] of [[-88, -62, 0.16], [90, -60, -0.15], [-70, -84, 0.08], [72, -86, -0.08]] as [number, number, number][]) {
+    const sea = (color: string, sparkle: string) => {
+      const water = new THREE.Mesh(new THREE.PlaneGeometry(760, 190),
+        new THREE.MeshBasicMaterial({ color, fog: false }));
+      water.rotation.x = -Math.PI / 2;
+      water.position.set(0, -0.4, -300);
+      group.add(water);
+      for (let i = 0; i < 26; i++) {
+        const strip = new THREE.Mesh(new THREE.PlaneGeometry(14 + rnd() * 30, 0.9),
+          new THREE.MeshBasicMaterial({ color: sparkle, transparent: true, opacity: 0.5, fog: false }));
+        strip.rotation.x = -Math.PI / 2;
+        strip.position.set(-300 + rnd() * 600, -0.3, -225 - rnd() * 130);
+        group.add(strip);
+      }
+    };
+    const palmTree = (px: number, pz: number, lean: number, hgt = 13) => {
       const palm = new THREE.Group();
-      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.55, 13, 8), trunkMat2);
-      trunk.position.y = 6.5;
+      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.55, hgt, 8), std("#6b4a2f", 1));
+      trunk.position.y = hgt / 2;
       trunk.rotation.z = lean;
       palm.add(trunk);
-      const topX = -Math.sin(lean) * 13;
+      const topX = -Math.sin(lean) * hgt;
+      const frondMat = std("#1e7a3c", 0.95);
+      frondMat.side = THREE.DoubleSide;
       for (let f = 0; f < 7; f++) {
         const frond = new THREE.Mesh(new THREE.ConeGeometry(0.55, 6.4, 5), frondMat);
         const a = (f / 7) * Math.PI * 2;
-        frond.position.set(topX + Math.cos(a) * 2.4, 13.6, Math.sin(a) * 2.4);
+        frond.position.set(topX + Math.cos(a) * 2.4, hgt + 0.6, Math.sin(a) * 2.4);
         frond.rotation.set(Math.sin(a) * 1.15, 0, -Math.cos(a) * 1.15);
         frond.scale.z = 0.22;
         palm.add(frond);
       }
       palm.position.set(px, 0, pz);
       group.add(palm);
+    };
+    if (pal.vibe === "dusk-city") {
+      ridge(-335, 30, "#8d6aa8", 31337);
+      ridge(-292, 18, "#6d5494", 2718);
+    } else if (pal.vibe === "harbor-day") {
+      sea("#1b7fb8", "#bfe8ff");
+      // Lighthouse on the left-field point, striped, lamp lit.
+      const light = new THREE.Group();
+      for (let i = 0; i < 4; i++) {
+        const seg = new THREE.Mesh(
+          new THREE.CylinderGeometry(3.4 - i * 0.45, 3.85 - i * 0.45, 7, 14),
+          std(i % 2 ? "#f8fafc" : "#d92c14", 0.8));
+        seg.position.y = 3.5 + i * 7;
+        light.add(seg);
+      }
+      const lampRoom = new THREE.Mesh(new THREE.CylinderGeometry(2.1, 2.1, 3.4, 10), std("#1c2a47", 0.6));
+      lampRoom.position.y = 29.5;
+      const lampGlow = new THREE.Sprite(new THREE.SpriteMaterial({
+        map: glow, color: "#fff2c8", transparent: true, opacity: 0.85,
+        depthWrite: false, blending: THREE.AdditiveBlending, fog: false,
+      }));
+      lampGlow.scale.set(26, 26, 1);
+      lampGlow.position.y = 29.5;
+      light.add(lampRoom, lampGlow);
+      light.position.set(-178, 0, -238);
+      light.scale.setScalar(1.55);
+      group.add(light);
+      // Sailboats drifting on the harbour.
+      for (const [bx, bz, bs] of [[-118, -240, 1.7], [36, -262, 2.1], [148, -234, 1.45], [232, -268, 1.8]] as [number, number, number][]) {
+        const boat = new THREE.Group();
+        const hull = new THREE.Mesh(new THREE.BoxGeometry(11, 1.8, 2.6), std("#274b73", 0.8));
+        hull.position.y = 0.9;
+        const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 15, 6), std("#5a4632", 0.9));
+        mast.position.y = 8.5;
+        const sailShape = new THREE.Shape();
+        sailShape.moveTo(0, 0); sailShape.lineTo(0, 13.5); sailShape.lineTo(6.8, 0.6); sailShape.closePath();
+        const sail = new THREE.Mesh(new THREE.ShapeGeometry(sailShape),
+          new THREE.MeshBasicMaterial({ color: "#ffffff", side: THREE.DoubleSide, fog: false }));
+        sail.position.set(0.2, 1.8, 0);
+        const jibShape = new THREE.Shape();
+        jibShape.moveTo(0, 0); jibShape.lineTo(0, 11); jibShape.lineTo(-5.2, 0.6); jibShape.closePath();
+        const jib = new THREE.Mesh(new THREE.ShapeGeometry(jibShape),
+          new THREE.MeshBasicMaterial({ color: "#ffe9a8", side: THREE.DoubleSide, fog: false }));
+        jib.position.set(-0.2, 1.8, 0);
+        boat.add(hull, mast, sail, jib);
+        boat.position.set(bx, 0, bz);
+        boat.scale.setScalar(bs);
+        group.add(boat);
+      }
+      // Gulls wheeling over the water.
+      const gullMat = new THREE.MeshBasicMaterial({ color: "#ffffff", fog: false });
+      for (let i = 0; i < 9; i++) {
+        const gull = new THREE.Group();
+        for (const side of [-1, 1] as const) {
+          const wing = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.16, 0.5), gullMat);
+          wing.position.x = side * 1.25;
+          wing.rotation.z = side * 0.42;
+          gull.add(wing);
+        }
+        gull.position.set(-220 + rnd() * 440, 62 + rnd() * 55, -250 - rnd() * 60);
+        group.add(gull);
+      }
+    } else if (pal.vibe === "mesa-desert") {
+      // Flat-topped red buttes in two hazy layers.
+      const butte = (cx: number, w: number, hgt: number, z: number, color: string) => {
+        const shape = new THREE.Shape();
+        shape.moveTo(cx - w / 2, 0);
+        shape.lineTo(cx - w * 0.34, hgt * 0.72);
+        shape.lineTo(cx - w * 0.3, hgt);
+        shape.lineTo(cx + w * 0.3, hgt);
+        shape.lineTo(cx + w * 0.36, hgt * 0.66);
+        shape.lineTo(cx + w / 2, 0);
+        shape.closePath();
+        const mesh = new THREE.Mesh(new THREE.ShapeGeometry(shape),
+          new THREE.MeshBasicMaterial({ color, fog: false }));
+        mesh.position.z = z;
+        group.add(mesh);
+      };
+      butte(-215, 230, 72, -338, "#6e3446");
+      butte(60, 300, 88, -345, "#63303f");
+      butte(275, 190, 62, -332, "#6e3446");
+      butte(-150, 190, 50, -282, "#5f2d1e");
+      butte(190, 230, 56, -288, "#6b351f");
+      // Saguaros beyond the corners.
+      const cactusMat = std("#1e6b3c", 0.95);
+      for (const [px, pz, ph] of [[-96, -66, 8.5], [98, -62, 7.5], [-78, -92, 6.5], [80, -96, 9]] as [number, number, number][]) {
+        const cactus = new THREE.Group();
+        const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.65, ph, 9), cactusMat);
+        trunk.position.y = ph / 2;
+        cactus.add(trunk);
+        for (const side of [-1, 1] as const) {
+          const armH = ph * (0.32 + rnd() * 0.14);
+          const elbow = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.34, 1.7, 8), cactusMat);
+          elbow.rotation.z = Math.PI / 2;
+          elbow.position.set(side * 1.15, ph * 0.52, 0);
+          const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.38, armH, 8), cactusMat);
+          arm.position.set(side * 1.95, ph * 0.52 + armH / 2, 0);
+          cactus.add(elbow, arm);
+        }
+        cactus.position.set(px, 0, pz);
+        group.add(cactus);
+      }
+    } else if (pal.vibe === "palm-cove") {
+      sea("#0e9bb5", "#d8fff4");
+      palmTree(-88, -62, 0.16); palmTree(90, -60, -0.15);
+      palmTree(-70, -84, 0.08, 15); palmTree(72, -86, -0.08, 15);
+      palmTree(-112, -44, 0.2, 11); palmTree(114, -42, -0.2, 11);
+      palmTree(-52, -104, 0.05, 16); palmTree(54, -106, -0.05, 16);
+      // Beach umbrellas dotted beyond the wall.
+      const umbCols = ["#ff6b4a", "#ffd23e", "#38b6ff", "#ff7ad9"];
+      for (let i = 0; i < 8; i++) {
+        const side = i % 2 === 0 ? -1 : 1;
+        const ux = side * (62 + rnd() * 55);
+        const uz = -52 - rnd() * 46;
+        const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 3.4, 6), std("#f8fafc", 0.8));
+        pole.position.set(ux, 1.7, uz);
+        const canopy = new THREE.Mesh(new THREE.ConeGeometry(2.7, 1.1, 10),
+          std(umbCols[i % umbCols.length] as string, 0.85));
+        canopy.position.set(ux, 3.6, uz);
+        group.add(pole, canopy);
+      }
+    } else if (pal.vibe === "aurora-night") {
+      // Snow peaks: dark blue-grey ridges with pale caps, then a
+      // pine forest silhouette in front of them.
+      ridge(-340, 52, "#274a6b", 4242);
+      ridge(-296, 34, "#16283f", 1717);
+      const capMat = new THREE.MeshBasicMaterial({ color: "#b9d4ee", fog: false });
+      for (const [cx, cy, cw] of [[-240, 60, 40], [-90, 74, 48], [70, 66, 44], [225, 56, 38]] as [number, number, number][]) {
+        const capShape = new THREE.Shape();
+        capShape.moveTo(cx - cw / 2, cy - 13);
+        capShape.lineTo(cx, cy + 9);
+        capShape.lineTo(cx + cw / 2, cy - 13);
+        capShape.lineTo(cx + cw * 0.18, cy - 7);
+        capShape.lineTo(cx, cy - 12);
+        capShape.lineTo(cx - cw * 0.18, cy - 7);
+        capShape.closePath();
+        const cap = new THREE.Mesh(new THREE.ShapeGeometry(capShape), capMat);
+        cap.position.z = -338;
+        group.add(cap);
+      }
+      const pineMat = std("#0d2b26", 1);
+      const pineTrunk = std("#2b1d12", 1);
+      for (let i = 0; i < 46; i++) {
+        const side = i % 2 === 0 ? -1 : 1;
+        const deg = side * (46 + rnd() * 34);
+        const rad = (deg * Math.PI) / 180;
+        const r = grandstandTopR(deg, cfg) + 10 + rnd() * 34;
+        const pos = vis(Math.sin(rad) * r, 0, Math.cos(rad) * r);
+        const hgt = 8 + rnd() * 7;
+        const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.42, hgt * 0.3, 6), pineTrunk);
+        trunk.position.set(pos.x, hgt * 0.15, pos.z);
+        group.add(trunk);
+        for (let tier = 0; tier < 3; tier++) {
+          const cone = new THREE.Mesh(
+            new THREE.ConeGeometry((2.5 - tier * 0.62) * (hgt / 11), hgt * 0.42, 8), pineMat);
+          cone.position.set(pos.x, hgt * (0.42 + tier * 0.24), pos.z);
+          group.add(cone);
+        }
+      }
     }
   }
 
@@ -2357,8 +2664,12 @@ function buildStadium(cfg: StadiumConfig): Stadium {
     head.rotation.y = faceHome(f.x, f.z);
     group.add(head);
     const sprite = new THREE.Sprite(new THREE.SpriteMaterial({
-      map: glow, color: "#fff2c8", transparent: true,
-      opacity: pal.dome ? 0.55 : 0.28, depthWrite: false,
+      map: glow,
+      color: pal.vibe === "aurora-night" ? "#c8ffe8"
+        : pal.vibe === "neon-dome" ? "#a5f3fc" : "#fff2c8",
+      transparent: true,
+      opacity: pal.dome || pal.vibe === "aurora-night" ? 0.55 : 0.28,
+      depthWrite: false,
       blending: THREE.AdditiveBlending,
     }));
     sprite.position.copy(vis(f.x, f.y, f.z));
@@ -2739,7 +3050,7 @@ function buildStadium(cfg: StadiumConfig): Stadium {
     }
   }
 
-  return { group, boards, poleMats, crowdMeshes: crowdSets, floodlightMats, floodlightGlows };
+  return { group, skyTime, boards, poleMats, crowdMeshes: crowdSets, floodlightMats, floodlightGlows };
 }
 
 
@@ -2759,6 +3070,7 @@ const PITCHER_LOOK: Look = {
   wristbands: "transparent", wristbandsAccent: "#f8fafc", wristbandsPattern: "hoops",
   sleeves: "#a31f2d", sleevesAccent: "#f8fafc", sleevesPattern: "plain",
   tape: "#18181b", tapeAccent: "#f8fafc", tapePattern: "plain",
+  jerseyDesign: "Slugfest", pantsDesign: "Slugfest", batDesign: "Slugfest",
   jerseyNumber: "34", nameplate: "", facialHair: "fh-none",
   helmetStyle: "helmet-blue", batShape: "bat-wood",
   bodyW: 1, bodyH: 1,
@@ -2781,6 +3093,7 @@ const KEEPER_LOOK: Look = {
   wristbands: "transparent", wristbandsAccent: "#f8fafc", wristbandsPattern: "hoops",
   sleeves: "#1e3a8a", sleevesAccent: "#f8fafc", sleevesPattern: "plain",
   tape: "#18181b", tapeAccent: "#f8fafc", tapePattern: "plain",
+  jerseyDesign: "Slugfest", pantsDesign: "Slugfest", batDesign: "Slugfest",
   jerseyNumber: "2", nameplate: "", facialHair: "fh-none",
   helmetStyle: "cap-backwards", batShape: "bat-wood",
   bodyW: 1.04, bodyH: 0.97,
@@ -2873,6 +3186,9 @@ export class Renderer {
   private particles: THREE.Points;
   private particlePositions = new Float32Array(500 * 3);
   private particleColors = new Float32Array(500 * 3);
+  private particleSizes = new Float32Array(500);
+  private particleAlphas = new Float32Array(500);
+  private particleAngles = new Float32Array(500);
   private hemi: THREE.HemisphereLight;
   private keyLight: THREE.DirectionalLight;
   private stadiumId = DEFAULT_STADIUM.id;
@@ -3215,9 +3531,11 @@ export class Renderer {
     this.targetRing.visible = false;
     this.scene.add(this.targetRing);
 
-    // Tapered bat reticle: short inner edge, taller outer barrel
-    // edge, very mild corner rounding. Dimensions come from the
-    // same RETICLE constants physics resolves contact against.
+    // Tapered bat reticle: the outer (barrel) edge a touch taller
+    // than the inner edge, like the bat growing toward its end —
+    // under 2 degrees per long edge, properly rounded sides.
+    // Dimensions come from the same RETICLE constants physics
+    // resolves contact against.
     this.reticle = new THREE.Group();
     const ringMat = new THREE.MeshBasicMaterial({ color: "#fff6d8", transparent: true, opacity: 0.96 });
     const innerMat = new THREE.MeshBasicMaterial({ color: "#ffffff", transparent: true, opacity: 0.72 });
@@ -3225,20 +3543,23 @@ export class Renderer {
       color: "#ffc61a", transparent: true, opacity: 0.28, depthWrite: false, side: THREE.DoubleSide,
     });
     this.reticleMats = [ringMat, innerMat, fillMat];
-    const rw = RETICLE.width * 0.46; // zone x -> metres
+    // Zone x converts at 0.74 m per unit everywhere the ball and
+    // reticle centre are placed (zoneToMetres). The reticle and
+    // pitch box used 0.46, so the drawn reticle was ~60% of its
+    // true contact width and could sit wholly outside the drawn
+    // box while physics still had 10% of it inside.
+    const rw = RETICLE.width * 0.74; // zone x -> metres
     const rInner = RETICLE.innerHeight * 0.8; // zone y -> metres
     const rOuter = RETICLE.outerHeight * 0.8;
-    const corner = 0.018;
+    const corner = 0.07;
     const shape = new THREE.Shape();
     shape.moveTo(-rw / 2 + corner, -rInner / 2);
     shape.lineTo(rw / 2 - corner, -rOuter / 2);
-    shape.quadraticCurveTo(rw / 2, -rOuter / 2, rw / 2, -rOuter / 2 + corner);
-    shape.lineTo(rw / 2, rOuter / 2 - corner);
-    shape.quadraticCurveTo(rw / 2, rOuter / 2, rw / 2 - corner, rOuter / 2);
+    shape.quadraticCurveTo(rw / 2 + 0.012, -rOuter / 2 + 0.01, rw / 2 + 0.012, 0);
+    shape.quadraticCurveTo(rw / 2 + 0.012, rOuter / 2 - 0.01, rw / 2 - corner, rOuter / 2);
     shape.lineTo(-rw / 2 + corner, rInner / 2);
-    shape.quadraticCurveTo(-rw / 2, rInner / 2, -rw / 2, rInner / 2 - corner);
-    shape.lineTo(-rw / 2, -rInner / 2 + corner);
-    shape.quadraticCurveTo(-rw / 2, -rInner / 2, -rw / 2 + corner, -rInner / 2);
+    shape.quadraticCurveTo(-rw / 2 - 0.012, rInner / 2 - 0.01, -rw / 2 - 0.012, 0);
+    shape.quadraticCurveTo(-rw / 2 - 0.012, -rInner / 2 + 0.01, -rw / 2 + corner, -rInner / 2);
     const reticleFill = new THREE.Mesh(new THREE.ShapeGeometry(shape), fillMat);
     reticleFill.position.z = -0.012;
     const outlinePts = shape.getPoints(36).map((pt) => new THREE.Vector3(pt.x, pt.y, 0));
@@ -3249,7 +3570,7 @@ export class Renderer {
     this.reticleMats.push(outline.material as THREE.LineBasicMaterial);
     // Centre sweet band + edge ticks: early right, late left,
     // apt timing through the middle.
-    const sweetW = RETICLE.sweetHalfWidth * 2 * 0.46;
+    const sweetW = RETICLE.sweetHalfWidth * 2 * 0.74;
     const sweetH = (rInner + rOuter) / 2;
     const sweet = new THREE.Mesh(
       new THREE.PlaneGeometry(sweetW, sweetH),
@@ -3268,7 +3589,7 @@ export class Renderer {
     const halo = new THREE.Sprite(new THREE.SpriteMaterial({
       map: glowTexture(), color: "#ffd23e", transparent: true, opacity: 0.18, depthWrite: false,
     }));
-    halo.scale.set(0.52, 0.34, 1);
+    halo.scale.set(0.74, 0.36, 1);
     halo.position.z = -0.03;
     this.reticle.add(reticleFill, sweet, outline, tickL, tickR, dot, halo);
     this.scene.add(this.reticle);
@@ -3276,7 +3597,7 @@ export class Renderer {
     // Fixed pitch box: thin, subtle, design-matched outline showing
     // exactly where pitches can cross. It never moves with aim.
     this.pitchBox = new THREE.Group();
-    const boxW = PITCH_BOX.halfWidth * 2 * 0.46;
+    const boxW = PITCH_BOX.halfWidth * 2 * 0.74;
     const boxH = (PITCH_BOX.top - PITCH_BOX.bottom) * 0.8;
     const boxMat = new THREE.LineBasicMaterial({
       color: "#ffe9a8", transparent: true, opacity: 0.42, depthWrite: false,
@@ -3536,13 +3857,64 @@ export class Renderer {
     this.trailRibbon.frustumCulled = false;
     this.scene.add(this.trailRibbon);
 
-    // Particles
+    // Particles: additive four-point star sparks with per-particle
+    // size/alpha/rotation. The old soft-glow points all shared one
+    // size, ignored each particle's size, and dimmed toward black
+    // as they aged — muddy drifting blobs instead of a crack of
+    // sparks off the bat.
+    const sparkTex = canvasTexture(128, 128, (c) => {
+      c.clearRect(0, 0, 128, 128);
+      const core = c.createRadialGradient(64, 64, 0, 64, 64, 30);
+      core.addColorStop(0, "rgba(255,255,255,1)");
+      core.addColorStop(0.35, "rgba(255,255,255,0.85)");
+      core.addColorStop(1, "rgba(255,255,255,0)");
+      c.fillStyle = core;
+      c.fillRect(0, 0, 128, 128);
+      c.globalCompositeOperation = "lighter";
+      for (const rot of [0, Math.PI / 2]) {
+        c.save();
+        c.translate(64, 64);
+        c.rotate(rot);
+        const spike = c.createLinearGradient(-62, 0, 62, 0);
+        spike.addColorStop(0, "rgba(255,255,255,0)");
+        spike.addColorStop(0.5, "rgba(255,255,255,0.95)");
+        spike.addColorStop(1, "rgba(255,255,255,0)");
+        c.fillStyle = spike;
+        c.beginPath();
+        c.moveTo(-62, 0); c.lineTo(0, -5); c.lineTo(62, 0); c.lineTo(0, 5);
+        c.closePath(); c.fill();
+        c.restore();
+      }
+    });
     const pGeo = new THREE.BufferGeometry();
     pGeo.setAttribute("position", new THREE.BufferAttribute(this.particlePositions, 3));
     pGeo.setAttribute("color", new THREE.BufferAttribute(this.particleColors, 3));
-    this.particles = new THREE.Points(pGeo, new THREE.PointsMaterial({
-      size: 0.4, map: glowTexture(), vertexColors: true,
-      transparent: true, opacity: 0.95, depthWrite: false, sizeAttenuation: true,
+    pGeo.setAttribute("aSize", new THREE.BufferAttribute(this.particleSizes, 1));
+    pGeo.setAttribute("aAlpha", new THREE.BufferAttribute(this.particleAlphas, 1));
+    pGeo.setAttribute("aAngle", new THREE.BufferAttribute(this.particleAngles, 1));
+    this.particles = new THREE.Points(pGeo, new THREE.ShaderMaterial({
+      uniforms: { map: { value: sparkTex } },
+      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+      vertexShader: `
+        attribute float aSize; attribute float aAlpha; attribute float aAngle;
+        varying vec3 vColor; varying float vAlpha; varying float vAngle;
+        void main() {
+          vColor = color; vAlpha = aAlpha; vAngle = aAngle;
+          vec4 mv = modelViewMatrix * vec4(position, 1.0);
+          gl_PointSize = clamp(aSize * 130.0 / max(1.0, -mv.z), 1.5, 56.0);
+          gl_Position = projectionMatrix * mv;
+        }`,
+      fragmentShader: `
+        uniform sampler2D map;
+        varying vec3 vColor; varying float vAlpha; varying float vAngle;
+        void main() {
+          vec2 uv = gl_PointCoord - 0.5;
+          float ca = cos(vAngle), sa = sin(vAngle);
+          uv = mat2(ca, -sa, sa, ca) * uv + 0.5;
+          vec4 tex = texture2D(map, uv);
+          gl_FragColor = vec4(vColor * 1.25, tex.a * vAlpha);
+        }`,
+      vertexColors: true,
     }));
     this.particles.frustumCulled = false;
     this.scene.add(this.particles);
@@ -3933,8 +4305,11 @@ export class Renderer {
       this.hemi.intensity = pal.hemiIntensity;
       this.keyLight.intensity = pal.keyIntensity;
       this.keyLight.color.set(pal.keyColor);
-      this.scene.fog = new THREE.Fog(pal.dome ? pal.skyMid : pal.skyLow, 195, 540);
+      this.scene.fog = new THREE.Fog(
+        pal.vibe === "aurora-night" ? "#0a2e3e"
+          : pal.dome ? pal.skyMid : pal.skyLow, 195, 540);
     }
+    this.stadium.skyTime.value = state.time;
 
     const front = state.camera === "customize";
     const key = Object.values(state.look).join("|") + (front ? "F" : "B");
@@ -4096,7 +4471,7 @@ export class Renderer {
         if (!this.prevKeeperPose || dt <= 0) {
           this.prevKeeperPose = kTarget;
         } else {
-          const rate = state.keeper.toss >= 0 ? 30 : 20;
+          const rate = 20;
           const kk = 1 - Math.exp(-Math.min(dt, 0.05) * rate);
           this.prevKeeperPose = mixPose(this.prevKeeperPose, kTarget, kk);
         }
@@ -4552,7 +4927,9 @@ export class Renderer {
       this.calledMarker.visible = false;
     }
 
-    // Particles (logic coords, compressed with the shell)
+    // Particles (logic coords, compressed with the shell). Colour
+    // stays hot; alpha and size carry the fade, so sparks shrink
+    // and vanish instead of dimming into grey blobs.
     const parts = state.particles.slice(0, 500);
     const col = new THREE.Color();
     parts.forEach((p, i) => {
@@ -4560,14 +4937,19 @@ export class Renderer {
       this.particlePositions[i * 3] = v.x;
       this.particlePositions[i * 3 + 1] = v.y;
       this.particlePositions[i * 3 + 2] = v.z;
-      col.set(p.color).multiplyScalar(clamp(p.life / p.maxLife, 0, 1));
+      col.set(p.color);
       this.particleColors[i * 3] = col.r;
       this.particleColors[i * 3 + 1] = col.g;
       this.particleColors[i * 3 + 2] = col.b;
+      const frac = clamp(p.life / p.maxLife, 0, 1);
+      this.particleSizes[i] = p.size * (0.3 + 0.7 * frac);
+      this.particleAlphas[i] = Math.min(1, frac * 2.4);
+      this.particleAngles[i] = p.angle;
     });
     this.particles.geometry.setDrawRange(0, parts.length);
-    (this.particles.geometry.getAttribute("position") as THREE.BufferAttribute).needsUpdate = true;
-    (this.particles.geometry.getAttribute("color") as THREE.BufferAttribute).needsUpdate = true;
+    for (const name of ["position", "color", "aSize", "aAlpha", "aAngle"]) {
+      (this.particles.geometry.getAttribute(name) as THREE.BufferAttribute).needsUpdate = true;
+    }
 
     this.updateCamera(state, dt);
     this.renderer.render(this.scene, this.camera);
@@ -4688,46 +5070,14 @@ export class Renderer {
     }
   }
 
-  /** Bat barrel design texture: pattern down the barrel plus the
-   *  sponsor's name branded along it. Lathe UVs: u around the barrel,
-   *  v along the profile (canvas top = barrel tip). */
+  /** Bat barrel artwork: the design's emblem near the tip and its
+   *  name branded down the barrel on both faces, sponsor branding
+   *  on the quarter face (batTexture in textures.ts). */
   private applyBatDesign(look: Look) {
-    const brand = brandById(look.sponsor);
-    const tex = canvasTexture(1024, 512, (c) => {
-      // handle / knob end (canvas bottom)
-      c.fillStyle = look.batAccent;
-      c.fillRect(0, 512 * 0.62, 1024, 512 * 0.38);
-      // barrel design (canvas top ~62%)
-      const pat = patternTexture(look.batPattern, look.bat, look.batAccent);
-      const patCanvas = pat.image as HTMLCanvasElement;
-      c.drawImage(patCanvas, 0, 0, 1024, 512 * 0.62);
-      pat.dispose();
-      // design band where barrel meets handle
-      c.fillStyle = look.batAccent;
-      c.fillRect(0, 512 * 0.58, 1024, 14);
-      if (brand) {
-        // Sponsor branding along the barrel, readable from the
-        // batting camera side.
-        c.save();
-        c.translate(512, 512 * 0.3);
-        c.rotate(-Math.PI / 2);
-        c.fillStyle = brand.bg;
-        const label = `${brand.name}`;
-        c.font = "900 64px system-ui, sans-serif";
-        const w = c.measureText(label).width + 90;
-        c.fillRect(-w / 2, -52, w, 104);
-        c.strokeStyle = brand.accent;
-        c.lineWidth = 5;
-        c.strokeRect(-w / 2 + 7, -45, w - 14, 90);
-        drawBrandMark(c, brand, -w / 2 + 52, 0, 34);
-        c.fillStyle = brand.fg;
-        c.textAlign = "left";
-        c.textBaseline = "middle";
-        c.fillText(label, -w / 2 + 98, 2);
-        c.restore();
-      }
+    const tex = batTexture({
+      pattern: look.batPattern, base: look.bat, accent: look.batAccent,
+      designName: look.batDesign, sponsor: brandById(look.sponsor) ?? null,
     });
-    tex.wrapS = THREE.RepeatWrapping;
     this.batBarrelMat.map?.dispose();
     this.batBarrelMat.map = tex;
     this.batBarrelMat.color.set("#ffffff");
@@ -4901,8 +5251,12 @@ export class Renderer {
         // preset) levels the camera at head height instead of
         // staring down at the crown.
         const zoomK = clamp((zoom - 1) / 1.6, 0, 1);
-        const lookY = (portrait ? -0.42 : 0.5) + zoomK * 1.85 + panY;
-        const camY = 1.45 + zoomK * 0.55 + panY + Math.sin(polar) * dist * 0.72;
+        // Portrait: the shop panel owns the bottom half, so the
+        // zoomed framing must lift the head clear of it — the old
+        // increments parked the eyes at the panel edge with the
+        // jaw hidden behind it in the Face preset.
+        const lookY = (portrait ? -0.42 + zoomK * 1.62 : 0.5 + zoomK * 1.85) + panY;
+        const camY = 1.45 + zoomK * (portrait ? 0.38 : 0.55) + panY + Math.sin(polar) * dist * 0.72;
         const horiz = Math.cos(polar);
         // Landscape: controls own the right half, so frame the
         // slugger in the left half by looking right of him.
